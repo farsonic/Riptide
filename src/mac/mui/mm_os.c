@@ -764,7 +764,7 @@ LONG Rename(CONST_STRPTR from, CONST_STRPTR to)
 	return fm_err(mac_pb(pb, 0xA20B)) == 0 ? DOSTRUE : 0;       /* _HRename */
 }
 
-struct mm_fh { short ref; };
+struct mm_fh { short ref; short binary; };   /* binary: no CR/LF exchange (mm_open_binary) */
 
 static short hopen(const unsigned char *p, int perm)
 {
@@ -822,6 +822,54 @@ BPTR Open(CONST_STRPTR name, LONG mode)
 		return 0;
 	}
 	f->ref = ref;
+	f->binary = 0;
+	return (BPTR)f;
+}
+
+/* A file opened for its bytes as they are: Read and Write exchange no line ends. A new file
+ * (MODE_NEWFILE) is typed type/creator (four bytes each; NULL leaves what HCreate gave it, '????')
+ * instead of TEXT/ttxt. For programs that copy files, such as Lagoon's Download and Upload: the
+ * text calls above turn every LF of a binary file into CR (24 November 2026, a tester's MP3s). */
+BPTR mm_open_binary(CONST_STRPTR name, LONG mode, const char *type, const char *creator)
+{
+	unsigned char p[256];
+	struct mm_fh *f;
+	short ref;
+	mac_path((const char *)name, p);
+	if (mode == MODE_NEWFILE) {
+		UBYTE pb[108];
+		LONG ce;
+		memset(pb, 0, sizeof pb);
+		*(unsigned char **)(pb + 18) = p;
+		ce = mac_pb(pb, TRAP_HCREATE);          /* dupFNErr when it is there: harmless */
+		memset(pb, 0, sizeof pb);
+		*(unsigned char **)(pb + 18) = p;
+		if (type && creator && mac_pb(pb, TRAP_HGETFINFO) == 0) {
+			*(long *)(pb + 32) = MAC_TYPE(type[0], type[1], type[2], type[3]);
+			*(long *)(pb + 36) = MAC_TYPE(creator[0], creator[1], creator[2], creator[3]);
+			*(long *)(pb + 48) = 0;
+			mac_pb(pb, TRAP_HSETFINFO);
+		}
+		ref = hopen(p, 3);
+		if (!ref && ce && ce != -48)
+			fm_err(ce);
+		if (ref) {
+			memset(pb, 0, sizeof pb);
+			*(short *)(pb + 24) = ref;
+			*(long *)(pb + 28) = 0;
+			mac_pb(pb, TRAP_SETEOF);
+		}
+	} else
+		ref = hopen(p, mode == MODE_OLDFILE ? 1 : 3);
+	if (!ref)
+		return 0;
+	f = mm_alloc(sizeof(*f));
+	if (!f) {
+		fm_err(-108);
+		return 0;
+	}
+	f->ref = ref;
+	f->binary = 1;
 	return (BPTR)f;
 }
 
@@ -853,7 +901,7 @@ LONG Read(BPTR fh, APTR buf, LONG n)
 	*(LONG *)(pb + 36) = n;
 	mac_pb(pb, TRAP_READ);                  /* eofErr with what there was is fine */
 	got = *(LONG *)(pb + 40);
-	for (i = 0; i < got; i++)
+	for (i = 0; !f->binary && i < got; i++)
 		if (b[i] == '\r')
 			b[i] = '\n';
 	return got;
@@ -869,7 +917,7 @@ LONG Write(BPTR fh, APTR buf, LONG n)
 		UBYTE pb[64];
 		LONG k = n - done > (LONG)sizeof chunk ? (LONG)sizeof chunk : n - done, i;
 		for (i = 0; i < k; i++)
-			chunk[i] = s[done + i] == '\n' ? '\r' : s[done + i];
+			chunk[i] = s[done + i] == '\n' && !f->binary ? '\r' : s[done + i];
 		memset(pb, 0, sizeof pb);
 		*(short *)(pb + 24) = f->ref;
 		*(char **)(pb + 32) = chunk;
