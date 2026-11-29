@@ -225,7 +225,17 @@ LONG MUI_AslRequest(APTR req, const struct TagItem *tags)
 	(void)tags;
 	memset(&rep, 0, sizeof rep);
 	if (r->save) {
-		mac_stdputfile(mac_pstr(p1, r->title), mac_pstr(p2, r->initial), &rep);
+		/* the default name as an HFS volume takes it: 31 bytes at most, no ':'. A longer one
+		   (Lagoon offered a share's file names of any length) brought System 7 down with an
+		   F-line error after Save */
+		unsigned i;
+		mac_pstr(p2, r->initial);
+		if (p2[0] > 31)
+			p2[0] = 31;
+		for (i = 1; i <= p2[0]; i++)
+			if (p2[i] == ':')
+				p2[i] = '-';
+		mac_stdputfile(mac_pstr(p1, r->title), p2, &rep);
 	} else {
 		long types[1] = { MAC_TYPE('T', 'E', 'X', 'T') };
 		mac_stdgetfile(r->any ? -1 : 1, types, &rep);
