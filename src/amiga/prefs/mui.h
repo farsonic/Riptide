@@ -227,6 +227,7 @@ struct MUIP_CreateShortHelp { ULONG MethodID; LONG mx; LONG my; };
 #define MUIA_UserData                0x80420313UL
 #define MUIA_NoNotify                0x804237f9UL
 #define MUIA_String_Contents         0x80428ffdUL
+#define MUIA_Text_Contents           0x8042f8dcUL
 #define MUIA_String_MaxLen           0x80424984UL
 #define MUIA_String_Acknowledge      0x8042026cUL
 #define MUIA_Cycle_Entries           0x80420629UL
