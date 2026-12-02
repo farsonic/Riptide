@@ -13,7 +13,9 @@
  *     (RFC 7323 4.3; Linux 1b92780ae4fc);
  *   - SYN-RECEIVED: an in-window RST that is not at RCV.NXT gets a
  *     challenge ACK and leaves the connection attempt alone; the exact
- *     one ends it (RFC 9293 3.10.7.4; Linux a28c4fcbf774).
+ *     one ends it (RFC 9293 3.10.7.4; Linux a28c4fcbf774);
+ *   - the timestamp offset differs per connection, not per host pair
+ *     (Linux 165573e41f2f).
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include "t_tcp_common.h"
@@ -408,6 +410,20 @@ static void test_synrecv_rst(void)
 	drain();
 }
 
+static void test_ts_offset(void)
+{
+	rt_in6_addr l, r;
+	u32 a, b, c;
+
+	rt_in6_set_v4mapped(&l, rt_htonl(ME));
+	rt_in6_set_v4mapped(&r, rt_htonl(PEER));
+	a = tcp_secure_ts_off(&l, &r, rt_htons(1024), rt_htons(80));
+	b = tcp_secure_ts_off(&l, &r, rt_htons(1025), rt_htons(80));
+	c = tcp_secure_ts_off(&l, &r, rt_htons(1024), rt_htons(80));
+	CHECK(a == c);
+	CHECK(a != b);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -432,6 +448,7 @@ int main(void)
 	test_old_ack_fast_path();
 	test_old_ack_ts_recent();
 	test_synrecv_rst();
+	test_ts_offset();
 
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;

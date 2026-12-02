@@ -685,7 +685,7 @@ struct tcp_sock *tcp_lookup_established(const rt_in6_addr *saddr, u16 sport, con
 struct tcp_sock *tcp_lookup_listener(const rt_in6_addr *daddr, u16 dport);
 struct tcp_tw *tcp_tw_lookup(const rt_in6_addr *saddr, u16 sport, const rt_in6_addr *daddr, u16 dport);
 u32 tcp_secure_seq(const rt_in6_addr *saddr, const rt_in6_addr *daddr, u16 sport, u16 dport);
-u32 tcp_secure_ts_off(const rt_in6_addr *saddr, const rt_in6_addr *daddr);
+u32 tcp_secure_ts_off(const rt_in6_addr *saddr, const rt_in6_addr *daddr, u16 sport, u16 dport);
 u32 tcp_cookie_hash(const rt_in6_addr *saddr, const rt_in6_addr *daddr, u16 sport, u16 dport,
                     u32 count, u32 c);
 u32 tcp_addr_fold(const rt_in6_addr *a);

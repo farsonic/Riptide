@@ -255,7 +255,7 @@ static void tcp_conn_request(struct tcp_sock *lp, struct rt_buf *b, const rt_in6
 	req->mss = (u16)(tcp_route_mtu(raddr, req->scope) - (rt_in6_is_v4mapped(raddr) ? 40 : 60));
 	if (lp->rx_opt.user_mss && req->mss > lp->rx_opt.user_mss)
 		req->mss = lp->rx_opt.user_mss;
-	req->ts_off = tcp_secure_ts_off(laddr, raddr);
+	req->ts_off = tcp_secure_ts_off(laddr, raddr, lport, rport);
 	tcp_req_window(lp, req);
 
 	if (want_cookie) {
@@ -526,7 +526,7 @@ static int tcp_cookie_check_ack(struct tcp_sock *lp, struct rt_buf *b, const rt_
 		return 1;
 	}
 	rt_tcpstat.SyncookiesRecv++;
-	req.ts_off = tcp_secure_ts_off(laddr, raddr);
+	req.ts_off = tcp_secure_ts_off(laddr, raddr, req.loc_port, req.rmt_port);
 	memset(&opt, 0, sizeof(opt));
 	opt.tstamp_ok = 1;
 	tcp_parse_options(b->data, cb->hdr_len, &opt, 1);
