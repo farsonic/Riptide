@@ -452,7 +452,7 @@ static int tcp_check_req(struct tcp_sock *lp, struct tcp_request_sock *req, stru
 		rt_buf_free(b);
 		return 0;
 	}
-	if ((flg & TCPHDR_ACK) && cb->ack_seq != req->snt_isn + 1)
+	if ((flg & TCPHDR_ACK) && !(flg & TCPHDR_RST) && cb->ack_seq != req->snt_isn + 1)
 		return 1;
 	if (paws_reject || !tcp_in_window(cb->seq, cb->end_seq, req->rcv_isn + 1,
 	                                  req->rcv_isn + 1 + req->rcv_wnd)) {
@@ -467,6 +467,15 @@ static int tcp_check_req(struct tcp_sock *lp, struct tcp_request_sock *req, stru
 		req->ts_recent = opt.rcv_tsval;
 	if (cb->seq == req->rcv_isn)
 		flg &= ~TCPHDR_SYN;
+	/* RFC 5961 3.2 as RFC 9293 3.10.7.4 applies it to SYN-RECEIVED: an
+	 * in-window RST that is not exactly at RCV.NXT gets a challenge ACK
+	 * (Linux a28c4fcbf774) */
+	if ((flg & TCPHDR_RST) && cb->seq != req->rcv_isn + 1) {
+		if (tcp_challenge_ack_allowed(&req->last_oow_ack_time))
+			tcp_req_ack(req);
+		rt_buf_free(b);
+		return 0;
+	}
 	if (flg & (TCPHDR_RST | TCPHDR_SYN)) {
 		int rst = !(flg & TCPHDR_RST);
 		rt_tcpstat.AttemptFails++;

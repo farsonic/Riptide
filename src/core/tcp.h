@@ -181,7 +181,8 @@ struct tcp_skb_cb {
 #define FLAG_ACK_MAYBE_DELAYED  0x10000
 #define FLAG_DSACK_TLP          0x20000
 #define FLAG_ACKED            (FLAG_DATA_ACKED | FLAG_SYN_ACKED)
-#define FLAG_NOT_DUP          (FLAG_DATA | FLAG_WIN_UPDATE | FLAG_ACKED)
+/* an ACK that moves snd_una, even by less than a segment, is no duplicate */
+#define FLAG_NOT_DUP          (FLAG_DATA | FLAG_WIN_UPDATE | FLAG_ACKED | FLAG_SND_UNA_ADVANCED)
 #define FLAG_CA_ALERT         (FLAG_DATA_SACKED | FLAG_ECE | FLAG_DSACKING_ACK)
 #define FLAG_FORWARD_PROGRESS (FLAG_ACKED | FLAG_DATA_SACKED)
 
@@ -491,6 +492,7 @@ struct tcp_request_sock {
 	u8  num_retrans;
 	u8  acked;
 	u8  tos;
+	u32 last_oow_ack_time;         /* RFC 5961 challenge ACK rate limit */
 };
 
 /* Time-wait record (Linux inet_timewait_sock / tcp_timewait_sock) */
@@ -710,6 +712,7 @@ void tcp_fast_path_on(struct tcp_sock *tp);
 void tcp_fast_path_check(struct tcp_sock *tp);
 void tcp_enter_quickack_mode(struct tcp_sock *tp, u32 max_quickacks);
 void tcp_send_challenge_ack(struct tcp_sock *tp);
+int  tcp_challenge_ack_allowed(u32 *last);
 int  tcp_paws_check(const struct tcp_sock *tp, u32 ts_recent, u32 ts_recent_stamp, u32 tsval, int paws_win);
 void tcp_store_ts_recent(struct tcp_sock *tp);
 int  tcp_ack_update_rtt(struct tcp_sock *tp, int flag, s32 seq_rtt_us, s32 sack_rtt_us, s32 ca_rtt_us);

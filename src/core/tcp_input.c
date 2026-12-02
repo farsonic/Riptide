@@ -630,23 +630,30 @@ static int tcp_oow_rate_limited(struct tcp_sock *tp, const struct rt_buf *b, u32
 	return 0;
 }
 
-void tcp_send_challenge_ack(struct tcp_sock *tp)
+/* RFC 5961 7: may one more challenge ACK go out (per connection limit
+ * in *last, then the global randomised one)? Counts it if so. */
+int tcp_challenge_ack_allowed(u32 *last)
 {
 	u32 now = tcp_jiffies() / 1000u;
 
-	/* per socket limit first, then the global (randomised) one */
-	if (tp->last_oow_ack_time && (u32)(tcp_jiffies() - tp->last_oow_ack_time) < TCP_INVALID_RATELIMIT)
-		return;
-	tp->last_oow_ack_time = tcp_jiffies() ? tcp_jiffies() : 1;
+	if (*last && (u32)(tcp_jiffies() - *last) < TCP_INVALID_RATELIMIT)
+		return 0;
+	*last = tcp_jiffies() ? tcp_jiffies() : 1;
 	if (now != challenge_timestamp) {
 		challenge_timestamp = now;
 		challenge_count = TCP_CHALLENGE_LIMIT / 2 + rt_random32() % TCP_CHALLENGE_LIMIT;
 	}
-	if (challenge_count > 0) {
-		challenge_count--;
-		rt_tcpstat.TCPChallengeACK++;
+	if (!challenge_count)
+		return 0;
+	challenge_count--;
+	rt_tcpstat.TCPChallengeACK++;
+	return 1;
+}
+
+void tcp_send_challenge_ack(struct tcp_sock *tp)
+{
+	if (tcp_challenge_ack_allowed(&tp->last_oow_ack_time))
 		tcp_send_ack(tp);
-	}
 }
 
 static void tcp_send_dupack(struct tcp_sock *tp, const struct rt_buf *b)
@@ -781,9 +788,12 @@ static int tcp_ack_update_window(struct tcp_sock *tp, const struct rt_buf *b, u3
 	if (!(TCP_SKB_CB(b)->tcp_flags & TCPHDR_SYN))
 		nwin <<= tp->rx_opt.snd_wscale;
 	if (tcp_may_update_window(tp, ack, ack_seq, nwin)) {
-		flag |= FLAG_WIN_UPDATE;
 		tp->snd_wl1 = ack_seq;
 		if (tp->snd_wnd != nwin) {
+			/* only a real change: a pure ACK with SEG.SEQ > SND.WL1
+			 * (the peer sends data too) is still a duplicate
+			 * (RFC 5681 2 (e); Linux 11140c51df12) */
+			flag |= FLAG_WIN_UPDATE;
 			if (!nwin || (!tp->snd_wnd && tp->max_window))
 				TCP_DBG(tp, "peer window %lu -> %lu%s", (unsigned long)tp->snd_wnd, (unsigned long)nwin,
 				        nwin ? "" : " (zero window)");
@@ -952,8 +962,13 @@ static int tcp_ack(struct tcp_sock *tp, struct rt_buf *b, int flag)
 		}
 		goto old_ack;
 	}
-	if (rt_seq_after(ack, tp->snd_nxt))
+	if (rt_seq_after(ack, tp->snd_nxt)) {
+		/* an ACK of data never sent: drop it and ACK (RFC 9293
+		 * 3.10.7.4, RFC 5961 5.2; Linux 42726ec644cb) */
+		if (!(flag & FLAG_NO_CHALLENGE_ACK))
+			tcp_send_challenge_ack(tp);
 		return -1;
+	}
 	if (rt_seq_after(ack, prior_snd_una)) {
 		flag |= FLAG_SND_UNA_ADVANCED;
 		tp->icsk_retransmits = 0;
@@ -966,7 +981,6 @@ static int tcp_ack(struct tcp_sock *tp, struct rt_buf *b, int flag)
 		/* window constant, pure forward advance */
 		tp->snd_wl1 = ack_seq;
 		tcp_snd_una_update(tp, ack);
-		flag |= FLAG_WIN_UPDATE;
 		rt_tcpstat.TCPHPAcks++;
 	} else {
 		if (ack_seq != cb->end_seq)
@@ -1018,6 +1032,11 @@ no_queue:
 	return 1;
 
 old_ack:
+	/* an old ACK may carry new data: its timestamp is the one to echo
+	 * (RFC 7323 4.3; Linux 1b92780ae4fc), set before SACK processing
+	 * can send anything */
+	if (flag & FLAG_UPDATE_TS_RECENT)
+		tcp_replace_ts_recent(tp, cb->seq);
 	if (tp->rx_opt.sack_off) {
 		flag |= tcp_sacktag_write_queue(tp, b, prior_snd_una, &sack);
 		tcp_fastretrans_alert(tp, prior_snd_una, num_dupack, &flag, &rexmit);
@@ -1878,11 +1897,14 @@ void tcp_rcv_established(struct tcp_sock *tp, struct rt_buf *b)
 
 	tp->rx_opt.saw_tstamp = 0;
 	tp->rx_opt.sack_off = 0;
-	/* header prediction: flags (minus PSH) and window as expected */
+	/* header prediction: flags (minus PSH) and window as expected, the
+	 * ACK in [snd_una, snd_nxt]: an old ACK takes the slow path, which
+	 * validates it before any data moves rcv_nxt (Linux f81e6c3fb063) */
 	if ((rt_get_be32(th + 12) & 0xf0ff0000u & ~((u32)TCPHDR_PSH << 16)) ==
 	    (tp->pred_flags & 0xf0ff0000u) &&
 	    cb->window == (tp->pred_flags & 0xffff) && tp->pred_flags &&
-	    cb->seq == tp->rcv_nxt && !rt_seq_after(cb->ack_seq, tp->snd_nxt)) {
+	    cb->seq == tp->rcv_nxt && !rt_seq_before(cb->ack_seq, tp->snd_una) &&
+	    !rt_seq_after(cb->ack_seq, tp->snd_nxt)) {
 		if (hdr == TCP_HDR_LEN + TCPOLEN_TSTAMP_ALIGNED) {
 			if (!(th[20] == TCPOPT_NOP && th[21] == TCPOPT_NOP &&
 			      th[22] == TCPOPT_TIMESTAMP && th[23] == TCPOLEN_TIMESTAMP))
