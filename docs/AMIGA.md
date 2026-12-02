@@ -1215,7 +1215,11 @@ sysctl dns.edns_size=N   sysctl dns.tcp_fallback=0|1    # the same settings
 
 `sysctl dns.stats.tcp`, `dns.stats.tcp_failed`, `dns.stats.noedns` and
 `dns.stats.fragmented` count the TCP queries, the failed ones, the
-servers found without EDNS0 and the fragmented answers not used. Run time: `Riptide DNS EDNS_SIZE 0`, `Riptide DNS TCP OFF`,
+servers found without EDNS0 and the fragmented answers not used.
+Servers are asked in RFC 6724 order (RFC 10001): one without a route
+last, an IPv6 server before an IPv4 one, one in the site's own ULA
+prefix first, otherwise in the order configured or learned;
+`sysctl dns.server_order=0` keeps the configured order always. Run time: `Riptide DNS EDNS_SIZE 0`, `Riptide DNS TCP OFF`,
 `Riptide DNS` for the status; RiptidePrefs has both on the Names page.
 
 The raw BIND calls behave as BIND's without `RES_USE_EDNS0`: `res_send()`
@@ -2554,7 +2558,7 @@ Riptide is a multicast host (RFC 1112): it joins groups, reports them
 with IGMP and sends and receives multicast datagrams; it does not route
 multicast.
 
-**IGMP.** IGMPv3 (RFC 3376) by default, in its simplest form: every group
+**IGMP.** IGMPv3 (RFC 9776) by default, in its simplest form: every group
 is in EXCLUDE mode with an empty source list. Joins and leaves go out as
 state change reports at once and once more within a second (Robustness 2,
 or the querier's QRV), general queries are answered with one report of all
@@ -2562,7 +2566,9 @@ groups after a random delay up to the Maximum Response Time,
 group-and-source queries with the queried sources. When an IGMPv2 or v1
 querier is heard the interface falls back to that version (v1/v2 reports
 to the group with report suppression, v2 leaves to 224.0.0.2) until the
-older querier has been silent for 260 s (400 s for v1).
+older querier has been silent for 250 s plus its query's Maximum Response
+Time (RFC 9776 8.12: 260 s for the usual 10 s; 400 s for v1 when
+`net.inet.igmp.version=2`). MLD does the same with MLDv1 routers.
 `net.inet.igmp.version` (0 = automatic, 1..3) caps the version. Messages
 carry the Router Alert option, TTL 1 and TOS 0xc0. 224.0.0.1 is joined on
 every multicast interface and never reported. Groups are announced again
@@ -2615,7 +2621,7 @@ bring global addresses (SLAAC), the default router and more specific
 routes (RFC 4191), the link MTU, hop limit and DNS servers and search
 domain (RDNSS/DNSSL, RFC 8106). When the router sets the O (or M) flag
 Riptide also asks a DHCPv6 server for DNS servers and the search domain
-(stateless DHCPv6, RFC 8415). Once a new global address has passed DAD
+(stateless DHCPv6, RFC 9915; a server's INF_MAX_RT bounds the retries). Once a new global address has passed DAD
 Riptide announces it to the routers (three unsolicited neighbour
 advertisements to ff02::2, a second apart, RFC 9131), so the first reply
 sent to it is not held up or lost while the router resolves it; `netstat
@@ -2679,7 +2685,9 @@ used:
   `gethostbyname2(name, AF_INET6)` returns AAAA records,
   `getaddrinfo()` takes `AF_INET6` and `AF_UNSPEC` (sorted by RFC 6724
   destination selection, so IPv4 comes first when there is no usable
-  IPv6 route), `AI_V4MAPPED`, `AI_ALL`, `AI_ADDRCONFIG` and zone ids
+  IPv6 route; with RFC 10076 a ULA of the local site comes before
+  global IPv6 and IPv4 addresses, `net.inet6.ip6.known_local_ula=0`
+  turns that off), `AI_V4MAPPED`, `AI_ALL`, `AI_ADDRCONFIG` and zone ids
   (`fe80::1%eth0`), and `getnameinfo()` takes `sockaddr_in6`.
   bsdsocket.library's `gethostbyaddr()` resolves IPv6 addresses
   (`type` 28, `len` 16); `gethostbyname()` stays IPv4.

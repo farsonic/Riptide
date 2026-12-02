@@ -462,6 +462,15 @@ Open, keepalive, cork"); this is how they are built.
   (soft in RFC 1122) end a connect: the default ends it on the second
   report, which also covers Riptide's own ARP/ND failures (they answer
   queued packets with ICMP host unreachable).
+* **Segment validation** (`tcp_validate_incoming()`, `tcp_ack()`,
+  `tcp_check_req()`) follows Linux and RFC 5961/9293: challenge ACKs
+  (per-connection and global limits, `tcp_challenge_ack_allowed()`) for
+  in-window RSTs off RCV.NXT (also in SYN-RECEIVED), SYNs, ACKs older than
+  SND.UNA - MAX.SND.WND and ACKs of unsent data; header prediction only
+  for ACKs in [SND.UNA, SND.NXT]; an old ACK with data still refreshes
+  TS.Recent (RFC 7323 4.3); FLAG_WIN_UPDATE only for a real window
+  change, so a non-SACK peer's pure ACKs count as duplicates even while
+  it sends data. Timestamp offsets are per 4-tuple.
 * **Path MTU black holes** (`tcp_mtup.c`, Linux `icsk_mtup`: `tcp_mtup_init()`,
   `tcp_mtu_probe()`, `tcp_mtup_probe_success()`/`_failed()` and the timer's
   `tcp_mtu_probing()`; RFC 4821). Per connection `mtup_search_low`/`_high`
@@ -557,6 +566,8 @@ starts (after an RTO, with a finite ssthresh) are plain, as the RFC asks.
 `ssthresh` stays infinite during CSS, so the rest of the stack still
 sees slow start. The state fits in `ca_priv` (72 of 80 bytes, checked at
 compile time). `tests/t_cubic_unit.c` drives the hooks round by round.
+Classic HyStart tracks rounds from the start and only detects from cwnd
+16 on (Linux 25c1a9ca53db).
 
 ## Socket memory (tcp_mem.c)
 
@@ -717,7 +728,9 @@ to send with or without it and writes the UDP size, so one buffer
 serves both. That size is `edns_for()`: `w->edns` (capped at 1400),
 limited by the MTU of the route to the server (`rt_ip_route()` /
 `rt_ip6_route()`, so a known path MTU counts) minus the IP and UDP
-headers (RFC 9715 3.1). Per server,
+headers (RFC 9715 3.1). `work_alloc()` orders its copy of the server
+list by RFC 6724 (`rt_inet_order_dest()`, zones kept) as RFC 10001 4.3
+asks, unless `dns.server_order` is 0. Per server,
 `dns_server.noedns` (with a 10 minute deadline, copied into the work
 copy and set in the global table by `server_noedns()`) says to leave the
 OPT record out: set on FORMERR/NOTIMP to an EDNS0 query (which is then
@@ -814,19 +827,21 @@ the field 0 for IPv4. IPv6 ignores it (RFC 8200 requires the checksum).
 ## IPv6
 
 Riptide is a dual-stack host (RFC 8200, 4291, 4861, 4862, 8981, 7217,
-3810, 6724, 4443, 8106, 8415 stateless). The contract is `rt_ip6.h`;
+9777 (MLDv2), 6724 with RFC 10076, 4443, 8106, 9915 stateless). The full
+list of standards, with where each lives and how far it goes, is in
+`docs/UPSTREAM.md`. The contract is `rt_ip6.h`;
 the code is in `src/core`:
 
 | File | Contents |
 |---|---|
 | `inet6_text.c` | Text forms (RFC 4291 2.2 parsing, RFC 5952 output) and address helpers. Self contained, so the Amiga tools link it too. |
 | `ip6.c` | Input (extension header walk, option action bits, hop-by-hop only first, atomic fragments), output (optional Router Alert), forwarding, the sysctls and the 1-second slow timer that drives lifetimes. |
-| `ip6_if.c` | Per-interface state (`nif->ip6`): addresses, DAD (RFC 7527 nonces), RFC 9131 announcements of new global addresses, SLAAC with the two-hour rule, RFC 7217 identifiers (SipHash-2-4), RFC 8981 temporary addresses, MLDv2 with v1 fallback, router solicitations, source selection (RFC 6724 rules 1-3, 5-8 and a fixed policy table). |
+| `ip6_if.c` | Per-interface state (`nif->ip6`): addresses, DAD (RFC 7527 nonces), RFC 9131 announcements of new global addresses, SLAAC with the two-hour rule, RFC 7217 identifiers (SipHash-2-4), RFC 8981 temporary addresses, MLDv2 with v1 fallback, router solicitations, source selection (RFC 6724 rules 1-3, 5-8; the RFC 10076 policy table with known-local ULAs from RIOs, PIOs and own ULAs, RAs with the RFC 10075 SNAC flag ignored). |
 | `nd6.c` | Neighbour cache (RFC 4861 states incl. DELAY/PROBE; router entries) and NS/NA/RS/RA/redirect handling, RA options PIO, MTU, RIO (RFC 4191), RDNSS/DNSSL (RFC 8106). |
 | `route6.c` | Longest-prefix table, default routers with preference, RA routes with lifetimes, PMTU entries (minimum 1280), redirects. |
 | `ip6_frag.c` | Reassembly (RFC 5722: overlaps drop the datagram; RFC 7112: the whole header chain in the first fragment) and fragmentation with random identifiers (RFC 7739). |
 | `icmp6.c` | Echo, errors with per-destination token buckets plus a global limit (packet too big exempt), error delivery to transports, ND/MLD dispatch. |
-| `dhcp6.c` | Stateless DHCPv6 client (Information-request when an RA has O or M). |
+| `dhcp6.c` | Stateless DHCPv6 client (Information-request when an RA has O or M; INF_MAX_RT honoured). |
 | `inet.c` | The family-independent glue the transports use. |
 
 **One address type in the transports.** TCP, UDP and raw keep every
