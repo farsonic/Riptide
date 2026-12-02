@@ -402,8 +402,10 @@ static void test_bringup(void)
 	}
 	advance(1500);
 	CHECK(!(ia->flags & RT_IN6_IFF_TENTATIVE));
-	/* router solicitation after a random delay of up to a second */
-	advance(1200);
+	/* router solicitation after a random delay of up to a second; the
+	 * windows below start when it is seen (the delays are random) */
+	for (i = 0; i < 24 && !count_type(&eth0_cap, RT_ND_ROUTER_SOLICIT); i++)
+		advance(50);
 	b = take(&eth0_cap, RT_ND_ROUTER_SOLICIT, &m, &len);
 	CHECK(b != NULL);
 	if (b) {
@@ -412,7 +414,8 @@ static void test_bringup(void)
 		      len == 16 && m[8] == 1 && !memcmp(m + 10, eth0_mac, 6));
 		rt_buf_free(b);
 	}
-	/* RFC 7559: no answer, so again after 4 s, then 8 s (each +-10 %) */
+	/* RFC 7559: no answer, so again after 4 s, then 8 s (each +-10 %):
+	 * at 3.6-4.4 s, then 11.2-12.8 s, then 26.4 s or later */
 	advance(9000);
 	CHECK(count_type(&eth0_cap, RT_ND_ROUTER_SOLICIT) == 1);
 	flush(&eth0_cap);
@@ -869,6 +872,7 @@ static void test_gratuitous_na(void)
 	rt_in6_addr a = A("2001:db8:7::7"), d = A("2001:db8:7::8"), q = A("2001:db8:7::9");
 	struct in6_ifaddr *ia;
 	u32 before;
+	int i;
 
 	advance(3000);                  /* earlier tests' announcements end */
 	flush(&eth1_cap);
@@ -882,8 +886,10 @@ static void test_gratuitous_na(void)
 	advance(900);
 	CHECK(ia && (ia->flags & RT_IN6_IFF_TENTATIVE));
 	CHECK(take_unas(&eth1_cap, &eth1, &a) == 0);
-	/* preferred: the first at once, three in all, a second apart */
-	advance(1200);
+	/* preferred (the probe's delay is random: wait for it): the first
+	 * at once, three in all, a second apart */
+	for (i = 0; i < 24 && ia && (ia->flags & RT_IN6_IFF_TENTATIVE); i++)
+		advance(50);
 	CHECK(ia && !(ia->flags & RT_IN6_IFF_TENTATIVE));
 	CHECK(take_unas(&eth1_cap, &eth1, &a) == 1);
 	advance(1000);
@@ -1581,6 +1587,107 @@ static void test_ptp(void)
 	flush(&tun0_cap);
 }
 
+/* captured NS for target t (the others stay); the buffers are freed */
+static int take_ns_for(struct cap *c, const rt_in6_addr *t)
+{
+	struct rt_buf *b, *next;
+	int n = 0;
+
+	for (b = c->q.head; b; b = next) {
+		u8 nxt;
+		int o = b->len >= 40 ? ip6_skip_exthdr(b->data, b->len, &nxt) : -1;
+		next = b->next;
+		if (o >= 0 && nxt == RT_IPPROTO_ICMPV6 && b->data[o] == RT_ND_NEIGHBOR_SOLICIT &&
+		    b->len >= (u32)o + 24 && !memcmp(b->data + o + 8, t->b, 16)) {
+			rt_bufq_unlink(&c->q, b);
+			rt_buf_free(b);
+			n++;
+		}
+	}
+	return n;
+}
+
+static int cfg(const char *line)
+{
+	char err[160];
+	int r;
+
+	rt_lock();
+	r = rt_config_line(line, err, sizeof(err), NULL);
+	rt_unlock();
+	if (r < 0)
+		fprintf(stderr, "%s: %s\n", line, err);
+	return r;
+}
+
+/* the IPv6 page of RiptidePrefs and its IPv6 addresses list, through the
+ * riptide.conf lines it writes: Duplicate checks (dad_count), "nodad",
+ * and Router advertisements off (accept_rtadv) */
+static void test_prefs_lines(void)
+{
+	rt_in6_addr a3 = A("2001:db8:5::3"), a0 = A("2001:db8:5::4"), an = A("2001:db8:5::5");
+	struct in6_ifaddr *ia;
+	struct rt_nexthop6 nh;
+	u8 m[200];
+	u32 n;
+
+	advance(3000);
+	flush(&eth1_cap);
+	/* three checks: three NS a second apart, usable only after them */
+	CHECK(cfg("sysctl net.inet6.ip6.dad_count=3") == 0);
+	CHECK(cfg("ifconfig eth1 inet6 2001:db8:5::3/64") == 0);
+	ia = in6_ifa_find(&eth1, &a3);
+	CHECK(ia && (ia->flags & RT_IN6_IFF_TENTATIVE));
+	advance(2500);
+	CHECK(ia && (ia->flags & RT_IN6_IFF_TENTATIVE));
+	advance(2000);
+	CHECK(ia && !(ia->flags & RT_IN6_IFF_TENTATIVE));
+	n = (u32)take_ns_for(&eth1_cap, &a3);
+	CHECK(n == 3);
+	/* 0: no check, usable at once */
+	CHECK(cfg("sysctl net.inet6.ip6.dad_count=0") == 0);
+	CHECK(cfg("ifconfig eth1 inet6 2001:db8:5::4/64") == 0);
+	ia = in6_ifa_find(&eth1, &a0);
+	CHECK(ia && !(ia->flags & RT_IN6_IFF_TENTATIVE));
+	advance(3000);
+	CHECK(take_ns_for(&eth1_cap, &a0) == 0);
+	/* "nodad" on the address line (Check for duplicates: Off) */
+	CHECK(cfg("sysctl net.inet6.ip6.dad_count=1") == 0);
+	CHECK(cfg("ifconfig eth1 inet6 2001:db8:5::5/64 nodad") == 0);
+	ia = in6_ifa_find(&eth1, &an);
+	CHECK(ia && !(ia->flags & RT_IN6_IFF_TENTATIVE));
+	advance(3000);
+	CHECK(take_ns_for(&eth1_cap, &an) == 0);
+	CHECK(cfg("ifconfig eth1 inet6 2001:db8:5::3 delete") == 0);
+	CHECK(cfg("ifconfig eth1 inet6 2001:db8:5::4 delete") == 0);
+	CHECK(cfg("ifconfig eth1 inet6 2001:db8:5::5 delete") == 0);
+
+	/* Router advertisements off: an RA leaves no address and no route */
+	CHECK(cfg("sysctl net.inet6.ip6.accept_rtadv=0") == 0);
+	n = build_ra(m, 30, 0, 0, "2001:db8:44::", 30, 20, 0, 0);
+	deliver(&eth1, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	advance(100);
+	CHECK(!route6_onlink(P("2001:db8:44::1")));
+	{
+		struct ip6_if *ifp = ip6_ifp(&eth1);
+		for (ia = ifp ? ifp->addrs : NULL; ia; ia = ia->next)
+			CHECK(!rt_in6_prefix_eq(&ia->addr, P("2001:db8:44::"), 64));
+	}
+	rt_lock();
+	CHECK(rt_ip6_route(P("2001:db8:77::1"), &eth1, &nh) < 0 || nh.netif != &eth1 ||
+	      !rt_in6_eq(&nh.nexthop, &rtr_ll));
+	rt_unlock();
+	/* on again: the next RA is taken */
+	CHECK(cfg("sysctl net.inet6.ip6.accept_rtadv=1") == 0);
+	deliver(&eth1, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	advance(100);
+	CHECK(route6_onlink(P("2001:db8:44::1")));
+	CHECK(count_autoconf(&eth1) == 1);
+	advance(32000);                 /* all of it times out */
+	CHECK(count_autoconf(&eth1) == 0 && !route6_onlink(P("2001:db8:44::1")));
+	flush(&eth1_cap);
+}
+
 int main(void)
 {
 	rt_buf_drain_cache();
@@ -1596,6 +1703,7 @@ int main(void)
 	test_neighbours();
 	test_dad_conflict();
 	test_gratuitous_na();
+	test_prefs_lines();
 	test_exthdr();
 	test_reassembly();
 	test_nd_fragmented();
