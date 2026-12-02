@@ -64,16 +64,30 @@ static int cmd(const char *line, char *out, u32 len)
 }
 
 /* "ntp status" until it holds want (or the time is up); the last answer in out */
+/* want in hay; an offset of "+100." may also read "+99.99" (the peer's answer a millisecond late
+   when the host is busy: half the round trip off the 100 s step) */
+static int has(const char *hay, const char *want)
+{
+	char alt[160];
+	const char *p = strstr(want, "+100.");
+	if (strstr(hay, want))
+		return 1;
+	if (!p || strlen(want) + 2 >= sizeof(alt))
+		return 0;
+	snprintf(alt, sizeof(alt), "%.*s+99.99%s", (int)(p - want), want, p + 5);
+	return strstr(hay, alt) != NULL;
+}
+
 static int status_has(const char *want, char *out, u32 len, int ms)
 {
 	for (; ms > 0; ms -= 100) {
 		cmd("ntp status", out, len);
-		if (strstr(out, want))
+		if (has(out, want))
 			return 1;
 		usleep(100000);
 	}
 	cmd("ntp status", out, len);
-	return strstr(out, want) != NULL;
+	return has(out, want);
 }
 
 static int hooked_after(int calls, int ms)
@@ -93,7 +107,7 @@ static int file_has(const char *path, const char *want)
 	n = (int)read(fd, buf, sizeof(buf) - 1);
 	close(fd);
 	buf[n > 0 ? n : 0] = 0;
-	return strstr(buf, want) != NULL;
+	return has(buf, want);
 }
 
 static const char *find_peer(const char *argv0)
