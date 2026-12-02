@@ -1182,6 +1182,7 @@ void rt_ip6_if_down(struct rt_netif *nif)
 	}
 	rt_nd6_flush(nif, 1);
 	rt_route6_flush_learned(nif);
+	ip6_known_local_flush(nif);
 	dhcp6_stop(nif);
 }
 
@@ -1261,23 +1262,161 @@ int rt_ip6_ifenable(struct rt_netif *nif, int on)
 
 struct policy { rt_in6_addr prefix; u8 plen, prec, label; };
 
+/* RFC 6724 2.1 as RFC 10076 3.1 updates it: ULAs above IPv4, 6to4 as
+ * low as Teredo, IPv4 at 20 */
 static const struct policy policy_table[] = {
 	{ { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 } }, 128, 50, 0 },
-	{ { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0 } }, 96, 35, 4 },
+	{ { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0 } }, 96, 20, 4 },
 	{ { { 0x20, 0x01, 0, 0 } }, 32, 5, 5 },
-	{ { { 0x20, 0x02 } }, 16, 30, 2 },
+	{ { { 0x20, 0x02 } }, 16, 5, 2 },
 	{ { { 0x3f, 0xfe } }, 16, 1, 12 },
 	{ { { 0xfe, 0xc0 } }, 10, 1, 11 },
-	{ { { 0xfc } }, 7, 3, 13 },
+	{ { { 0xfc } }, 7, 30, 13 },
 	{ { { 0 } }, 96, 1, 3 },
 	{ { { 0 } }, 0, 40, 1 },
 };
+
+/* ---- known-local ULAs (RFC 10076 3.3) ----
+ * Prefixes under fd00::/8 the site is known to use go into the policy
+ * table with precedence 45 and label 14, so known-local ULA pairs beat
+ * GUAs and IPv4 while other ULAs (label 13) never pair with them. They
+ * come from RIOs of /40 or longer (rule 3), PIOs (as /48, rule 4), both
+ * dropped when their lifetime ends (rule 7), and from our own ULA
+ * addresses (as /48, rule 5), looked up when asked so a removed address
+ * stops counting at once. RAs with the SNAC router flag (RFC 10075) are
+ * not used (rule 1); their PIOs are kept only to leave out the addresses
+ * made from them. net.inet6.ip6.known_local_ula 0 turns it off. */
+#define KL_MAX 8
+
+s32 rt_ip6_known_local = 1;
+
+struct known_local {
+	rt_in6_addr pfx;
+	u32 expires_s;              /* rt_ip6_seconds(); 0 = forever */
+	u32 ifindex;
+	u8 plen;
+	u8 kind;                    /* KL_* */
+	u8 used;
+};
+enum { KL_RIO = 1, KL_PIO = 2, KL_SNAC = 3 };
+static struct known_local known_local[KL_MAX];
+
+static const struct policy known_local_policy = { { { 0xfd } }, 8, 45, 14 };
+
+static int kl_live(const struct known_local *k, u32 now)
+{
+	return k->used && (!k->expires_s || (s32)(k->expires_s - now) > 0);
+}
+
+void ip6_known_local_note(const struct rt_netif *nif, const rt_in6_addr *pfx, int plen, u32 lifetime,
+                          int rio, int snac)
+{
+	u8 kind = (u8)(snac ? KL_SNAC : rio ? KL_RIO : KL_PIO);
+	u32 now = rt_ip6_seconds();
+	struct known_local *k, *free_k = NULL;
+	rt_in6_addr p;
+	unsigned i;
+
+	if (pfx->b[0] != 0xfd)
+		return;
+	if (rio && plen < 40)
+		return;                 /* rule 3 */
+	if (!rio)
+		plen = 48;              /* rule 4 */
+	if (plen > 128)
+		return;
+	rt_in6_mask(&p, pfx, plen);
+	for (i = 0; i < KL_MAX; i++) {
+		k = &known_local[i];
+		if (!kl_live(k, now)) {
+			k->used = 0;
+			if (!free_k)
+				free_k = k;
+			continue;
+		}
+		if (k->kind == kind && k->plen == plen && k->ifindex == nif->index && rt_in6_eq(&k->pfx, &p))
+			break;
+	}
+	if (i == KL_MAX) {
+		if (!lifetime || !free_k)
+			return;
+		k = free_k;
+		k->pfx = p;
+		k->plen = (u8)plen;
+		k->kind = kind;
+		k->ifindex = nif->index;
+		k->used = 1;
+	}
+	if (!lifetime) {
+		k->used = 0;
+		return;
+	}
+	k->expires_s = lifetime == RT_IN6_INFINITE ? 0 : now + lifetime;
+	if (!k->expires_s && lifetime != RT_IN6_INFINITE)
+		k->expires_s = 1;
+}
+
+/* the interface went down: what its routers said no longer holds */
+void ip6_known_local_flush(const struct rt_netif *nif)
+{
+	unsigned i;
+
+	for (i = 0; i < KL_MAX; i++)
+		if (known_local[i].ifindex == nif->index)
+			known_local[i].used = 0;
+}
+
+/* Is a in a prefix learned from RAs of this kind? */
+static int kl_listed(const rt_in6_addr *a, u8 kind, u32 now)
+{
+	unsigned i;
+
+	for (i = 0; i < KL_MAX; i++)
+		if (known_local[i].kind == kind && kl_live(&known_local[i], now) &&
+		    rt_in6_prefix_eq(a, &known_local[i].pfx, known_local[i].plen))
+			return 1;
+	return 0;
+}
+
+static int is_known_local(const rt_in6_addr *a)
+{
+	u32 now;
+	struct rt_netif *n;
+
+	if (!rt_ip6_known_local || a->b[0] != 0xfd)
+		return 0;
+	now = rt_ip6_seconds();
+	if (kl_listed(a, KL_RIO, now) || kl_listed(a, KL_PIO, now))
+		return 1;
+	/* rule 5: one of our ULAs in the same /48, unless only SNAC
+	 * routers advertised its prefix */
+	for (n = rt_netif_list(); n; n = n->next) {
+		const struct ip6_if *ifp = ip6_ifp(n);
+		const struct in6_ifaddr *ia;
+		for (ia = ifp ? ifp->addrs : NULL; ia; ia = ia->next) {
+			if (ia->addr.b[0] != 0xfd || (ia->flags & RT_IN6_IFF_DUPLICATED) ||
+			    rt_in6_common_prefix(&ia->addr, a) < 48)
+				continue;
+			if (kl_listed(&ia->addr, KL_SNAC, now))
+				continue;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+int rt_in6_known_local(const rt_in6_addr *a)
+{
+	return is_known_local(a);
+}
 
 static const struct policy *policy_of(const rt_in6_addr *a)
 {
 	const struct policy *best = &policy_table[RT_ARRAY_SIZE(policy_table) - 1];
 	unsigned i;
 
+	if (is_known_local(a))
+		return &known_local_policy;
 	for (i = 0; i < RT_ARRAY_SIZE(policy_table); i++) {
 		const struct policy *p = &policy_table[i];
 		if (p->plen > best->plen && rt_in6_prefix_eq(a, &p->prefix, p->plen))

@@ -19,6 +19,7 @@ extern s32 rt_ip6_dad_count;        /* net.inet6.ip6.dad_count */
 extern s32 rt_ip6_gratuitous_na;    /* net.inet6.ip6.gratuitous_na */
 extern s32 rt_ip6_addr_gen_mode;    /* 0 EUI-64, 1 RFC 7217 stable privacy */
 extern s32 rt_ip6_mtu_expires;      /* PMTU lifetime (s) */
+extern s32 rt_ip6_known_local;      /* net.inet6.ip6.known_local_ula (RFC 10076) */
 extern char rt_ip6_stable_secret[40];
 
 /* ---- per interface state (ip6_if.c), nif->ip6 ---- */
@@ -74,6 +75,11 @@ static inline struct ip6_if *ip6_ifp(const struct rt_netif *nif)
 
 /* ip6_if.c */
 void ip6_if_init(void);
+/* RFC 10076 known-local ULA prefixes from RAs (rio: an RIO, else a PIO;
+ * snac: the RA had the SNAC router flag; lifetime 0 removes) */
+void ip6_known_local_note(const struct rt_netif *nif, const rt_in6_addr *pfx, int plen, u32 lifetime,
+                          int rio, int snac);
+void ip6_known_local_flush(const struct rt_netif *nif);
 struct in6_ifaddr *in6_ifa_find(const struct rt_netif *nif, const rt_in6_addr *a);
 /* Any address (usable, not tentative) of scope link on nif: NULL if none. */
 struct in6_ifaddr *in6_ifa_linklocal(const struct rt_netif *nif, int usable);

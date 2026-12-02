@@ -164,6 +164,7 @@ int  rt_ip6_select_source(const rt_in6_addr *dst, const struct rt_netif *oif, rt
 /* RFC 6724 policy table: precedence and label of an address. */
 int  rt_in6_precedence(const rt_in6_addr *a);
 int  rt_in6_label(const rt_in6_addr *a);
+int  rt_in6_known_local(const rt_in6_addr *a);   /* RFC 10076 3.3 */
 /* Destination address ordering for getaddrinfo() (RFC 6724 6: rules 1, 2,
  * 5, 6, 8, 9 and 10; IPv4 addresses as IPv4-mapped). Stable. Lock held. */
 void rt_inet_sort_dest(rt_in6_addr *a, int n);

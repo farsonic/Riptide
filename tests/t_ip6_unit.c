@@ -1565,6 +1565,110 @@ static void test_dest_sort(void)
 	rt_unlock();
 }
 
+/* an RA with router lifetime 0, one RIO and one PIO (no L, no A flag:
+ * nothing configured from it), flags in the header */
+static u32 build_ra_ula(u8 *m, u8 flags, const char *rio, int rio_plen, u32 rio_life,
+                        const char *pio, u32 pio_life)
+{
+	u32 n = 16;
+	rt_in6_addr p;
+
+	memset(m, 0, 100);
+	m[0] = RT_ND_ROUTER_ADVERT;
+	m[5] = flags;
+	if (rio) {
+		p = A(rio);
+		m[n] = 24; m[n + 1] = 3; m[n + 2] = (u8)rio_plen;
+		rt_put_be32(m + n + 4, rio_life);
+		memcpy(m + n + 8, p.b, 16);
+		n += 24;
+	}
+	if (pio) {
+		p = A(pio);
+		m[n] = 3; m[n + 1] = 4; m[n + 2] = 64;
+		rt_put_be32(m + n + 4, pio_life);
+		rt_put_be32(m + n + 8, pio_life);
+		memcpy(m + n + 16, p.b, 16);
+		n += 32;
+	}
+	return n;
+}
+
+/* RFC 10076: the updated policy table and known-local ULAs */
+static void test_known_local(void)
+{
+	u8 m[100];
+	u32 n;
+	rt_in6_addr l[3], ula = A("fd00:1::1"), gua = A("2001:db8:7::1");
+
+	rt_lock();
+	CHECK(rt_in6_precedence(P("::ffff:192.0.2.1")) == 20);
+	CHECK(rt_in6_precedence(P("fd99::1")) == 30 && rt_in6_label(P("fd99::1")) == 13);
+	CHECK(rt_in6_precedence(P("2002:c000:201::1")) == 5);
+	CHECK(rt_in6_precedence(P("2001:db8:7::5")) == 40);
+	/* rule 5: our ULA makes its /48 known-local, nothing more */
+	CHECK(!rt_in6_known_local(P("fd00:1:0:2::5")));
+	CHECK(rt_in6_addr_add(&eth0, &ula, 64, RT_IN6_IFF_NODAD, RT_IN6_INFINITE, RT_IN6_INFINITE) == 0);
+	CHECK(rt_in6_addr_add(&eth0, &gua, 64, RT_IN6_IFF_NODAD, RT_IN6_INFINITE, RT_IN6_INFINITE) == 0);
+	CHECK(rt_in6_known_local(P("fd00:1:0:2::5")) && !rt_in6_known_local(P("fd00:2::5")));
+	CHECK(rt_in6_precedence(P("fd00:1:0:2::5")) == 45 && rt_in6_label(P("fd00:1:0:2::5")) == 14);
+	/* ULA-ULA within the site now beats IPv4 and a GUA; a foreign ULA
+	 * (label 13 against our 14) still loses to the GUA */
+	CHECK(rt_netif_set_addr(&eth0, rt_htonl(0xcb007101u), rt_htonl(0xffffff00u), 0) == 0);
+	l[0] = A("::ffff:203.0.113.5");
+	l[1] = A("2001:db8:7::5");
+	l[2] = A("fd00:1::5");
+	rt_inet_sort_dest(l, 3);
+	CHECK(rt_in6_eq(&l[0], P("fd00:1::5")) && rt_in6_eq(&l[1], P("2001:db8:7::5")));
+	l[0] = A("fd99::1");
+	l[1] = A("2001:db8:7::5");
+	rt_inet_sort_dest(l, 2);
+	CHECK(rt_in6_eq(&l[0], P("2001:db8:7::5")));
+	/* off: the plain RFC 6724 order (ULAs below IPv4 no more, but a
+	 * GUA pair first) */
+	CHECK(rt_sysctl_set_text("net.inet6.ip6.known_local_ula", "0") == 0);
+	CHECK(!rt_in6_known_local(P("fd00:1:0:2::5")));
+	l[0] = A("fd00:1::5");
+	l[1] = A("2001:db8:7::5");
+	rt_inet_sort_dest(l, 2);
+	CHECK(rt_in6_eq(&l[0], P("2001:db8:7::5")));
+	CHECK(rt_sysctl_set_text("net.inet6.ip6.known_local_ula", "1") == 0);
+	rt_in6_addr_del(&eth0, &ula);
+	rt_in6_addr_del(&eth0, &gua);
+	rt_netif_set_addr(&eth0, 0, 0, 0);
+	CHECK(!rt_in6_known_local(P("fd00:1:0:2::5")));
+	rt_unlock();
+
+	/* rules 3, 4, 7: an RIO of /40 or longer and a PIO (as /48) */
+	n = build_ra_ula(m, 0, "fd12:3400::", 40, 600, "fd55:1:2:3::", 600);
+	deliver(&eth0, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(rt_in6_known_local(P("fd12:3400:ff::1")) && !rt_in6_known_local(P("fd12:3401::1")));
+	CHECK(rt_in6_known_local(P("fd55:1:2:ffff::1")) && !rt_in6_known_local(P("fd55:1:3::1")));
+	rt_unlock();
+	n = build_ra_ula(m, 0, "fd66::", 32, 600, NULL, 0);       /* too short */
+	deliver(&eth0, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(!rt_in6_known_local(P("fd66::1")));
+	rt_unlock();
+	n = build_ra_ula(m, 0, "fd12:3400::", 40, 0, NULL, 0);    /* withdrawn */
+	deliver(&eth0, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(!rt_in6_known_local(P("fd12:3400:ff::1")) && rt_in6_known_local(P("fd55:1:2:ffff::1")));
+	rt_unlock();
+	advance(601000);                                          /* PIO expired */
+	rt_lock();
+	CHECK(!rt_in6_known_local(P("fd55:1:2:ffff::1")));
+	rt_unlock();
+	/* rule 1: nothing from an RA with the SNAC router flag */
+	n = build_ra_ula(m, 0x02, "fd77:1::", 48, 600, "fd78:1:2:3::", 600);
+	deliver(&eth0, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(!rt_in6_known_local(P("fd77:1::1")) && !rt_in6_known_local(P("fd78:1:2::1")));
+	rt_unlock();
+	flush(&eth0_cap);
+}
+
 /* RFC 9777 9.12: MLDv1 querier present for 2 * 125 s plus the query's
  * Maximum Response Delay (it used to be a fixed 260 s) */
 static void test_mld_v1_present(void)
@@ -1626,6 +1730,7 @@ int main(void)
 	test_select_route();
 	test_dest_sort();
 	test_mld_v1_present();
+	test_known_local();
 	test_ptp();
 	test_ratelimit();
 	test_ra_flood();
