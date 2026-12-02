@@ -26,12 +26,12 @@ struct dest_key {
 	int prec;
 };
 
-static void dest_key(const rt_in6_addr *d, struct dest_key *k)
+static void dest_key(const rt_in6_addr *d, u32 scope, struct dest_key *k)
 {
 	struct rt_inet_route r;
 
 	k->d = *d;
-	k->usable = rt_inet_route(d, 0, &r) == 0 && !rt_inaddr_is_any(&r.src);
+	k->usable = rt_inet_route(d, scope, &r) == 0 && !rt_inaddr_is_any(&r.src);
 	k->s = k->usable ? r.src : rt_in6addr_any;
 	k->ds = rt_in6_scope(d);
 	k->ss = k->usable ? rt_in6_scope(&k->s) : -1;
@@ -68,23 +68,47 @@ static int dest_cmp(const struct dest_key *a, const struct dest_key *b)
 	return 0;
 }
 
-void rt_inet_sort_dest(rt_in6_addr *a, int n)
+/* The RFC 6724 order of n (at most 16) destinations, each with its zone
+ * (scope, 0 = none): order[i] is the index of the i-th best. */
+void rt_inet_order_dest(const rt_in6_addr *a, const u32 *scope, int n, u8 *order)
 {
 	struct dest_key k[16], t;
+	u8 idx[16], ti;
 	int i, j;
 
 	if (n > 16)
 		n = 16;
-	for (i = 0; i < n; i++)
-		dest_key(&a[i], &k[i]);
+	for (i = 0; i < n; i++) {
+		dest_key(&a[i], scope ? scope[i] : 0, &k[i]);
+		idx[i] = (u8)i;
+	}
 	for (i = 1; i < n; i++) {                                /* insertion sort: stable */
 		t = k[i];
-		for (j = i; j > 0 && dest_cmp(&t, &k[j - 1]) < 0; j--)
+		ti = idx[i];
+		for (j = i; j > 0 && dest_cmp(&t, &k[j - 1]) < 0; j--) {
 			k[j] = k[j - 1];
+			idx[j] = idx[j - 1];
+		}
 		k[j] = t;
+		idx[j] = ti;
 	}
 	for (i = 0; i < n; i++)
-		a[i] = k[i].d;
+		order[i] = idx[i];
+}
+
+void rt_inet_sort_dest(rt_in6_addr *a, int n)
+{
+	rt_in6_addr t[16];
+	u8 order[16];
+	int i;
+
+	if (n > 16)
+		n = 16;
+	rt_inet_order_dest(a, NULL, n, order);
+	for (i = 0; i < n; i++)
+		t[i] = a[order[i]];
+	for (i = 0; i < n; i++)
+		a[i] = t[i];
 }
 
 int rt_inet_have_addr(int family)

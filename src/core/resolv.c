@@ -62,6 +62,7 @@
 int rt_dns_disallowed;
 s32 rt_dns_edns_size = 1232;   /* 0: no EDNS */
 s32 rt_dns_tcp = 1;            /* truncated answers again over TCP */
+static s32 dns_server_order = 1; /* 1: RFC 6724 order (RFC 10001 4.3), 0: as configured */
 u32 rt_dns_stat_tcp, rt_dns_stat_tcp_fail, rt_dns_stat_noedns, rt_dns_stat_frag;
 
 struct dns_server {
@@ -866,6 +867,49 @@ struct dns_work {
 	u8 q6[DNS_QBUF];
 };
 
+/* RFC 10001 4.3: a stub resolver orders the servers it was given (DHCP,
+ * DHCPv6, RAs, static) by RFC 6724, as getaddrinfo() orders addresses:
+ * reachable ones first, then matching scope and label, then precedence
+ * (an IPv6 server before an IPv4 one, a server in this site's ULA prefix
+ * before both, RFC 10076); equal ones keep the configured order. Lock
+ * held. */
+static void servers_order(struct dns_server *sv, int n)
+{
+	struct dns_server t[DNS_MAX_SERVERS];
+	rt_in6_addr a[DNS_MAX_SERVERS];
+	u32 scope[DNS_MAX_SERVERS];
+	u8 order[DNS_MAX_SERVERS];
+	int i;
+
+	memset(a, 0, sizeof(a));
+	memset(scope, 0, sizeof(scope));
+	for (i = 0; i < n; i++) {
+		a[i] = sv[i].addr;
+		scope[i] = sv[i].ifindex;
+		t[i] = sv[i];
+	}
+	rt_inet_order_dest(a, scope, n, order);
+	for (i = 0; i < n; i++)
+		sv[i] = t[order[i]];
+}
+
+/* the servers in the order lookups ask them (tests, diagnostics); lock
+ * held */
+int dns_servers_in_order(rt_in6_addr *out, int max)
+{
+	struct dns_server sv[DNS_MAX_SERVERS];
+	int i, n;
+
+	servers_expire();
+	n = dns_nservers;
+	memcpy(sv, dns_servers, sizeof(sv));
+	if (dns_server_order && n > 1)
+		servers_order(sv, n);
+	for (i = 0; i < n && i < max; i++)
+		out[i] = sv[i].addr;
+	return n;
+}
+
 static struct dns_work *work_alloc(u32 *addrs, int max)
 {
 	struct dns_work *w = rt_zalloc(sizeof(*w));
@@ -903,6 +947,8 @@ static struct dns_work *work_alloc(u32 *addrs, int max)
 	servers_expire();
 	w->nservers = dns_nservers;
 	memcpy(w->servers, dns_servers, sizeof(w->servers));
+	if (dns_server_order && w->nservers > 1)
+		servers_order(w->servers, w->nservers);
 	rt_strlcpy(w->search, dns_search, sizeof(w->search));
 	rt_unlock();
 	for (i = 0; i < w->nservers; i++)
@@ -2601,6 +2647,8 @@ static const struct rt_sysctl resolv_sysctls[] = {
 	  &rt_dns_edns_size, 0, DNS_EDNS_MAX, NULL, "EDNS0 UDP payload size (0 = no EDNS)" },
 	{ "dns.tcp_fallback", RT_SYSCTL_INT, RT_SYSCTL_RW, 3, { 9, 1, 1 },
 	  &rt_dns_tcp, 0, 1, NULL, "ask truncated answers again over TCP" },
+	{ "dns.server_order", RT_SYSCTL_INT, RT_SYSCTL_RW, 3, { 9, 1, 2 },
+	  &dns_server_order, 0, 1, NULL, "ask servers in RFC 6724 order (1) or as configured (0)" },
 	{ "dns.stats.tcp", RT_SYSCTL_INT, RT_SYSCTL_RO, 3, { 9, 2, 0 },
 	  &rt_dns_stat_tcp, 0, 0, NULL, "queries answered over TCP" },
 	{ "dns.stats.tcp_failed", RT_SYSCTL_INT, RT_SYSCTL_RO, 3, { 9, 2, 1 },

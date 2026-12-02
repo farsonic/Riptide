@@ -168,6 +168,7 @@ int  rt_in6_known_local(const rt_in6_addr *a);   /* RFC 10076 3.3 */
 /* Destination address ordering for getaddrinfo() (RFC 6724 6: rules 1, 2,
  * 5, 6, 8, 9 and 10; IPv4 addresses as IPv4-mapped). Stable. Lock held. */
 void rt_inet_sort_dest(rt_in6_addr *a, int n);
+void rt_inet_order_dest(const rt_in6_addr *a, const u32 *scope, int n, u8 *order);
 /* AI_ADDRCONFIG (RFC 3493 6.1): does an interface other than loopback
  * have an address of family (RT_AF_INET, or RT_AF_INET6 where a
  * link-local address does not count)? Lock held. */

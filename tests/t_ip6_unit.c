@@ -1633,6 +1633,23 @@ static void test_known_local(void)
 	rt_inet_sort_dest(l, 2);
 	CHECK(rt_in6_eq(&l[0], P("2001:db8:7::5")));
 	CHECK(rt_sysctl_set_text("net.inet6.ip6.known_local_ula", "1") == 0);
+	/* RFC 10001 4.3: DNS servers asked in RFC 6724 order */
+	{
+		rt_in6_addr sv[6], s4;
+		rt_in6_set_v4mapped(&s4, rt_htonl(0xcb007135u));     /* 203.0.113.53 */
+		CHECK(rt_dns_add_server6(&s4, 0, RT_IN6_INFINITE, RT_DNS_SRC_STATIC) == 0);
+		CHECK(rt_dns_add_server6(P("2001:db8:7::53"), 0, 600, RT_DNS_SRC_RA) == 0);
+		CHECK(rt_dns_add_server6(P("fd00:1::53"), 0, 600, RT_DNS_SRC_RA) == 0);
+		CHECK(dns_servers_in_order(sv, 6) == 3);
+		CHECK(rt_in6_eq(&sv[0], P("fd00:1::53")) && rt_in6_eq(&sv[1], P("2001:db8:7::53")) &&
+		      rt_in6_eq(&sv[2], &s4));
+		CHECK(rt_sysctl_set_text("dns.server_order", "0") == 0);
+		CHECK(dns_servers_in_order(sv, 6) == 3 && rt_in6_eq(&sv[0], &s4));
+		CHECK(rt_sysctl_set_text("dns.server_order", "1") == 0);
+		rt_dns_remove_server6(&s4);
+		rt_dns_remove_server6(P("2001:db8:7::53"));
+		rt_dns_remove_server6(P("fd00:1::53"));
+	}
 	rt_in6_addr_del(&eth0, &ula);
 	rt_in6_addr_del(&eth0, &gua);
 	rt_netif_set_addr(&eth0, 0, 0, 0);
