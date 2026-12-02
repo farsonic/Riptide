@@ -473,6 +473,33 @@ static void test_policy(void)
 	CHECK(get_int(fd, RT_IPPROTO_TCP, RT_TCP_BACKGROUND) == 0);
 	rt_api_close(&ctx, fd);
 	rt_api_close(&ctx, afd);
+	/* the line RiptidePrefs writes (Background mode): Receive treats
+	 * only what the listed ones receive as background (rLEDBAT, the
+	 * sender stays CUBIC), Send only what they send (LEDBAT) */
+	CHECK(conf("sysctl net.inet.tcp.bg_mode=1", err, sizeof(err)) == 0);
+	fd = connect_as("aget", 9301, lfd, &afd, NULL);
+	CHECK(get_int(fd, RT_IPPROTO_TCP, RT_TCP_BACKGROUND) == 1);
+	get_cc(fd, cc);
+	CHECKV(!strcmp(cc, "cubic"), "bg_mode 1: %s", cc);
+	rt_api_close(&ctx, fd);
+	rt_api_close(&ctx, afd);
+	CHECK(conf("sysctl net.inet.tcp.bg_mode=2", err, sizeof(err)) == 0);
+	fd = connect_as("aget", 9301, lfd, &afd, NULL);
+	CHECK(get_int(fd, RT_IPPROTO_TCP, RT_TCP_BACKGROUND) == 2);
+	get_cc(fd, cc);
+	CHECKV(!strcmp(cc, "ledbat"), "bg_mode 2: %s", cc);
+	{
+		struct rt_sockaddr_in me;
+		u32 l = sizeof(me);
+		rt_api_getsockname(&ctx, fd, &me, &l);
+		CHECK(tcpinfo(rt_ntohs(me.sin_port), &ti) && !(ti.bg & RT_CTL_TCPBG_RL_ON));
+	}
+	rt_api_close(&ctx, fd);
+	rt_api_close(&ctx, afd);
+	fd = connect_as("ftp", 9301, lfd, &afd, NULL);      /* not listed: normal */
+	CHECK(get_int(fd, RT_IPPROTO_TCP, RT_TCP_BACKGROUND) == 0);
+	rt_api_close(&ctx, fd);
+	rt_api_close(&ctx, afd);
 	rt_api_close(&ctx, lfd);
 	CHECK(conf("background clear", err, sizeof(err)) == 0);
 	CHECK(conf("background mode=both", err, sizeof(err)) == 0);
