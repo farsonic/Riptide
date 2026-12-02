@@ -816,8 +816,8 @@ const struct rp_lfield rp_lfields[] = {
 	  "The cost of the route: the lower, the sooner it is tried against another route for the same "
 	  "network." },
 	{ P_ROUTE, LF_CYCLE, 0, 0, 0, 0, "_Type", cy_rtype,
-	  "Normal sends the packets on. Reject, prohibit and unreachable answer that the network cannot be "
-	  "reached; blackhole drops the packets quietly." },
+	  "Normal sends the packets on. Reject, prohibit, unreachable and blackhole all stop them: a "
+	  "program sending there is told at once that the network cannot be reached." },
 
 	{ P_HOST, LF_STR, 0, RP_STR, 0, 0, "_Name", NULL,
 	  "The name, such as printer or nas.home.lan. For another name of the same address, add another "
