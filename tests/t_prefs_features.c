@@ -13,6 +13,10 @@
  *     connection to a dead peer at the set time; Idle time for programs
  *     that ask for keepalive
  *   - Routes: the lower metric wins; reject and blackhole refuse
+ *   - QoS: "Priority sets DSCP"
+ *   - Neighbours: an "arp add" entry is used without asking (ARP)
+ *   - Interface: the IPv6 switch for all cards
+ *   - Time: the mDNS responder on and off
  * The peer is scripted: segments are captured on a fake point-to-point
  * interface and the answers injected with rt_tcp_input(), on the test
  * clock (as t_ecn_unit.c).
@@ -552,6 +556,140 @@ static void test_routes(void)
 	drain();
 }
 
+/* ---- an Ethernet card: neighbours, IPv6, mDNS ---- */
+static struct rt_netif eth;
+static struct rt_bufq ethq;
+struct ethcb { u8 dst[6]; u16 et; };
+
+static int eth_output(struct rt_netif *nif, struct rt_buf *b, const u8 *dsthw, u16 et)
+{
+	struct ethcb *cb = (struct ethcb *)(void *)b->cb.b;
+
+	(void)nif;
+	memset(cb, 0, sizeof(*cb));
+	if (dsthw)
+		memcpy(cb->dst, dsthw, 6);
+	cb->et = et;
+	rt_bufq_tail(&ethq, b);
+	return 0;
+}
+
+/* captured frames: ARP requests for ip, IPv4 to mac, UDP to port */
+static void eth_count(u32 arp_ip, const u8 *mac, u16 port, int *arp, int *to_mac, int *udp_port)
+{
+	struct rt_buf *b;
+
+	*arp = *to_mac = *udp_port = 0;
+	rt_lock();
+	while ((b = rt_bufq_dequeue(&ethq)) != NULL) {
+		struct ethcb *cb = (struct ethcb *)(void *)b->cb.b;
+		if (cb->et == RT_ETH_P_ARP && b->len >= 28 && rt_get_be32(b->data + 24) == arp_ip)
+			(*arp)++;
+		if (cb->et == RT_ETH_P_IP && mac && !memcmp(cb->dst, mac, 6))
+			(*to_mac)++;
+		if (cb->et == RT_ETH_P_IP && b->len >= 28 && b->data[9] == RT_IPPROTO_UDP &&
+		    rt_get_be16(b->data + (b->data[0] & 15) * 4 + 2) == port)
+			(*udp_port)++;
+		rt_buf_free(b);
+	}
+	rt_unlock();
+}
+
+static void test_ethernet(void)
+{
+	static const u8 mac[6] = { 0x02, 0, 0, 0, 0x20, 0x01 };
+	static const u8 nmac[6] = { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee };
+	struct rt_sockaddr_in d9 = t_sa(0x0a140009u, 9), d8 = t_sa(0x0a140008u, 9);
+	int u, arp, to, udp;
+
+	/* IPv6 off for all cards: a card that comes up has none; on again */
+	CHECK(cfg("ipv6 off") == 0);
+	rt_bufq_init(&ethq);
+	memset(&eth, 0, sizeof(eth));
+	rt_strlcpy(eth.name, "eth9", sizeof(eth.name));
+	eth.type = RT_IFT_ETHER;
+	eth.hwlen = 6;
+	memcpy(eth.hwaddr, mac, 6);
+	eth.flags = RT_IFF_BROADCAST | RT_IFF_MULTICAST;
+	eth.mtu = 1500;
+	eth.link_output = eth_output;
+	rt_lock();
+	CHECK(rt_netif_add(&eth) == 0);
+	rt_netif_set_addr(&eth, rt_htonl(0x0a140001u), rt_htonl(0xffffff00u), 0);
+	rt_netif_up(&eth);
+	CHECK(!rt_ip6_ifenabled(&eth));
+	rt_unlock();
+	CHECK(cfg("ipv6 on") == 0);
+	rt_lock();
+	CHECK(rt_ip6_ifenabled(&eth));
+	rt_unlock();
+	CHECK(cfg("ipv6 eth9 off") == 0);       /* only IPv4 below */
+	advance(3000);
+
+	/* a neighbour entry: the frame goes to its MAC at once, no ARP */
+	CHECK(cfg("arp add 10.20.0.9 02:aa:bb:cc:dd:ee") == 0);
+	eth_count(0, NULL, 0, &arp, &to, &udp);
+	u = rt_api_socket(&ctx, RT_AF_INET, RT_SOCK_DGRAM, 0);
+	CHECK(rt_api_sendto(&ctx, u, "n", 1, 0, &d9, sizeof(d9)) == 1);
+	advance(1);
+	eth_count(0x0a140009u, nmac, 9, &arp, &to, &udp);
+	CHECKV(arp == 0 && to == 1 && udp == 1, "arp %d to the MAC %d", arp, to);
+	/* without an entry: an ARP request first */
+	CHECK(rt_api_sendto(&ctx, u, "n", 1, 0, &d8, sizeof(d8)) == 1);
+	advance(1);
+	eth_count(0x0a140008u, NULL, 9, &arp, &to, &udp);
+	CHECKV(arp == 1 && udp == 0, "arp %d udp %d", arp, udp);
+	rt_api_close(&ctx, u);
+	CHECK(cfg("arp del 10.20.0.9") == 0);
+
+	/* mDNS: on, a new host name is probed on the card; off: silence */
+	CHECK(cfg("mdns on") == 0);
+	CHECK(cfg("hostname amyfeat") == 0);
+	advance(3000);
+	eth_count(0, NULL, 5353, &arp, &to, &udp);
+	CHECKV(udp >= 3, "mdns on: %d datagrams to 5353", udp);
+	CHECK(cfg("mdns off") == 0);
+	advance(1000);
+	eth_count(0, NULL, 5353, &arp, &to, &udp);
+	CHECKV(udp <= 1, "mdns off: %d datagrams (a goodbye)", udp);
+	CHECK(cfg("hostname amyfeat2") == 0);
+	advance(3000);
+	eth_count(0, NULL, 5353, &arp, &to, &udp);
+	CHECKV(udp == 0, "mdns off: %d datagrams to 5353", udp);
+	CHECK(cfg("mdns on") == 0);
+
+	rt_lock();
+	rt_netif_remove(&eth);
+	rt_unlock();
+	advance(1);
+	rt_bufq_purge(&ethq);
+}
+
+/* ---- QoS: Priority sets DSCP ---- */
+static void test_prio_dscp(void)
+{
+	struct rt_sockaddr_in d = t_sa(PEER, 9);
+	struct seg s;
+	s32 v = 6;
+	int u = rt_api_socket(&ctx, RT_AF_INET, RT_SOCK_DGRAM, 0), on, tos;
+
+	rt_api_setsockopt(&ctx, u, RT_SOL_SOCKET, RT_SO_PRIORITY, &v, sizeof(v));
+	for (on = 1; on >= 0; on--) {
+		CHECK(cfg(on ? "sysctl net.inet.ip.qos_prio_dscp=1" : "sysctl net.inet.ip.qos_prio_dscp=0") == 0);
+		drain();
+		CHECK(rt_api_sendto(&ctx, u, "q", 1, 0, &d, sizeof(d)) == 1);
+		advance(1);
+		tos = -1;
+		while (take(&s))
+			if (s.proto == RT_IPPROTO_UDP)
+				tos = s.tos;
+		/* priority 6: EF (0xb8) when on, unmarked when off */
+		CHECKV(tos == (on ? 0xb8 : 0), "qos_prio_dscp %d: tos %#x", on, tos);
+	}
+	CHECK(cfg("sysctl net.inet.ip.qos_prio_dscp=1") == 0);
+	rt_api_close(&ctx, u);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -580,6 +718,8 @@ int main(void)
 	test_time_wait_limit();
 	test_keepalive();
 	test_routes();
+	test_prio_dscp();
+	test_ethernet();
 
 	printf("t_prefs_features: %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
