@@ -201,7 +201,8 @@ const struct rp_field rp_fields[] = {
 	{ P_CONN,  F_CYCLE, 0, SC(RP_SC_FASTOPEN_ALL), 0, 0, "Fast Open _defer all", cy_sw, cyv_sw,
 	  "Use Fast Open for every program, not only those that ask for it." },
 	{ P_CONN,  F_NUM,   0, SC(RP_SC_FO_BLACKHOLE), 0, 86400, "Fast Open _backoff (s)", NULL, NULL,
-	  "How long Fast Open stays off after a network dropped it." },
+	  "How long Fast Open stays off after a network dropped it (doubling each time). 0: it is never "
+	  "turned off." },
 	{ P_CONN,  F_NUM,   0, SC(RP_SC_SYN_RTO_INIT), 200, 3000, "SYN first _RTO (ms)", NULL, NULL,
 	  "How long Riptide waits for a server before it tries to connect again." },
 	{ P_CONN,  F_NUM,   0, SC(RP_SC_SYN_RTO_MAX), 200, 120000, "SYN _max RTO (ms)", NULL, NULL,
@@ -816,8 +817,8 @@ const struct rp_lfield rp_lfields[] = {
 	  "The cost of the route: the lower, the sooner it is tried against another route for the same "
 	  "network." },
 	{ P_ROUTE, LF_CYCLE, 0, 0, 0, 0, "_Type", cy_rtype,
-	  "Normal sends the packets on. Reject, prohibit and unreachable answer that the network cannot be "
-	  "reached; blackhole drops the packets quietly." },
+	  "Normal sends the packets on. Reject, prohibit, unreachable and blackhole alike: programs are "
+	  "told the network cannot be reached." },
 
 	{ P_HOST, LF_STR, 0, RP_STR, 0, 0, "_Name", NULL,
 	  "The name, such as printer or nas.home.lan. For another name of the same address, add another "

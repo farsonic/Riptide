@@ -132,6 +132,10 @@ int  rt_route_delete(u32 dst, u32 mask, u32 gateway);
  * matches (0 = any), whose interface matches (NULL = any) and which has
  * all of need_flags. Returns the number deleted or -RT_ESRCH. */
 int  rt_route_delete_match(u32 dst, u32 mask, u32 gateway, struct rt_netif *nif, u32 need_flags);
+/* Delete that one route (an entry of rt_route_list()): 0 or -RT_ESRCH. A
+ * reject route has no gateway or interface, so delete_match() for it
+ * would take every route of its network with it. */
+int  rt_route_remove(struct rt_route *r);
 /* Find a route by dst/mask/gateway (gateway 0 = first match), or NULL. */
 struct rt_route *rt_route_find(u32 dst, u32 mask, u32 gateway);
 /* Drop the dynamic entries (redirects, PMTU) that use nif. */

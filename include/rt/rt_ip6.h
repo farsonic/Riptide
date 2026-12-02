@@ -206,6 +206,8 @@ int  rt_route6_add(const rt_in6_addr *dst, int plen, const rt_in6_addr *gw, stru
  * nif NULL = any) with all of need_flags. Count or -RT_ESRCH. */
 int  rt_route6_delete(const rt_in6_addr *dst, int plen, const rt_in6_addr *gw,
                       struct rt_netif *nif, u32 need_flags);
+/* Delete that one route (an entry of rt_route6_list()): 0 or -RT_ESRCH */
+int  rt_route6_remove(struct rt_route6 *r);
 struct rt_route6 *rt_route6_list(void);
 void rt_route6_flush_if(struct rt_netif *nif);
 /* Longest prefix lookup. Link-local and multicast destinations need the

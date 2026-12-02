@@ -705,6 +705,14 @@ static void test_ipv6(struct rt_sockctx *ctx)
 	CHECK(cmd("route del -inet6 2001:db8:b::/48", out, sizeof(out)) == 0);
 	CHECK(find_route6("2001:db8:b::", 48, NULL) == NULL);
 	CHECK(cmd("route del -inet6 2001:db8:b::/48", out, sizeof(out)) < 0);
+	/* deleting a reject route (RiptidePrefs' Apply after a route is
+	 * removed from the list) leaves the network's other routes */
+	CHECK(cmd("route add 2001:db8:c::/48 metric 100 reject", out, sizeof(out)) == 0);
+	CHECK(cmd("route del -inet6 2001:db8:c::/48 metric 100", out, sizeof(out)) == 0);
+	CHECK(find_route6("2001:db8:c::", 48, "fe80::2") != NULL);
+	CHECK(cmd("route add 192.168.1.0/24 metric 100 reject", out, sizeof(out)) == 0);
+	CHECK(cmd("route del 192.168.1.0/24 metric 100", out, sizeof(out)) == 0);
+	CHECK(count_routes(ip4(192, 168, 1, 0), ip4(255, 255, 255, 0)) == 1);   /* the connected one */
 	CHECK(cmd("route flush -inet6 dev eth0", out, sizeof(out)) == 0 && find_route6("2001:db8:c::", 48, NULL) == NULL);
 	/* the IPv4 table is untouched */
 	CHECK(fetch("net.riptide.routes", sizeof(struct rt_ctl_route)) > 0);
