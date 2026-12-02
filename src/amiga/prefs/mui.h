@@ -238,6 +238,7 @@ struct MUIP_CreateShortHelp { ULONG MethodID; LONG mx; LONG my; };
 #define MUIA_Listview_List           0x8042bcceUL
 #define MUIA_Menuitem_Checked        0x8042562aUL
 #define MUIA_Menuitem_Enabled        0x8042ae0fUL
+#define MUIA_Menuitem_Title          0x804218beUL
 
 #define MUIM_Application_NewInput    0x80423ba6UL
 #define MUIM_Application_ReturnID    0x804276efUL

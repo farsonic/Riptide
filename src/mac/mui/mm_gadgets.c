@@ -949,6 +949,11 @@ DISPATCHER(mm_menuitem_dispatch)
 			else
 				DisableItem(menu, sd->mac_item[mi->row]);
 		}
+		if (menu && mm_tag_find(tl, MUIA_Menuitem_Title, &v) && v) {
+			/* new words for the item (Mac Roman, shown as given: a document's name in a list of windows) */
+			unsigned char pb[256];
+			SetItem(menu, sd->mac_item[mi->row], mac_pstr(pb, (const char *)v));
+		}
 	}
 	return DoSuperMethodA(cl, obj, msg);
 }
