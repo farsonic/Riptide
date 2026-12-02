@@ -15,7 +15,7 @@
  *   - Routes: the lower metric wins; reject and blackhole refuse
  *   - QoS: "Priority sets DSCP"
  *   - Neighbours: an "arp add" entry is used without asking (ARP)
- *   - Interface: the IPv6 switch for all cards
+ *   - Interface: the IPv4 and IPv6 switches for all cards
  *   - Time: the mDNS responder on and off
  * The peer is scripted: segments are captured on a fake point-to-point
  * interface and the answers injected with rt_tcp_input(), on the test
@@ -657,6 +657,35 @@ static void test_ethernet(void)
 	eth_count(0, NULL, 5353, &arp, &to, &udp);
 	CHECKV(udp == 0, "mdns off: %d datagrams to 5353", udp);
 	CHECK(cfg("mdns on") == 0);
+
+	/* IPv4 off for all cards (an IPv6-only network): the addresses go,
+	 * nothing is sent; a card that appears later has none either */
+	CHECK(cfg("ipv4 off") == 0);
+	CHECK(eth.ip4_disabled && tun.ip4_disabled && !eth.addr);
+	u = rt_api_socket(&ctx, RT_AF_INET, RT_SOCK_DGRAM, 0);
+	CHECK(rt_api_sendto(&ctx, u, "n", 1, 0, &d8, sizeof(d8)) < 0);
+	advance(1);
+	eth_count(0x0a140008u, NULL, 9, &arp, &to, &udp);
+	CHECKV(arp == 0 && udp == 0, "ipv4 off: arp %d udp %d", arp, udp);
+	{
+		static struct rt_netif late;
+		memset(&late, 0, sizeof(late));
+		rt_strlcpy(late.name, "eth8", sizeof(late.name));
+		late.type = RT_IFT_ETHER;
+		late.hwlen = 6;
+		late.flags = RT_IFF_BROADCAST;
+		late.mtu = 1500;
+		late.link_output = eth_output;
+		rt_lock();
+		CHECK(rt_netif_add(&late) == 0 && late.ip4_disabled);
+		rt_netif_remove(&late);
+		rt_unlock();
+	}
+	CHECK(cfg("ipv4 on") == 0 && !eth.ip4_disabled && !tun.ip4_disabled);
+	rt_lock();
+	rt_netif_set_addr(&tun, rt_htonl(ME), rt_htonl(0xffffff00u), rt_htonl(PEER));
+	rt_unlock();
+	rt_api_close(&ctx, u);
 
 	rt_lock();
 	rt_netif_remove(&eth);
