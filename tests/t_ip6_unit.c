@@ -1686,6 +1686,94 @@ static void test_known_local(void)
 	flush(&eth0_cap);
 }
 
+/* captured DHCPv6 Information-requests on c: the count; the last one's
+ * transaction id in *xid and whether its ORO asks for option 83 */
+static int take_inforeq(struct cap *c, u32 *xid, int *oro83)
+{
+	struct rt_buf *b, *nx;
+	int n = 0;
+
+	for (b = c->q.head; b; b = nx) {
+		const u8 *u = b->data + 40, *m = u + 8;
+		u32 len, off;
+		nx = b->next;
+		if (b->len < 52 || (b->data[0] >> 4) != 6 || b->data[6] != RT_IPPROTO_UDP ||
+		    rt_get_be16(u + 2) != 547 || m[0] != 11)
+			continue;
+		len = b->len - 48;
+		*xid = ((u32)m[1] << 16) | ((u32)m[2] << 8) | m[3];
+		*oro83 = 0;
+		for (off = 4; off + 4 <= len; off += 4u + rt_get_be16(m + off + 2)) {
+			u32 k, ol = rt_get_be16(m + off + 2);
+			if (rt_get_be16(m + off) == 6)
+				for (k = 0; k + 2 <= ol && off + 4 + k + 2 <= len; k += 2)
+					if (rt_get_be16(m + off + 4 + k) == 83)
+						*oro83 = 1;
+		}
+		n++;
+		rt_bufq_unlink(&c->q, b);
+		rt_buf_free(b);
+	}
+	return n;
+}
+
+/* RFC 8415 21.25: INF_MAX_RT asked for, and a server's value (even in a
+ * failure Reply) caps the Information-request retransmissions */
+static void test_dhcp6_inf_max_rt(void)
+{
+	u8 m[100], r[64], *u;
+	u32 n, xid = 0, last = 0, gap, maxgap = 0, now = 0, i;
+	int oro83 = 0, sent = 0;
+	struct rt_buf *b;
+	const struct in6_ifaddr *ll = ifa_of(&eth1, 1, -1);
+	u16 ck;
+
+	CHECK(ll != NULL);
+	if (!ll)
+		return;
+	flush(&eth1_cap);
+	n = build_ra_ula(m, 0x40, NULL, 0, 0, NULL, 0);            /* O flag */
+	deliver(&eth1, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	advance(1100);
+	CHECK(take_inforeq(&eth1_cap, &xid, &oro83) == 1 && oro83);
+	/* UnspecFail, with INF_MAX_RT 60 s */
+	memset(r, 0, sizeof(r));
+	u = r;
+	rt_put_be16(u + 0, 547);
+	rt_put_be16(u + 2, 546);
+	u[8] = 7;                                                  /* Reply */
+	u[9] = (u8)(xid >> 16); u[10] = (u8)(xid >> 8); u[11] = (u8)xid;
+	rt_put_be16(u + 12, 2); rt_put_be16(u + 14, 4);            /* server id */
+	rt_put_be32(u + 16, 0x00030001u);
+	rt_put_be16(u + 20, 13); rt_put_be16(u + 22, 2);           /* status 1 */
+	rt_put_be16(u + 24, 1);
+	rt_put_be16(u + 26, 83); rt_put_be16(u + 28, 4);           /* INF_MAX_RT */
+	rt_put_be32(u + 30, 60);
+	rt_put_be16(u + 4, 34);
+	ck = rt_csum_fold(rt_csum_partial(u, 34, rt_csum_pseudo6(&rtr_ll, &ll->addr, RT_IPPROTO_UDP, 34)));
+	memcpy(u + 6, &ck, 2);
+	b = mkpkt(&rtr_ll, &ll->addr, RT_IPPROTO_UDP, 64, u, 34);
+	deliver(&eth1, b, rtr_mac);
+	/* without the cap the gaps grow past 64 s; with it they stay within
+	 * 60 s + 10 % */
+	for (i = 0; i < 400; i++) {
+		advance(1000);
+		now += 1000;
+		if (take_inforeq(&eth1_cap, &xid, &oro83)) {
+			if (last) {
+				gap = now - last;
+				if (gap > maxgap)
+					maxgap = gap;
+			}
+			last = now;
+			sent++;
+		}
+	}
+	CHECK(sent >= 6);
+	CHECK(maxgap >= 54000 && maxgap <= 67000);
+	flush(&eth1_cap);
+}
+
 /* RFC 9777 9.12: MLDv1 querier present for 2 * 125 s plus the query's
  * Maximum Response Delay (it used to be a fixed 260 s) */
 static void test_mld_v1_present(void)
@@ -1748,6 +1836,7 @@ int main(void)
 	test_dest_sort();
 	test_mld_v1_present();
 	test_known_local();
+	test_dhcp6_inf_max_rt();
 	test_ptp();
 	test_ratelimit();
 	test_ra_flood();

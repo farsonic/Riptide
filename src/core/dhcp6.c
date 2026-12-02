@@ -1,8 +1,10 @@
 /*
- * Riptide - stateless DHCPv6 client (RFC 8415 6.1, 18.2.6): when a router
- * advertisement sets the O (or M) flag, ask for DNS servers (RFC 3646)
- * and the domain search list with an Information-request and refresh them
- * after the information refresh time (RFC 8415 21.23).
+ * Riptide - stateless DHCPv6 client (RFC 9915, which obsoletes RFC 8415
+ * with the same section numbers: 6.1, 18.2.6): when a router advertisement
+ * sets the O (or M) flag, ask for DNS servers (RFC 3646) and the domain
+ * search list with an Information-request and refresh them after the
+ * information refresh time (21.23). A server's INF_MAX_RT (21.25) caps
+ * the retransmission interval.
  *
  * Stateful DHCPv6 (address and prefix leases) is not implemented: with M
  * set Riptide still configures addresses by SLAAC if the RA allows it and
@@ -24,9 +26,10 @@
 #define OPT_DNS_SERVERS    23
 #define OPT_DOMAIN_LIST    24
 #define OPT_INFO_REFRESH   32
+#define OPT_INF_MAX_RT     83
 #define INF_MAX_DELAY_MS   1000u
 #define INF_TIMEOUT_MS     1000u
-#define INF_MAX_RT_MS      3600000u
+#define INF_MAX_RT_MS      3600000u     /* default; a server may set 60 s .. 1 day */
 #define IRT_DEFAULT_S      86400u
 #define IRT_MINIMUM_S      600u
 #define DHCP6_MAX_IF       4
@@ -37,6 +40,7 @@ struct dhcp6_if {
 	u32 xid;
 	u32 start_ms;              /* first transmission of this exchange */
 	u32 rt_ms;                 /* current retransmission timeout */
+	u32 max_rt_ms;             /* INF_MAX_RT (RFC 8415 21.25) */
 	struct rt_timer timer;
 	u8  have_reply;
 };
@@ -69,7 +73,7 @@ static void d6_send(struct dhcp6_if *s)
 	struct rt_netif *nif = rt_netif_by_index(s->ifindex);
 	struct rt_sockaddr_in6 to;
 	struct rt_iov v;
-	u8 m[64];
+	u8 m[72];
 	u32 n = 0, el;
 
 	if (!nif || !d6_so || !in6_ifa_linklocal(nif, 1))
@@ -87,12 +91,14 @@ static void d6_send(struct dhcp6_if *s)
 		memcpy(m + n + 8, nif->hwaddr, 6);
 		n += 14;
 	}
+	/* RFC 8415 18.2.6, 21.25: INF_MAX_RT and the refresh time always */
 	rt_put_be16(m + n, OPT_ORO);
-	rt_put_be16(m + n + 2, 6);
+	rt_put_be16(m + n + 2, 8);
 	rt_put_be16(m + n + 4, OPT_DNS_SERVERS);
 	rt_put_be16(m + n + 6, OPT_DOMAIN_LIST);
 	rt_put_be16(m + n + 8, OPT_INFO_REFRESH);
-	n += 10;
+	rt_put_be16(m + n + 10, OPT_INF_MAX_RT);
+	n += 12;
 	el = (rt_now_ms() - s->start_ms) / 10;     /* hundredths of a second */
 	rt_put_be16(m + n, OPT_ELAPSED);
 	rt_put_be16(m + n + 2, 2);
@@ -124,9 +130,10 @@ static void d6_timer(void *arg)
 		s->rt_ms = jitter(INF_TIMEOUT_MS);
 	} else {
 		/* RFC 8415 15: RT = 2 * RTprev + RAND * RTprev, up to MRT */
+		u32 mrt = s->max_rt_ms ? s->max_rt_ms : INF_MAX_RT_MS;
 		s->rt_ms = jitter(s->rt_ms * 2);
-		if (s->rt_ms > INF_MAX_RT_MS)
-			s->rt_ms = jitter(INF_MAX_RT_MS);
+		if (s->rt_ms > mrt)
+			s->rt_ms = jitter(mrt);
 	}
 	d6_send(s);
 	rt_timer_after(&s->timer, s->rt_ms);
@@ -160,7 +167,7 @@ static void d6_input(const u8 *m, u32 len, u32 ifindex)
 	u32 off, xid, irt = IRT_DEFAULT_S;
 	const u8 *dns = NULL, *dom = NULL;
 	u32 dnslen = 0, domlen = 0;
-	int have_server = 0;
+	int have_server = 0, failed = 0;
 
 	if (!s || len < 4 || m[0] != DHCP6_REPLY)
 		return;
@@ -178,7 +185,13 @@ static void d6_input(const u8 *m, u32 len, u32 ifindex)
 			break;
 		case OPT_STATUS:
 			if (olen >= 2 && rt_get_be16(v) != 0)
-				return;                 /* an error status */
+				failed = 1;             /* an error status */
+			break;
+		case OPT_INF_MAX_RT:
+			/* RFC 8415 18.2.10: taken even from a failure; values
+			 * outside 60 s .. 1 day are ignored (21.25) */
+			if (olen == 4 && rt_get_be32(v) >= 60 && rt_get_be32(v) <= 86400)
+				s->max_rt_ms = rt_get_be32(v) * 1000u;
 			break;
 		case OPT_DNS_SERVERS:
 			dns = v;
@@ -195,7 +208,7 @@ static void d6_input(const u8 *m, u32 len, u32 ifindex)
 		}
 		off += 4u + olen;
 	}
-	if (!have_server)
+	if (!have_server || failed)
 		return;
 	if (irt < IRT_MINIMUM_S)
 		irt = IRT_MINIMUM_S;
