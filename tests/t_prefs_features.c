@@ -8,7 +8,8 @@
  *   - TCP: Delayed ACK limit (delack_ms) caps when a lone segment is ACKed;
  *     ECN "Accept only" answers a peer's ECN-setup SYN, "Off" does not
  *   - Connecting: Fast Open "defer all" asks every connect() for a cookie
- *   - Ports: local ports stay in the range; the time-wait limit
+ *   - Ports: Connect timeout (and 0: as long as TCP retries); local ports
+ *     stay in the range; the time-wait limit
  *   - Keepalive: "Keepalive all", probe interval and count end a
  *     connection to a dead peer at the set time; Idle time for programs
  *     that ask for keepalive
@@ -374,6 +375,41 @@ static void test_fastopen_all(void)
 	close_fd(fd);
 	CHECK(cfg("sysctl net.inet.tcp.fastopen=1") == 0);
 	CHECK(cfg("sysctl net.inet.tcp.fastopen_all=0") == 0);
+}
+
+/* ---- Ports: Connect timeout ---- */
+static int so_error(int fd)
+{
+	s32 v = -1;
+	u32 l = sizeof(v);
+	rt_api_getsockopt(&ctx, fd, RT_SOL_SOCKET, RT_SO_ERROR, &v, &l);
+	return (int)v;
+}
+
+static void test_connect_timeout(void)
+{
+	struct seg syn;
+	int fd, t, e = 0;
+
+	/* 3 s: the attempt ends then (SYNs at 0, 1 and 3 s go unanswered);
+	 * SO_ERROR is cleared by reading it */
+	CHECK(cfg("sysctl net.inet.tcp.connect_timeout=3") == 0);
+	fd = start(9451, &syn);
+	for (t = 0; t < 10000 && (e = so_error(fd)) == 0; t += 10)
+		advance(10);
+	CHECKV(e == RT_ETIMEDOUT && t >= 2900 && t <= 3200, "connect_timeout 3: error %d after %d ms", e, t);
+	close_fd(fd);
+	/* 0: as long as TCP keeps retrying (syn_retries 6: about 23 s) */
+	CHECK(cfg("sysctl net.inet.tcp.connect_timeout=0") == 0);
+	fd = start(9452, &syn);
+	advance(21000);
+	e = so_error(fd);
+	CHECKV(e == 0, "connect_timeout 0: error %d after 21 s", e);
+	for (t = 21000; t < 60000 && (e = so_error(fd)) == 0; t += 100)
+		advance(100);
+	CHECKV(e == RT_ETIMEDOUT && t < 40000, "connect_timeout 0: error %d after %d ms", e, t);
+	close_fd(fd);
+	CHECK(cfg("sysctl net.inet.tcp.connect_timeout=20") == 0);
 }
 
 /* ---- Ports: the local port range, the time-wait limit ---- */
@@ -743,6 +779,7 @@ int main(void)
 	test_delack();
 	test_ecn_server();
 	test_fastopen_all();
+	test_connect_timeout();
 	test_ports();
 	test_time_wait_limit();
 	test_keepalive();
