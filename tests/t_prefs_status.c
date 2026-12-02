@@ -2,7 +2,9 @@
  * Riptide - tests of RiptidePrefs' Status page model and wording
  * (src/amiga/prefs/prefs_status.c): rates over counters that wrap, the
  * CPU share, graph scales and history, the text of each part, and the
- * model fed with table records the way the editor reads them.
+ * model fed with table records the way the editor reads them; the
+ * Counters page fed with a running stack's tables, before and after
+ * traffic.
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include <stdio.h>
@@ -11,6 +13,7 @@
 
 #include "../src/amiga/prefs/prefs_status.c"
 #include "../src/amiga/prefs/prefs_counters.c"
+#include "rt/riptide.h"
 
 static int checks, failures;
 
@@ -657,6 +660,138 @@ static void test_counters(void)
 	CHECK(!cm.running && cm.n == 0);
 }
 
+/* ---- the Counters page against a running stack: the tables read the
+ * way status_amiga.c reads them ({CTL_NET, RT_CTL_MIB_RIPTIDE, n}),
+ * then traffic, then again: the rows count what happened ---- */
+enum { L_ST, L_IF, L_IP, L_ICMP, L_UDP, L_TCP, L_IP6, L_ICMP6, L_IGMP, L_DRV, L_QOS, L_N };
+static const int live_what[L_N] = { RT_CTL_STATUS, RT_CTL_IFACES, RT_CTL_IPSTAT, RT_CTL_ICMPSTAT, RT_CTL_UDPSTAT,
+                                    RT_CTL_TCPSTAT, RT_CTL_IP6STAT, RT_CTL_ICMP6STAT, RT_CTL_IGMPSTAT,
+                                    RT_CTL_DRIVERS, RT_CTL_QOS };
+static u8 live_buf[L_N][16384];
+static struct rt_ctl_hdr live_hdr[L_N];
+
+static void live_read(u32 now)
+{
+	struct rp_cnt_input in;
+	int k;
+
+	for (k = 0; k < L_N; k++) {
+		s32 mib[3] = { 4, RT_CTL_MIB_RIPTIDE, live_what[k] };
+		u32 len = sizeof(live_buf[k]);
+		rt_lock();
+		CHECK(rt_sysctl_bymib(mib, 3, live_buf[k], &len, NULL, 0) == 0);
+		rt_unlock();
+		memcpy(&live_hdr[k], live_buf[k], sizeof(live_hdr[k]));
+	}
+	memset(&in, 0, sizeof(in));
+	in.now_ms = now;
+#define ONE(k) (live_hdr[k].count ? live_buf[k] + sizeof(struct rt_ctl_hdr) : NULL)
+#define LEN(k) (live_hdr[k].count ? (u32)live_hdr[k].recsize : 0)
+	in.st = (const struct rt_ctl_status *)ONE(L_ST);       in.st_len = LEN(L_ST);
+	in.ip = (const struct rt_ip_stats *)ONE(L_IP);         in.ip_len = LEN(L_IP);
+	in.icmp = (const struct rt_icmp_stats *)ONE(L_ICMP);   in.icmp_len = LEN(L_ICMP);
+	in.udp = (const struct rt_udp_stats *)ONE(L_UDP);      in.udp_len = LEN(L_UDP);
+	in.tcp = (const struct rt_tcp_stats *)ONE(L_TCP);      in.tcp_len = LEN(L_TCP);
+	in.ip6 = (const struct rt_ip6_stats *)ONE(L_IP6);      in.ip6_len = LEN(L_IP6);
+	in.icmp6 = (const struct rt_icmp6_stats *)ONE(L_ICMP6); in.icmp6_len = LEN(L_ICMP6);
+	in.igmp = (const struct rt_igmp_stats *)ONE(L_IGMP);   in.igmp_len = LEN(L_IGMP);
+#undef ONE
+#undef LEN
+	in.ifaces = live_buf[L_IF] + sizeof(struct rt_ctl_hdr);
+	in.nifaces = (int)live_hdr[L_IF].count;
+	in.ifrec = live_hdr[L_IF].recsize;
+	in.drivers = live_buf[L_DRV] + sizeof(struct rt_ctl_hdr);
+	in.ndrivers = (int)live_hdr[L_DRV].count;
+	in.drvrec = live_hdr[L_DRV].recsize;
+	in.qos = live_buf[L_QOS] + sizeof(struct rt_ctl_hdr);
+	in.nqos = (int)live_hdr[L_QOS].count;
+	in.qosrec = live_hdr[L_QOS].recsize;
+	rp_cnt_update(&cm, &in);
+}
+
+static u32 live_val(const char *name)
+{
+	int r = row_of(name);
+	CHECK(r >= 0 || (printf("no row %s\n", name), 0));
+	return r >= 0 ? cm.rows[r].val : 0;
+}
+
+static void test_counters_live(void)
+{
+	static const char *const names[] = { "UDP\tDatagrams sent", "UDP\tDatagrams received",
+	                                     "IPv4\tPackets sent", "IPv4\tPackets received",
+	                                     "Interface lo0\tPackets sent", "Interface lo0\tPackets received",
+	                                     "TCP\tConnections made", "TCP\tConnections accepted" };
+	enum { N = sizeof(names) / sizeof(names[0]) };
+	struct rt_sockctx c;
+	struct rt_sockaddr_in a;
+	u32 before[N], l = sizeof(a);
+	char b[8];
+	int u, v, i, lfd, cfd, afd;
+
+	CHECK(rt_init() == 0);
+	CHECK(rt_ctx_init(&c, 16, NULL) == 0);
+	rp_cnt_init(&cm);
+	live_read(1000);
+	CHECK(cm.running && row_of("Interface lo0") >= 0);
+	for (i = 0; i < N; i++)
+		before[i] = live_val(names[i]);
+	/* five datagrams over lo0 */
+	u = rt_api_socket(&c, RT_AF_INET, RT_SOCK_DGRAM, 0);
+	v = rt_api_socket(&c, RT_AF_INET, RT_SOCK_DGRAM, 0);
+	memset(&a, 0, sizeof(a));
+	a.sin_len = sizeof(a);
+	a.sin_family = RT_AF_INET;
+	a.sin_addr = rt_htonl(0x7f000001u);
+	CHECK(rt_api_bind(&c, v, &a, sizeof(a)) == 0 && rt_api_getsockname(&c, v, &a, &l) == 0);
+	for (i = 0; i < 5; i++)
+		CHECK(rt_api_sendto(&c, u, "count", 5, 0, &a, sizeof(a)) == 5);
+	rt_lock();
+	rt_stack_poll();
+	rt_unlock();
+	for (i = 0; i < 5; i++)
+		CHECK(rt_api_recvfrom(&c, v, b, sizeof(b), RT_MSG_DONTWAIT, NULL, NULL) == 5);
+	/* and one TCP connection */
+	lfd = rt_api_socket(&c, RT_AF_INET, RT_SOCK_STREAM, 0);
+	a.sin_port = 0;
+	l = sizeof(a);
+	CHECK(rt_api_bind(&c, lfd, &a, sizeof(a)) == 0 && rt_api_listen(&c, lfd, 2) == 0 &&
+	      rt_api_getsockname(&c, lfd, &a, &l) == 0);
+	cfd = rt_api_socket(&c, RT_AF_INET, RT_SOCK_STREAM, 0);
+	{
+		s32 on = 1;
+		rt_api_ioctl(&c, cfd, RT_FIONBIO, &on);
+	}
+	rt_api_connect(&c, cfd, &a, sizeof(a));
+	for (i = 0; i < 10; i++) {
+		rt_lock();
+		rt_stack_poll();
+		rt_unlock();
+	}
+	afd = rt_api_accept(&c, lfd, NULL, NULL);
+	CHECK(afd >= 0);
+	live_read(2000);
+	CHECK(live_val(names[0]) - before[0] == 5 && live_val(names[1]) - before[1] == 5);
+	CHECK(live_val(names[2]) - before[2] >= 5 && live_val(names[3]) - before[3] >= 5);
+	CHECK(live_val(names[4]) - before[4] >= 5 && live_val(names[5]) - before[5] >= 5);
+	CHECK(live_val(names[6]) - before[6] == 1 && live_val(names[7]) - before[7] == 1);
+	/* the rate over the second between the reads, and Zero */
+	{
+		char name[RP_CNT_NAME], val[24], rate[24];
+		rp_cnt_text(&cm, row_of(names[0]), name, sizeof(name), val, sizeof(val), rate, sizeof(rate));
+		CHECK_STR(rate, "+5/s");
+		rp_cnt_zero(&cm);
+		rp_cnt_text(&cm, row_of(names[0]), name, sizeof(name), val, sizeof(val), rate, sizeof(rate));
+		CHECK_STR(val, "0");
+	}
+	rt_api_close(&c, afd);
+	rt_api_close(&c, cfd);
+	rt_api_close(&c, lfd);
+	rt_api_close(&c, u);
+	rt_api_close(&c, v);
+	rt_ctx_destroy(&c);
+}
+
 int main(void)
 {
 	test_rates();
@@ -664,6 +799,7 @@ int main(void)
 	test_words();
 	test_model();
 	test_counters();
+	test_counters_live();
 	printf("t_prefs_status: %d checks, %d failures\n", checks, failures);
 	return failures != 0;
 }
