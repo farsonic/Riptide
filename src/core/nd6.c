@@ -696,6 +696,7 @@ static void ra_input(struct rt_netif *nif, const struct rt_ip6hdr *ip6, const u8
 	rt_in6_addr any;
 	u32 off, lifetime, v;
 	s8 pref;
+	int snac;
 
 	rt_icmp6stat.InRouterAdvertisements++;
 	if (len < 16 || !rt_in6_is_linklocal(&ip6->src) || nd_parse_opts(m, len, 16, &o) < 0)
@@ -733,6 +734,7 @@ static void ra_input(struct rt_netif *nif, const struct rt_ip6hdr *ip6, const u8
 		if (v >= RT_IP6_MIN_MTU && v <= nif->mtu)
 			ifp->mtu = v;
 	}
+	snac = (m[5] & 0x02) != 0;   /* RFC 10075 SNAC router flag (bit 6) */
 	lifetime = rt_get_be16(m + 6);
 	memset(&any, 0, sizeof(any));
 	route6_ra_update(&any, 0, &ip6->src, nif, lifetime, pref);
@@ -751,6 +753,7 @@ static void ra_input(struct rt_netif *nif, const struct rt_ip6hdr *ip6, const u8
 			rt_in6_mask(&pfx, &pfx, plen);
 			if (rt_in6_is_linklocal(&pfx) || rt_in6_is_mcast(&pfx))
 				continue;
+			ip6_known_local_note(nif, &pfx, plen, valid, 0, snac);
 			if (opt[3] & 0x80)
 				route6_ra_update(&pfx, plen, NULL, nif, valid, 0);
 			if (opt[3] & 0x40)
@@ -770,6 +773,8 @@ static void ra_input(struct rt_netif *nif, const struct rt_ip6hdr *ip6, const u8
 			case 3: rp = -1; break;
 			default: rp = 0; break;
 			}
+			if (!snac)
+				ip6_known_local_note(nif, &pfx, plen, rt_get_be32(opt + 4), 1, 0);
 			route6_ra_update(&pfx, plen, &ip6->src, nif, rt_get_be32(opt + 4), rp);
 		} else if (opt[0] == ND_OPT_RDNSS && ol >= 24 && ((ol / 8) & 1)) {
 			u32 lt = rt_get_be32(opt + 4), k;

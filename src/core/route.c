@@ -222,6 +222,19 @@ int rt_route_delete_match(u32 dst, u32 mask, u32 gateway, struct rt_netif *nif, 
 	return n ? n : -RT_ESRCH;
 }
 
+int rt_route_remove(struct rt_route *victim)
+{
+	struct rt_route **pp, *r;
+
+	for (pp = &route_head; (r = *pp) != NULL; pp = &r->next)
+		if (r == victim) {
+			*pp = r->next;
+			route_free(r);
+			return 0;
+		}
+	return -RT_ESRCH;
+}
+
 struct rt_route *rt_route_find(u32 dst, u32 mask, u32 gateway)
 {
 	struct rt_route *r;

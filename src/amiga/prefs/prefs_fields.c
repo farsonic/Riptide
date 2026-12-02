@@ -201,7 +201,8 @@ const struct rp_field rp_fields[] = {
 	{ P_CONN,  F_CYCLE, 0, SC(RP_SC_FASTOPEN_ALL), 0, 0, "Fast Open _defer all", cy_sw, cyv_sw,
 	  "Use Fast Open for every program, not only those that ask for it." },
 	{ P_CONN,  F_NUM,   0, SC(RP_SC_FO_BLACKHOLE), 0, 86400, "Fast Open _backoff (s)", NULL, NULL,
-	  "How long Fast Open stays off after a network dropped it." },
+	  "How long Fast Open stays off after a network dropped it (doubling each time). 0: it is never "
+	  "turned off." },
 	{ P_CONN,  F_NUM,   0, SC(RP_SC_SYN_RTO_INIT), 200, 3000, "SYN first _RTO (ms)", NULL, NULL,
 	  "How long Riptide waits for a server before it tries to connect again." },
 	{ P_CONN,  F_NUM,   0, SC(RP_SC_SYN_RTO_MAX), 200, 120000, "SYN _max RTO (ms)", NULL, NULL,
@@ -616,6 +617,20 @@ int rp_validate(const struct rp_model *m, int *fi, char *err, int errlen)
 			            rp_entry_body(m->vlan[i]), ifn);
 			return -1;
 		}
+		{
+			/* the stack refuses a VLAN bigger than its card */
+			const char *x = rp_entry_body(m->vlan[i]);
+			long cm = m->ifc[rp_iface_find(m, ifn)].mtu;
+			while (*x && strncmp(x, " mtu=", 5))
+				x++;
+			if (*x && cm > 0 && (long)rt_strtoul(x + 5, NULL, 10) > cm) {
+				*fi = 0;
+				rp_vpage = P_VLAN;
+				rt_snprintf(err, (size_t)errlen, "VLAN %lu: its MTU is above %ld, the MTU of %s (VLANs page)",
+				            rt_strtoul(rp_entry_body(m->vlan[i]), NULL, 10), cm, ifn);
+				return -1;
+			}
+		}
 		for (j = 0; j < i; j++) {
 			char ifn2[RP_IFNAMELEN];
 			rp_entry_if(m, m->vlan[j], ifn2, sizeof(ifn2));
@@ -725,7 +740,8 @@ int rp_list_entry_valid(int page, const char *s, char *err, int errlen)
 	}
 	if (page == P_VLAN && !rp_valid_vlan(s)) {
 		rt_strlcpy(err, "VLAN: the id (1-4094), then dhcp, an address\nA.B.C.D/BITS or up, and if needed "
-		           "pcp=0-7|priority,\nmtu=68-65535, ipv4=, ipv6=, qos=on|off, tcpwindow=N;\ne.g. 10 dhcp pcp=4",
+		           "pcp=0-7|priority,\nmtu=68-65535, ipv4=, ipv6=, qos=on|off, tcpwindow=N\n(with ipv4=off only up);"
+		           "\ne.g. 10 dhcp pcp=4",
 		           (size_t)errlen);
 		return 0;
 	}
@@ -848,8 +864,8 @@ const struct rp_lfield rp_lfields[] = {
 	  "The cost of the route: the lower, the sooner it is tried against another route for the same "
 	  "network." },
 	{ P_ROUTE, LF_CYCLE, 0, 0, 0, 0, "_Type", cy_rtype,
-	  "Normal sends the packets on. Reject, prohibit and unreachable answer that the network cannot be "
-	  "reached; blackhole drops the packets quietly." },
+	  "Normal sends the packets on. Reject, prohibit, unreachable and blackhole alike: programs are "
+	  "told the network cannot be reached." },
 
 	{ P_HOST, LF_STR, 0, RP_STR, 0, 0, "_Name", NULL,
 	  "The name, such as printer or nas.home.lan. For another name of the same address, add another "
@@ -1243,6 +1259,9 @@ int rp_lform_put(int page, const struct rp_lvals *v, const struct rp_lnames *nm,
 			return lf_bad(LV_ID, "enter the VLAN number, 1..4094", fi, err, errlen);
 		rt_snprintf(d, sizeof(d), "%lu", rt_strtoul(a, NULL, 10));
 		lf_add(entry, len, &n, "%s%s", d, "");
+		if (v->cy[LV_IP4] == 2 && (v->cy[LV_MODE] == 0 || v->cy[LV_MODE] == 1))
+			return lf_bad(LV_IP4, "IPv4 is off: choose the address mode Up or Not started, or turn IPv4 on", fi,
+			              err, errlen);
 		if (v->cy[LV_MODE] == 1) {
 			lf_trim(v, LV_ADDR, b, sizeof(b));
 			if (!strchr(b, '/') || !rp_valid_ip4(b, 1))

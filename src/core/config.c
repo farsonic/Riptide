@@ -169,8 +169,7 @@ static void route_remove_same(u32 dst, u32 mask, u32 metric)
 				break;
 		if (!r)
 			return;
-		if (rt_route_delete_match(r->dst, r->mask, r->gateway, r->netif,
-		                          r->flags & (RT_RTF_DHCP | RT_RTF_DYNAMIC | RT_RTF_STATIC)) < 0)
+		if (rt_route_remove(r) < 0)
 			return;
 	}
 }
@@ -200,8 +199,7 @@ static int route_flush(struct rt_netif *nif, int cache)
 			n++;
 			continue;
 		}
-		if (rt_route_delete_match(r->dst, r->mask, r->gateway, r->netif,
-		                          r->flags & (RT_RTF_DHCP | RT_RTF_DYNAMIC | RT_RTF_STATIC)) < 0)
+		if (rt_route_remove(r) < 0)
 			return n;
 		n++;
 	}
@@ -309,9 +307,9 @@ static int cfg_route(int argc, char **argv, char *err, u32 errlen)
 			    (!gw || rt->gateway == gw) && (!nif || rt->netif == nif) &&
 			    (!have_metric || rt->metric == metric))
 				break;
-		if (!rt || rt_route_delete_match(rt->dst, rt->mask, rt->gateway, rt->netif,
-		                                 rt->flags & (RT_RTF_DHCP | RT_RTF_DYNAMIC |
-		                                              RT_RTF_STATIC | RT_RTF_CONNECTED)) < 0)
+		/* that route only: a reject route (no gateway, no interface)
+		 * matches every route of its network in delete_match() */
+		if (!rt || rt_route_remove(rt) < 0)
 			return cfg_err(err, errlen, -RT_ESRCH, "route: no such route", NULL);
 		return 0;
 	}
@@ -736,7 +734,7 @@ static void route6_flush(struct rt_netif *nif)
 			rt_route6_flush_learned(rt->netif);
 			continue;
 		}
-		if (rt_route6_delete(&rt->dst, rt->plen, &rt->gateway, rt->netif, 0) < 0)
+		if (rt_route6_remove(rt) < 0)
 			return;
 	}
 }
@@ -830,7 +828,7 @@ static int cfg_route6(int argc, char **argv, char *err, u32 errlen)
 			    (!have_metric || rt->metric == metric))
 				break;
 		}
-		if (!rt || rt_route6_delete(&rt->dst, rt->plen, &rt->gateway, rt->netif, 0) < 0)
+		if (!rt || rt_route6_remove(rt) < 0)
 			return cfg_err(err, errlen, -RT_ESRCH, "route: no such route", NULL);
 		return 0;
 	}

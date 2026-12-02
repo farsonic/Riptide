@@ -1,6 +1,6 @@
 /*
  * Riptide - IPv4 multicast group membership and IGMP host side
- * (RFC 1112 IGMPv1, RFC 2236 IGMPv2, RFC 3376 IGMPv3).
+ * (RFC 1112 IGMPv1, RFC 2236 IGMPv2, RFC 9776 IGMPv3, which obsoletes RFC 3376).
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * Memberships are per interface and reference counted (sockets and
@@ -14,7 +14,7 @@
  * Robustness times, general queries are answered with one MODE_IS_EXCLUDE
  * record per group, group-and-source queries with MODE_IS_INCLUDE of the
  * queried sources (they all pass an empty exclude list). When a v1 or v2
- * querier is heard the interface falls back to that version (RFC 3376
+ * querier is heard the interface falls back to that version (RFC 9776
  * 7.2.1) until the Older Version Querier Present timeout: v1/v2 reports to
  * the group with report suppression, v2 leaves to 224.0.0.2.
  * net.inet.igmp.version forces a version (0 = automatic).
@@ -33,8 +33,12 @@
 #define IGMP_ROBUSTNESS        2
 #define IGMP_V3_UNSOL_MS       1000u    /* RFC 3376 8.11 */
 #define IGMP_V12_UNSOL_MS      10000u   /* RFC 2236 8.10 */
-#define IGMP_V1_PRESENT_MS     400000u  /* RFC 2236 8.12 */
-#define IGMP_OLDER_PRESENT_MS  260000u  /* RFC 3376 8.12: 2 * 125 s + 10 s */
+#define IGMP_V1_PRESENT_MS     400000u  /* RFC 2236 8.12 (a v2 host) */
+/* RFC 9776 8.12 Older Version Querier Present Interval: the default
+ * Robustness times the default Query Interval (a host does not know the
+ * router's), plus the Max Response Time of the query just heard
+ * (RFC 3376 erratum 4375; Linux mr_qri likewise). 260 s for 10 s. */
+#define IGMP_OLDER_PRESENT_BASE_MS (IGMP_ROBUSTNESS * 125000u)
 #define IGMP_V1_MAXRESP_MS     10000u
 #define IGMP_MAX_SOURCES       16       /* pending group-and-source query sources */
 
@@ -503,11 +507,12 @@ static void igmp_query(struct igmp_if *ifp, const u8 *p, u32 len)
 		if (p[1] == 0) {
 			rt_igmpstat.InQueriesV1++;
 			maxresp = IGMP_V1_MAXRESP_MS;
-			ifp->v1_until_ms = nz(rt_now_ms() + IGMP_V1_PRESENT_MS);
+			ifp->v1_until_ms = nz(rt_now_ms() + (rt_igmp_version == 2 ? IGMP_V1_PRESENT_MS :
+			                                     IGMP_OLDER_PRESENT_BASE_MS + maxresp));
 		} else {
 			rt_igmpstat.InQueriesV2++;
 			maxresp = p[1] * 100u;
-			ifp->v2_until_ms = nz(rt_now_ms() + IGMP_OLDER_PRESENT_MS);
+			ifp->v2_until_ms = nz(rt_now_ms() + IGMP_OLDER_PRESENT_BASE_MS + maxresp);
 		}
 	} else if (len >= 12) {
 		u8 code = p[1];

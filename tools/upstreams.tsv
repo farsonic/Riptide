@@ -1,0 +1,31 @@
+# Upstream sources of Riptide and what was last reviewed (see docs/UPSTREAM.md).
+# Columns (tab separated): name	kind	url	reviewed	what it is to Riptide
+# kind: rfc (reviewed = last RFC number looked at), linux-tag (reviewed = last
+# mainline tag), linux-path (reviewed = date of the last commit looked at,
+# YYYY-MM-DD; url = cgit log of the path), manual (checked by hand).
+rfc-index	rfc	https://www.rfc-editor.org/rfc-index.xml	10102	RFCs of the watched working groups (tcpm tsvwg 6man v6ops intarea dnsop add dnssd dhc ntp ccwg pim 6lo snac; iccrg via IRTF)
+linux	linux-tag	https://www.kernel.org/releases.json	v7.4-rc5	Linux mainline: the model for src/core TCP, IPv6 ND/addrconf and IGMP/MLD
+linux-tcp_input	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/tcp_input.c	2026-11-11	tcp_input.c, tcp_recovery.c (RACK, PRR, F-RTO, SACK, ACK validation)
+linux-tcp_output	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/tcp_output.c	2026-10-29	tcp_output.c, tcp_mtup.c (windows, TLP, MTU probing)
+linux-tcp_cubic	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/tcp_cubic.c	2026-10-13	tcp_cubic.c (CUBIC, HyStart)
+linux-tcp_recovery	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/tcp_recovery.c	2026-01-28	tcp_recovery.c (RACK-TLP)
+linux-tcp_timer	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/tcp_timer.c	2026-10-10	tcp_timer.c (RTO, keepalive, probe0)
+linux-tcp_ipv4	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/tcp_ipv4.c	2026-11-11	tcp_input.c demux, tcp_minisocks.c
+linux-tcp_minisocks	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/tcp_minisocks.c	2026-11-12	tcp_minisocks.c (SYN-RECEIVED, TIME-WAIT, cookies)
+linux-tcp	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/tcp.c	2026-11-11	tcp_main.c (socket layer, defaults)
+linux-tcp_fastopen	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/tcp_fastopen.c	2026-11-05	tcp_fastopen.c
+linux-secure_seq	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/core/secure_seq.c	2026-03-04	ISNs and timestamp offsets (tcp_main.c)
+linux-addrconf	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv6/addrconf.c	2026-11-02	ip6_if.c (SLAAC, temporary addresses, DAD)
+linux-ndisc	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv6/ndisc.c	2026-10-07	nd6.c
+linux-mcast6	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv6/mcast.c	2026-08-31	ip6_if.c MLD
+linux-igmp	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/igmp.c	2026-11-12	igmp.c
+linux-route6	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv6/route.c	2026-11-11	route6.c (RIOs, PMTU, redirects)
+linux-reassembly	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv6/reassembly.c	2026-11-10	ip6_frag.c, ip_frag.c
+linux-arp	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/arp.c	2026-11-17	arp.c
+lwn	manual	https://lwn.net/Kernel/Index/#Releases	7.4 merge window	merge window summaries (new sysctls, defaults)
+kernelnewbies	manual	https://kernelnewbies.org/LinuxChanges	7.3	per release networking changes
+iana-tcp	manual	https://www.iana.org/assignments/tcp-parameters/	2026-12-02	TCP option kinds
+iana-dhcp	manual	https://www.iana.org/assignments/bootp-dhcp-parameters/	2026-12-02	DHCPv4 options
+iana-dhcpv6	manual	https://www.iana.org/assignments/dhcpv6-parameters/	2026-12-02	DHCPv6 options
+iana-icmpv6	manual	https://www.iana.org/assignments/icmpv6-parameters/	2026-12-02	ND options, RA flags (bit 6 SNAC)
+rfc-errata	manual	https://www.rfc-editor.org/errata.php	2026-12-02	errata of the RFCs in docs/UPSTREAM.md

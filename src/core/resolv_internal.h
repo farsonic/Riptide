@@ -50,6 +50,7 @@ int mdns_parse_answer(const u8 *m, u32 len, u16 id, const char *name, u16 qtype,
 struct rt_netif;
 /* mdns.c: is a (v4-mapped or IPv6) source on nif's link? (RFC 6762 11) */
 int mdns_on_link(const struct rt_netif *nif, const rt_in6_addr *a);
+int dns_servers_in_order(rt_in6_addr *out, int max);
 int dns_parse_response(const u8 *msg, u32 len, u16 id, const char *qname, u16 qtype,
                        struct dns_result *res);
 

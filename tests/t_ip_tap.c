@@ -458,6 +458,14 @@ static void test_happy_eyeballs(void)
 	CHECKV(res.ms >= 200 && res.ms < 1500 && ms_now() - t0 < 2000, "%lu ms", (unsigned long)res.ms);
 	if (fd >= 0)
 		rt_api_close(&ctx, fd);
+	/* the Attempt delay RiptidePrefs writes: IPv4 that much later */
+	CHECK(config("sysctl net.inet.he.attempt_delay=700") == 0);
+	fd = rt_he_connect(&ctx, "he1.test", 7100, RT_AF_UNSPEC, 0, 5000, &res);
+	CHECKV(fd >= 0 && res.index == 1 && res.ms >= 650 && res.ms < 1500, "fd %d index %u %lu ms", fd, res.index,
+	       (unsigned long)res.ms);
+	if (fd >= 0)
+		rt_api_close(&ctx, fd);
+	CHECK(config("sysctl net.inet.he.attempt_delay=250") == 0);
 	/* the AAAA filter: no IPv6 route to the Internet, no IPv6 attempt */
 	rt_he_aaaa_filter = 1;
 	rt_lock();
@@ -469,14 +477,20 @@ static void test_happy_eyeballs(void)
 	if (fd >= 0)
 		rt_api_close(&ctx, fd);
 	rt_he_aaaa_filter = 0;
-	/* no preference: RFC 6724 puts IPv4 before a ULA, the first try works */
+	/* no preference: RFC 6724 as RFC 10076 updates it puts a ULA (of
+	 * this site, too) before IPv4, so IPv4 an attempt delay later */
 	CHECK(config("happy_eyeballs prefer auto") == 0 && rt_he_prefer == 0);
 	fd = rt_he_connect(&ctx, "he1.test", 7100, RT_AF_UNSPEC, 0, 5000, &res);
-	CHECKV(fd >= 0 && rt_in6_is_v4mapped(&res.addr) && res.index == 0 && res.attempts == 1 && res.ms < 200,
+	CHECKV(fd >= 0 && rt_in6_is_v4mapped(&res.addr) && res.index == 1 && res.attempts == 2 &&
+	       res.ms >= 200 && res.ms < 1500,
 	       "fd %d index %u attempts %u %lu ms", fd, res.index, res.attempts, (unsigned long)res.ms);
 	if (fd >= 0)
 		rt_api_close(&ctx, fd);
-	/* Happy Eyeballs off: one address after the other, IPv6 first */
+	/* Happy Eyeballs off: one address after the other, IPv6 first. The
+	 * earlier cases tried the same unreachable IPv6 address; a neighbour
+	 * entry already failing would end its attempt early (correctly), so
+	 * start from an empty neighbour cache to see the full share. */
+	CHECK(config("arp flush -inet6") == 0);
 	CHECK(config("happy_eyeballs prefer ipv6") == 0 && rt_he_prefer == 6);
 	CHECK(config("happy_eyeballs off") == 0 && !rt_he_enable);
 	t0 = ms_now();
@@ -511,6 +525,13 @@ static void test_parallel_dns(void)
 	t0 = ms_now();
 	n = rt_resolve_name46("slow6.test", a, 8, RT_AF_UNSPEC, canon, sizeof(canon));
 	CHECKV(n == 1 && rt_in6_is_v4mapped(&a[0]) && ms_now() - t0 < 600, "n %d %ld ms", n, ms_now() - t0);
+	/* the Resolution delay RiptidePrefs writes: the A answer waits that long */
+	CHECK(config("sysctl net.inet.he.resolution_delay=400") == 0);
+	t0 = ms_now();
+	n = rt_resolve_name46("slow6b.test", a, 8, RT_AF_UNSPEC, canon, sizeof(canon));
+	CHECKV(n == 1 && rt_in6_is_v4mapped(&a[0]) && ms_now() - t0 >= 380 && ms_now() - t0 < 1000, "n %d %ld ms",
+	       n, ms_now() - t0);
+	CHECK(config("sysctl net.inet.he.resolution_delay=50") == 0);
 	/* the A answer is 300 ms late: waited for, both */
 	aaaa_delay_ms = 0;
 	a_delay_ms = 300;

@@ -1968,7 +1968,7 @@ int rp_valid_vlan(const char *s)
 {
 	static const char *const keys[RP_VLAN_NKEYS] = { "pcp", "mtu", "ipv4", "ipv6", "qos", "tcpwindow" };
 	char w[RP_VLAN_NKEYS + 3][RP_VLANLEN];
-	int n = 0, i, j, mode = 0, seen = 0;
+	int n = 0, i, j, mode = 0, seen = 0, v4 = 0, v4off = 0;
 	size_t k;
 	unsigned long id;
 	const char *e, *v;
@@ -2003,14 +2003,17 @@ int rp_valid_vlan(const char *s)
 			    j == 5 ? !(isnum && (x == 0 || (x >= 536 && x <= 16777216UL))) :
 			    !(eq(v, "on") || eq(v, "off")))
 				return 0;
+			v4off |= j == 2 && eq(v, "off");
 		} else if (eq(w[i], "dhcp") || eq(w[i], "up") || (strchr(w[i], '/') && rp_valid_ip4(w[i], 1))) {
 			if (mode++)
 				return 0;
+			v4 = !eq(w[i], "up");
 		} else {
 			return 0;
 		}
 	}
-	return 1;
+	/* DHCP or an IPv4 address with IPv4 off: the stack refuses the VLAN */
+	return !(v4 && v4off);
 }
 
 int rp_valid_ports(const char *s)
@@ -2338,19 +2341,70 @@ int rp_valid_ip(const char *s)
 
 /* ---- the running stack ---- */
 
+/* the card of interface name (a card, or a VLAN CARD.ID) runs in the stack
+ * that has model o: it is there and not turned off */
+static int if_ran(const struct rp_model *o, const char *name)
+{
+	char card[RP_IFNAMELEN];
+	size_t l = 0;
+	int j;
+
+	while (name[l] && name[l] != '.')
+		l++;
+	if (l >= sizeof(card))
+		return 0;
+	memcpy(card, name, l);
+	card[l] = 0;
+	j = rp_iface_find(o, card);
+	return j >= 0 && !o->ifc[j].disabled;
+}
+
+/* and still runs with model n (not new, renamed or turned off: the entries
+ * on such a card wait for the restart that opens it) */
+static int if_runs(const struct rp_model *o, const struct rp_model *n, const char *name)
+{
+	return if_ran(o, name) && if_ran(n, name);
+}
+
+/* name is a VLAN this Apply makes, new or made again after a change (the
+ * addresses, routes and neighbours on it then go to it again) */
+static int vlan_made(const struct rp_model *o, const struct rp_model *n, const char *name)
+{
+	char ifn[RP_IFNAMELEN], v[RP_IFNAMELEN + 8];
+	int i;
+
+	if (!strchr(name, '.'))
+		return 0;
+	for (i = 0; i < RP_NVLAN && n->vlan[i][0]; i++) {
+		rp_entry_if(n, n->vlan[i], ifn, sizeof(ifn));
+		rt_snprintf(v, sizeof(v), "%s.%lu", ifn, rt_strtoul(rp_entry_body(n->vlan[i]), NULL, 10));
+		if (!rt_strcasecmp(v, name))
+			return !list_has(o, RP_LIST_VLAN, n->vlan[i]);
+	}
+	return 0;
+}
+
 int rp_live_commands(const struct rp_conf *c, void (*fn)(const char *line, void *arg), void *arg)
 {
 	const struct rp_model *o = c->have_applied ? &c->applied : &c->orig, *n = &c->cur;
 	char buf[LINEMAX];
-	int i, restart = 0;
+	int i, restart = 0, same0;
 
-	if (str_changed(o->hostname, n->hostname) && n->hostname[0]) {
+	/* a setting emptied or set back to Default has no command: the
+	 * stack keeps what it has until a restart (rt_config_reset) */
+	if (str_changed(o->hostname, n->hostname)) {
 		rt_snprintf(buf, sizeof(buf), "hostname %s", n->hostname);
-		fn(buf, arg);
+		if (n->hostname[0])
+			fn(buf, arg);
+		else
+			restart = 1;
 	}
-	if (str_changed(o->domain, n->domain) && n->domain[0]) {
+	if (str_changed(o->domain, n->domain)) {
 		rt_snprintf(buf, sizeof(buf), "domain %s", n->domain);
-		fn(buf, arg);
+		if (n->domain[0])
+			fn(buf, arg);
+		else
+			restart = 1;
 	}
 	if (dns_changed(o, n)) {
 		fn("nameserver flush", arg);
@@ -2367,18 +2421,27 @@ int rp_live_commands(const struct rp_conf *c, void (*fn)(const char *line, void 
 			rt_snprintf(buf, sizeof(buf), "%s %s", RP_KW_NTP, n->ntp ? RP_KW_NTP_ON : RP_KW_NTP_OFF);
 		fn(buf, arg);
 	}
-	if (str_changed(o->timezone, n->timezone) && n->timezone[0]) {
+	if (str_changed(o->timezone, n->timezone)) {
 		rt_snprintf(buf, sizeof(buf), "%s %s", RP_KW_TIMEZONE, n->timezone);
-		fn(buf, arg);
+		if (n->timezone[0])
+			fn(buf, arg);
+		else
+			restart = 1;
 	}
-	if (o->mdns != n->mdns && n->mdns >= 0) {
+	if (o->mdns != n->mdns) {
 		rt_snprintf(buf, sizeof(buf), "%s %s", RP_KW_MDNS, n->mdns ? "on" : "off");
-		fn(buf, arg);
+		if (n->mdns >= 0)
+			fn(buf, arg);
+		else
+			restart = 1;
 	}
 #define SYSCTL(f, name) \
-	if (o->f != n->f && n->f != RP_UNSET) { \
+	if (o->f != n->f) { \
 		rt_snprintf(buf, sizeof(buf), "sysctl %s=%ld", name, n->f); \
-		fn(buf, arg); \
+		if (n->f != RP_UNSET) \
+			fn(buf, arg); \
+		else \
+			restart = 1; \
 	}
 	SYSCTL(quickack, "net.inet.tcp.quickack")
 	SYSCTL(delack_segs, "net.inet.tcp.delack_segs")
@@ -2402,9 +2465,12 @@ int rp_live_commands(const struct rp_conf *c, void (*fn)(const char *line, void 
 			rt_snprintf(buf, sizeof(buf), "sysctl %s=%s", rp_ss_names[i], n->ss[i]);
 			fn(buf, arg);
 		}
-	if (o->qos != n->qos && n->qos >= 0) {
+	if (o->qos != n->qos) {
 		rt_snprintf(buf, sizeof(buf), "%s %s", RP_KW_QOS, n->qos ? "on" : "off");
-		fn(buf, arg);
+		if (n->qos >= 0)
+			fn(buf, arg);
+		else
+			restart = 1;
 	}
 	if (list_changed(o, n, RP_LIST_QRULE)) {
 		fn("qos rules flush", arg);
@@ -2413,119 +2479,121 @@ int rp_live_commands(const struct rp_conf *c, void (*fn)(const char *line, void 
 			fn(buf, arg);
 		}
 	}
-	if (list_changed(o, n, RP_LIST_ALIAS) && !str_changed(o->ifc[0].ifname, n->ifc[0].ifname)) {
+	same0 = !str_changed(o->ifc[0].ifname, n->ifc[0].ifname);
+	/* removed addresses first (from interfaces the stack has) */
+	for (i = 0; same0 && i < RP_NALIAS && o->alias[i][0]; i++) {
 		char ifn[RP_IFNAMELEN];
 		const char *b;
-		int j, k;
-		/* removed addresses first, then the new ones */
-		for (i = 0; i < RP_NALIAS && o->alias[i][0]; i++) {
-			for (j = 0; j < RP_NALIAS && str_changed(o->alias[i], n->alias[j]); j++)
-				;
-			if (j < RP_NALIAS)
-				continue;
-			rp_entry_if(o, o->alias[i], ifn, sizeof(ifn));
-			b = rp_entry_body(o->alias[i]);
-			for (k = 0; b[k] && b[k] != '/' && b[k] != ' '; k++)
-				;
-			rt_snprintf(buf, sizeof(buf), "ifconfig %s %.*s -alias", ifn, k, b);
-			fn(buf, arg);
-		}
-		for (i = 0; i < RP_NALIAS && n->alias[i][0]; i++) {
-			for (j = 0; j < RP_NALIAS && str_changed(n->alias[i], o->alias[j]); j++)
-				;
-			if (j < RP_NALIAS)
-				continue;
-			rp_entry_if(n, n->alias[i], ifn, sizeof(ifn));
-			rt_snprintf(buf, sizeof(buf), "ifconfig %s alias %s", ifn, rp_entry_body(n->alias[i]));
-			fn(buf, arg);
-		}
+		int k;
+		rp_entry_if(o, o->alias[i], ifn, sizeof(ifn));
+		if (list_has(n, RP_LIST_ALIAS, o->alias[i]) || !if_ran(o, ifn))
+			continue;
+		b = rp_entry_body(o->alias[i]);
+		for (k = 0; b[k] && b[k] != '/' && b[k] != ' '; k++)
+			;
+		rt_snprintf(buf, sizeof(buf), "ifconfig %s %.*s -alias", ifn, k, b);
+		fn(buf, arg);
 	}
-	if (list_changed(o, n, RP_LIST_VLAN) && !str_changed(o->ifc[0].ifname, n->ifc[0].ifname)) {
+	if (list_changed(o, n, RP_LIST_VLAN) && same0) {
 		char ifn[RP_IFNAMELEN];
-		int j;
-		/* removed (or changed) VLANs go, then the new ones are made */
+		/* removed (or changed) VLANs go, then the new ones are made; a
+		 * VLAN on a card that is new or turned off waits for the restart */
 		for (i = 0; i < RP_NVLAN && o->vlan[i][0]; i++) {
-			for (j = 0; j < RP_NVLAN && str_changed(o->vlan[i], n->vlan[j]); j++)
-				;
-			if (j < RP_NVLAN)
+			if (list_has(n, RP_LIST_VLAN, o->vlan[i]))
 				continue;
 			rp_entry_if(o, o->vlan[i], ifn, sizeof(ifn));
+			if (!if_ran(o, ifn))
+				continue;
 			rt_snprintf(buf, sizeof(buf), "interface %s.%lu delete", ifn,
 			            rt_strtoul(rp_entry_body(o->vlan[i]), NULL, 10));
 			fn(buf, arg);
 		}
 		for (i = 0; i < RP_NVLAN && n->vlan[i][0]; i++) {
-			for (j = 0; j < RP_NVLAN && str_changed(n->vlan[i], o->vlan[j]); j++)
-				;
-			if (j < RP_NVLAN)
+			if (list_has(o, RP_LIST_VLAN, n->vlan[i]))
+				continue;
+			rp_entry_if(n, n->vlan[i], ifn, sizeof(ifn));
+			if (!if_runs(o, n, ifn))
 				continue;
 			vlan_line(n->ifc[0].ifname, n->vlan[i], buf, sizeof(buf));
 			fn(buf, arg);
 		}
 	}
-	if (list_changed(o, n, RP_LIST_ADDR6) && !str_changed(o->ifc[0].ifname, n->ifc[0].ifname)) {
+	/* new addresses, and those of a VLAN made again (it lost them) */
+	for (i = 0; same0 && i < RP_NALIAS && n->alias[i][0]; i++) {
+		char ifn[RP_IFNAMELEN];
+		rp_entry_if(n, n->alias[i], ifn, sizeof(ifn));
+		if ((list_has(o, RP_LIST_ALIAS, n->alias[i]) && !vlan_made(o, n, ifn)) || !if_runs(o, n, ifn))
+			continue;
+		rt_snprintf(buf, sizeof(buf), "ifconfig %s alias %s", ifn, rp_entry_body(n->alias[i]));
+		fn(buf, arg);
+	}
+	for (i = 0; same0 && i < RP_NADDR6 && o->addr6[i][0]; i++) {
 		char ifn[RP_IFNAMELEN];
 		const char *b;
 		int k;
-		for (i = 0; i < RP_NADDR6 && o->addr6[i][0]; i++) {
-			if (list_has(n, RP_LIST_ADDR6, o->addr6[i]))
-				continue;
-			rp_entry_if(o, o->addr6[i], ifn, sizeof(ifn));
-			b = rp_entry_body(o->addr6[i]);
-			for (k = 0; b[k] && b[k] != '/' && b[k] != ' '; k++)
-				;
-			rt_snprintf(buf, sizeof(buf), "ifconfig %s inet6 %.*s delete", ifn, k, b);
-			fn(buf, arg);
-		}
-		for (i = 0; i < RP_NADDR6 && n->addr6[i][0]; i++) {
-			if (list_has(o, RP_LIST_ADDR6, n->addr6[i]))
-				continue;
-			rp_entry_if(n, n->addr6[i], ifn, sizeof(ifn));
-			rt_snprintf(buf, sizeof(buf), "ifconfig %s inet6 %s", ifn, rp_entry_body(n->addr6[i]));
-			fn(buf, arg);
-		}
+		rp_entry_if(o, o->addr6[i], ifn, sizeof(ifn));
+		if (list_has(n, RP_LIST_ADDR6, o->addr6[i]) || !if_ran(o, ifn))
+			continue;
+		b = rp_entry_body(o->addr6[i]);
+		for (k = 0; b[k] && b[k] != '/' && b[k] != ' '; k++)
+			;
+		rt_snprintf(buf, sizeof(buf), "ifconfig %s inet6 %.*s delete", ifn, k, b);
+		fn(buf, arg);
 	}
-	if (list_changed(o, n, RP_LIST_ROUTE)) {
-		for (i = 0; i < RP_NROUTE && o->route[i][0]; i++) {
-			size_t k;
-			if (list_has(n, RP_LIST_ROUTE, o->route[i]))
-				continue;
-			/* the entry without its type word */
-			rt_snprintf(buf, sizeof(buf), "route del %s", o->route[i]);
-			k = strlen(buf);
-			while (k && buf[k - 1] != ' ')
-				k--;
-			if (k && (eq(buf + k, "reject") || eq(buf + k, "prohibit") || eq(buf + k, "unreachable") ||
-			          eq(buf + k, "blackhole")))
-				buf[k - 1] = 0;
-			fn(buf, arg);
-		}
-		for (i = 0; i < RP_NROUTE && n->route[i][0]; i++) {
-			if (list_has(o, RP_LIST_ROUTE, n->route[i]))
-				continue;
-			rt_snprintf(buf, sizeof(buf), "route add %s", n->route[i]);
-			fn(buf, arg);
-		}
+	for (i = 0; same0 && i < RP_NADDR6 && n->addr6[i][0]; i++) {
+		char ifn[RP_IFNAMELEN];
+		rp_entry_if(n, n->addr6[i], ifn, sizeof(ifn));
+		if ((list_has(o, RP_LIST_ADDR6, n->addr6[i]) && !vlan_made(o, n, ifn)) || !if_runs(o, n, ifn))
+			continue;
+		rt_snprintf(buf, sizeof(buf), "ifconfig %s inet6 %s", ifn, rp_entry_body(n->addr6[i]));
+		fn(buf, arg);
 	}
-	if (list_changed(o, n, RP_LIST_NEIGH)) {
-		for (i = 0; i < RP_NNEIGH && o->neigh[i][0]; i++) {
-			char dev[RP_IFNAMELEN];
-			const char *e = o->neigh[i];
-			int k;
-			if (list_has(n, RP_LIST_NEIGH, e))
-				continue;
-			for (k = 0; e[k] && e[k] != ' '; k++)
-				;
-			rp_entry_dev(e, dev, sizeof(dev));
-			rt_snprintf(buf, sizeof(buf), "arp del %.*s%s%s", k, e, dev[0] ? " dev " : "", dev);
-			fn(buf, arg);
-		}
-		for (i = 0; i < RP_NNEIGH && n->neigh[i][0]; i++) {
-			if (list_has(o, RP_LIST_NEIGH, n->neigh[i]))
-				continue;
-			rt_snprintf(buf, sizeof(buf), "arp add %s", n->neigh[i]);
-			fn(buf, arg);
-		}
+	/* routes and neighbours: those through an interface the stack has */
+	for (i = 0; i < RP_NROUTE && o->route[i][0]; i++) {
+		char dev[RP_IFNAMELEN];
+		size_t k;
+		rp_entry_dev(o->route[i], dev, sizeof(dev));
+		if (list_has(n, RP_LIST_ROUTE, o->route[i]) || (dev[0] && !if_ran(o, dev)))
+			continue;
+		/* the entry without its type word */
+		rt_snprintf(buf, sizeof(buf), "route del %s", o->route[i]);
+		k = strlen(buf);
+		while (k && buf[k - 1] != ' ')
+			k--;
+		if (k && (eq(buf + k, "reject") || eq(buf + k, "prohibit") || eq(buf + k, "unreachable") ||
+		          eq(buf + k, "blackhole")))
+			buf[k - 1] = 0;
+		fn(buf, arg);
+	}
+	for (i = 0; i < RP_NROUTE && n->route[i][0]; i++) {
+		char dev[RP_IFNAMELEN];
+		rp_entry_dev(n->route[i], dev, sizeof(dev));
+		if ((list_has(o, RP_LIST_ROUTE, n->route[i]) && !(dev[0] && vlan_made(o, n, dev))) ||
+		    (dev[0] && !if_runs(o, n, dev)))
+			continue;
+		rt_snprintf(buf, sizeof(buf), "route add %s", n->route[i]);
+		fn(buf, arg);
+	}
+	for (i = 0; i < RP_NNEIGH && o->neigh[i][0]; i++) {
+		char dev[RP_IFNAMELEN];
+		const char *e = o->neigh[i];
+		int k;
+		rp_entry_dev(e, dev, sizeof(dev));
+		if (list_has(n, RP_LIST_NEIGH, e) || (dev[0] && !if_ran(o, dev)))
+			continue;
+		for (k = 0; e[k] && e[k] != ' '; k++)
+			;
+		rt_snprintf(buf, sizeof(buf), "arp del %.*s%s%s", k, e, dev[0] ? " dev " : "", dev);
+		fn(buf, arg);
+	}
+	for (i = 0; i < RP_NNEIGH && n->neigh[i][0]; i++) {
+		char dev[RP_IFNAMELEN];
+		rp_entry_dev(n->neigh[i], dev, sizeof(dev));
+		if ((list_has(o, RP_LIST_NEIGH, n->neigh[i]) && !(dev[0] && vlan_made(o, n, dev))) ||
+		    (dev[0] && !if_runs(o, n, dev)))
+			continue;
+		rt_snprintf(buf, sizeof(buf), "arp add %s", n->neigh[i]);
+		fn(buf, arg);
 	}
 	if (list_changed(o, n, RP_LIST_HOST)) {
 		for (i = 0; i < RP_NHOST && o->host[i][0]; i++) {

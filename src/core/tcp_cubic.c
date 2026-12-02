@@ -290,6 +290,10 @@ static void hystart_update(struct tcp_sock *tp, u32 delay)
 
 	if (rt_seq_after(tp->snd_una, ca->end_seq))
 		bictcp_hystart_reset(tp);
+	/* rounds are tracked from the start, detection only from
+	 * HYSTART_LOW_WINDOW on (Linux 25c1a9ca53db) */
+	if (tp->snd_cwnd < HYSTART_LOW_WINDOW)
+		return;
 	if (HYSTART_DETECT & HYSTART_ACK_TRAIN) {
 		u32 now = bictcp_clock_us();
 		if ((s32)(now - ca->last_ack) <= HYSTART_ACK_DELTA_US) {
@@ -386,7 +390,7 @@ static void cubictcp_acked(struct tcp_sock *tp, u32 num_acked, s32 rtt_us)
 		return;
 	if (hspp_active(tp, ca))
 		hspp_update(tp, delay);
-	else if (sysctl_tcp_hystart == 1 && !ca->found && tp->snd_cwnd >= HYSTART_LOW_WINDOW)
+	else if (sysctl_tcp_hystart == 1 && !ca->found)
 		hystart_update(tp, delay);
 }
 

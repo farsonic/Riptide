@@ -50,6 +50,8 @@ static const struct rt_sysctl ip6_sysctl[] = {
 	  rt_ip6_stable_secret, 0, sizeof(rt_ip6_stable_secret), NULL, "Secret for RFC 7217 identifiers" },
 	{ "net.inet6.ip6.mtu_expires", RT_SYSCTL_INT, RT_SYSCTL_RW, 0, { 0 },
 	  &rt_ip6_mtu_expires, 0, 86400, NULL, "Lifetime of learned path MTUs and redirects (s, 0 = forever)" },
+	{ "net.inet6.ip6.known_local_ula", RT_SYSCTL_INT, RT_SYSCTL_RW, 0, { 0 },
+	  &rt_ip6_known_local, 0, 1, NULL, "Prefer ULAs of this site over GUAs and IPv4 (RFC 10076)" },
 };
 
 /* ---- seconds clock for lifetimes ---- */

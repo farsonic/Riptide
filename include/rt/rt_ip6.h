@@ -164,9 +164,11 @@ int  rt_ip6_select_source(const rt_in6_addr *dst, const struct rt_netif *oif, rt
 /* RFC 6724 policy table: precedence and label of an address. */
 int  rt_in6_precedence(const rt_in6_addr *a);
 int  rt_in6_label(const rt_in6_addr *a);
+int  rt_in6_known_local(const rt_in6_addr *a);   /* RFC 10076 3.3 */
 /* Destination address ordering for getaddrinfo() (RFC 6724 6: rules 1, 2,
  * 5, 6, 8, 9 and 10; IPv4 addresses as IPv4-mapped). Stable. Lock held. */
 void rt_inet_sort_dest(rt_in6_addr *a, int n);
+void rt_inet_order_dest(const rt_in6_addr *a, const u32 *scope, int n, u8 *order);
 /* AI_ADDRCONFIG (RFC 3493 6.1): does an interface other than loopback
  * have an address of family (RT_AF_INET, or RT_AF_INET6 where a
  * link-local address does not count)? Lock held. */
@@ -204,6 +206,8 @@ int  rt_route6_add(const rt_in6_addr *dst, int plen, const rt_in6_addr *gw, stru
  * nif NULL = any) with all of need_flags. Count or -RT_ESRCH. */
 int  rt_route6_delete(const rt_in6_addr *dst, int plen, const rt_in6_addr *gw,
                       struct rt_netif *nif, u32 need_flags);
+/* Delete that one route (an entry of rt_route6_list()): 0 or -RT_ESRCH */
+int  rt_route6_remove(struct rt_route6 *r);
 struct rt_route6 *rt_route6_list(void);
 void rt_route6_flush_if(struct rt_netif *nif);
 /* Longest prefix lookup. Link-local and multicast destinations need the

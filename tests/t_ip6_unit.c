@@ -402,8 +402,10 @@ static void test_bringup(void)
 	}
 	advance(1500);
 	CHECK(!(ia->flags & RT_IN6_IFF_TENTATIVE));
-	/* router solicitation after a random delay of up to a second */
-	advance(1200);
+	/* router solicitation after a random delay of up to a second; the
+	 * windows below start when it is seen (the delays are random) */
+	for (i = 0; i < 24 && !count_type(&eth0_cap, RT_ND_ROUTER_SOLICIT); i++)
+		advance(50);
 	b = take(&eth0_cap, RT_ND_ROUTER_SOLICIT, &m, &len);
 	CHECK(b != NULL);
 	if (b) {
@@ -412,7 +414,8 @@ static void test_bringup(void)
 		      len == 16 && m[8] == 1 && !memcmp(m + 10, eth0_mac, 6));
 		rt_buf_free(b);
 	}
-	/* RFC 7559: no answer, so again after 4 s, then 8 s (each +-10 %) */
+	/* RFC 7559: no answer, so again after 4 s, then 8 s (each +-10 %):
+	 * at 3.6-4.4 s, then 11.2-12.8 s, then 26.4 s or later */
 	advance(9000);
 	CHECK(count_type(&eth0_cap, RT_ND_ROUTER_SOLICIT) == 1);
 	flush(&eth0_cap);
@@ -869,6 +872,7 @@ static void test_gratuitous_na(void)
 	rt_in6_addr a = A("2001:db8:7::7"), d = A("2001:db8:7::8"), q = A("2001:db8:7::9");
 	struct in6_ifaddr *ia;
 	u32 before;
+	int i;
 
 	advance(3000);                  /* earlier tests' announcements end */
 	flush(&eth1_cap);
@@ -882,8 +886,10 @@ static void test_gratuitous_na(void)
 	advance(900);
 	CHECK(ia && (ia->flags & RT_IN6_IFF_TENTATIVE));
 	CHECK(take_unas(&eth1_cap, &eth1, &a) == 0);
-	/* preferred: the first at once, three in all, a second apart */
-	advance(1200);
+	/* preferred (the probe's delay is random: wait for it): the first
+	 * at once, three in all, a second apart */
+	for (i = 0; i < 24 && ia && (ia->flags & RT_IN6_IFF_TENTATIVE); i++)
+		advance(50);
 	CHECK(ia && !(ia->flags & RT_IN6_IFF_TENTATIVE));
 	CHECK(take_unas(&eth1_cap, &eth1, &a) == 1);
 	advance(1000);
@@ -1565,6 +1571,238 @@ static void test_dest_sort(void)
 	rt_unlock();
 }
 
+/* an RA with router lifetime 0, one RIO and one PIO (no L, no A flag:
+ * nothing configured from it), flags in the header */
+static u32 build_ra_ula(u8 *m, u8 flags, const char *rio, int rio_plen, u32 rio_life,
+                        const char *pio, u32 pio_life)
+{
+	u32 n = 16;
+	rt_in6_addr p;
+
+	memset(m, 0, 100);
+	m[0] = RT_ND_ROUTER_ADVERT;
+	m[5] = flags;
+	if (rio) {
+		p = A(rio);
+		m[n] = 24; m[n + 1] = 3; m[n + 2] = (u8)rio_plen;
+		rt_put_be32(m + n + 4, rio_life);
+		memcpy(m + n + 8, p.b, 16);
+		n += 24;
+	}
+	if (pio) {
+		p = A(pio);
+		m[n] = 3; m[n + 1] = 4; m[n + 2] = 64;
+		rt_put_be32(m + n + 4, pio_life);
+		rt_put_be32(m + n + 8, pio_life);
+		memcpy(m + n + 16, p.b, 16);
+		n += 32;
+	}
+	return n;
+}
+
+/* RFC 10076: the updated policy table and known-local ULAs */
+static void test_known_local(void)
+{
+	u8 m[100];
+	u32 n;
+	rt_in6_addr l[3], ula = A("fd00:1::1"), gua = A("2001:db8:7::1");
+
+	rt_lock();
+	CHECK(rt_in6_precedence(P("::ffff:192.0.2.1")) == 20);
+	CHECK(rt_in6_precedence(P("fd99::1")) == 30 && rt_in6_label(P("fd99::1")) == 13);
+	CHECK(rt_in6_precedence(P("2002:c000:201::1")) == 5);
+	CHECK(rt_in6_precedence(P("2001:db8:7::5")) == 40);
+	/* rule 5: our ULA makes its /48 known-local, nothing more */
+	CHECK(!rt_in6_known_local(P("fd00:1:0:2::5")));
+	CHECK(rt_in6_addr_add(&eth0, &ula, 64, RT_IN6_IFF_NODAD, RT_IN6_INFINITE, RT_IN6_INFINITE) == 0);
+	CHECK(rt_in6_addr_add(&eth0, &gua, 64, RT_IN6_IFF_NODAD, RT_IN6_INFINITE, RT_IN6_INFINITE) == 0);
+	CHECK(rt_in6_known_local(P("fd00:1:0:2::5")) && !rt_in6_known_local(P("fd00:2::5")));
+	CHECK(rt_in6_precedence(P("fd00:1:0:2::5")) == 45 && rt_in6_label(P("fd00:1:0:2::5")) == 14);
+	/* ULA-ULA within the site now beats IPv4 and a GUA; a foreign ULA
+	 * (label 13 against our 14) still loses to the GUA */
+	CHECK(rt_netif_set_addr(&eth0, rt_htonl(0xcb007101u), rt_htonl(0xffffff00u), 0) == 0);
+	l[0] = A("::ffff:203.0.113.5");
+	l[1] = A("2001:db8:7::5");
+	l[2] = A("fd00:1::5");
+	rt_inet_sort_dest(l, 3);
+	CHECK(rt_in6_eq(&l[0], P("fd00:1::5")) && rt_in6_eq(&l[1], P("2001:db8:7::5")));
+	l[0] = A("fd99::1");
+	l[1] = A("2001:db8:7::5");
+	rt_inet_sort_dest(l, 2);
+	CHECK(rt_in6_eq(&l[0], P("2001:db8:7::5")));
+	/* off: the plain RFC 6724 order (ULAs below IPv4 no more, but a
+	 * GUA pair first) */
+	CHECK(rt_sysctl_set_text("net.inet6.ip6.known_local_ula", "0") == 0);
+	CHECK(!rt_in6_known_local(P("fd00:1:0:2::5")));
+	l[0] = A("fd00:1::5");
+	l[1] = A("2001:db8:7::5");
+	rt_inet_sort_dest(l, 2);
+	CHECK(rt_in6_eq(&l[0], P("2001:db8:7::5")));
+	CHECK(rt_sysctl_set_text("net.inet6.ip6.known_local_ula", "1") == 0);
+	/* RFC 10001 4.3: DNS servers asked in RFC 6724 order */
+	{
+		rt_in6_addr sv[6], s4;
+		rt_in6_set_v4mapped(&s4, rt_htonl(0xcb007135u));     /* 203.0.113.53 */
+		CHECK(rt_dns_add_server6(&s4, 0, RT_IN6_INFINITE, RT_DNS_SRC_STATIC) == 0);
+		CHECK(rt_dns_add_server6(P("2001:db8:7::53"), 0, 600, RT_DNS_SRC_RA) == 0);
+		CHECK(rt_dns_add_server6(P("fd00:1::53"), 0, 600, RT_DNS_SRC_RA) == 0);
+		CHECK(dns_servers_in_order(sv, 6) == 3);
+		CHECK(rt_in6_eq(&sv[0], P("fd00:1::53")) && rt_in6_eq(&sv[1], P("2001:db8:7::53")) &&
+		      rt_in6_eq(&sv[2], &s4));
+		CHECK(rt_sysctl_set_text("dns.server_order", "0") == 0);
+		CHECK(dns_servers_in_order(sv, 6) == 3 && rt_in6_eq(&sv[0], &s4));
+		CHECK(rt_sysctl_set_text("dns.server_order", "1") == 0);
+		rt_dns_remove_server6(&s4);
+		rt_dns_remove_server6(P("2001:db8:7::53"));
+		rt_dns_remove_server6(P("fd00:1::53"));
+	}
+	rt_in6_addr_del(&eth0, &ula);
+	rt_in6_addr_del(&eth0, &gua);
+	rt_netif_set_addr(&eth0, 0, 0, 0);
+	CHECK(!rt_in6_known_local(P("fd00:1:0:2::5")));
+	rt_unlock();
+
+	/* rules 3, 4, 7: an RIO of /40 or longer and a PIO (as /48) */
+	n = build_ra_ula(m, 0, "fd12:3400::", 40, 600, "fd55:1:2:3::", 600);
+	deliver(&eth0, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(rt_in6_known_local(P("fd12:3400:ff::1")) && !rt_in6_known_local(P("fd12:3401::1")));
+	CHECK(rt_in6_known_local(P("fd55:1:2:ffff::1")) && !rt_in6_known_local(P("fd55:1:3::1")));
+	rt_unlock();
+	n = build_ra_ula(m, 0, "fd66::", 32, 600, NULL, 0);       /* too short */
+	deliver(&eth0, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(!rt_in6_known_local(P("fd66::1")));
+	rt_unlock();
+	n = build_ra_ula(m, 0, "fd12:3400::", 40, 0, NULL, 0);    /* withdrawn */
+	deliver(&eth0, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(!rt_in6_known_local(P("fd12:3400:ff::1")) && rt_in6_known_local(P("fd55:1:2:ffff::1")));
+	rt_unlock();
+	advance(601000);                                          /* PIO expired */
+	rt_lock();
+	CHECK(!rt_in6_known_local(P("fd55:1:2:ffff::1")));
+	rt_unlock();
+	/* rule 1: nothing from an RA with the SNAC router flag */
+	n = build_ra_ula(m, 0x02, "fd77:1::", 48, 600, "fd78:1:2:3::", 600);
+	deliver(&eth0, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(!rt_in6_known_local(P("fd77:1::1")) && !rt_in6_known_local(P("fd78:1:2::1")));
+	rt_unlock();
+	flush(&eth0_cap);
+}
+
+/* captured DHCPv6 Information-requests on c: the count; the last one's
+ * transaction id in *xid and whether its ORO asks for option 83 */
+static int take_inforeq(struct cap *c, u32 *xid, int *oro83)
+{
+	struct rt_buf *b, *nx;
+	int n = 0;
+
+	for (b = c->q.head; b; b = nx) {
+		const u8 *u = b->data + 40, *m = u + 8;
+		u32 len, off;
+		nx = b->next;
+		if (b->len < 52 || (b->data[0] >> 4) != 6 || b->data[6] != RT_IPPROTO_UDP ||
+		    rt_get_be16(u + 2) != 547 || m[0] != 11)
+			continue;
+		len = b->len - 48;
+		*xid = ((u32)m[1] << 16) | ((u32)m[2] << 8) | m[3];
+		*oro83 = 0;
+		for (off = 4; off + 4 <= len; off += 4u + rt_get_be16(m + off + 2)) {
+			u32 k, ol = rt_get_be16(m + off + 2);
+			if (rt_get_be16(m + off) == 6)
+				for (k = 0; k + 2 <= ol && off + 4 + k + 2 <= len; k += 2)
+					if (rt_get_be16(m + off + 4 + k) == 83)
+						*oro83 = 1;
+		}
+		n++;
+		rt_bufq_unlink(&c->q, b);
+		rt_buf_free(b);
+	}
+	return n;
+}
+
+/* RFC 8415 21.25: INF_MAX_RT asked for, and a server's value (even in a
+ * failure Reply) caps the Information-request retransmissions */
+static void test_dhcp6_inf_max_rt(void)
+{
+	u8 m[100], r[64], *u;
+	u32 n, xid = 0, last = 0, gap, maxgap = 0, now = 0, i;
+	int oro83 = 0, sent = 0;
+	struct rt_buf *b;
+	const struct in6_ifaddr *ll = ifa_of(&eth1, 1, -1);
+	u16 ck;
+
+	CHECK(ll != NULL);
+	if (!ll)
+		return;
+	flush(&eth1_cap);
+	n = build_ra_ula(m, 0x40, NULL, 0, 0, NULL, 0);            /* O flag */
+	deliver(&eth1, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	advance(1100);
+	CHECK(take_inforeq(&eth1_cap, &xid, &oro83) == 1 && oro83);
+	/* UnspecFail, with INF_MAX_RT 60 s */
+	memset(r, 0, sizeof(r));
+	u = r;
+	rt_put_be16(u + 0, 547);
+	rt_put_be16(u + 2, 546);
+	u[8] = 7;                                                  /* Reply */
+	u[9] = (u8)(xid >> 16); u[10] = (u8)(xid >> 8); u[11] = (u8)xid;
+	rt_put_be16(u + 12, 2); rt_put_be16(u + 14, 4);            /* server id */
+	rt_put_be32(u + 16, 0x00030001u);
+	rt_put_be16(u + 20, 13); rt_put_be16(u + 22, 2);           /* status 1 */
+	rt_put_be16(u + 24, 1);
+	rt_put_be16(u + 26, 83); rt_put_be16(u + 28, 4);           /* INF_MAX_RT */
+	rt_put_be32(u + 30, 60);
+	rt_put_be16(u + 4, 34);
+	ck = rt_csum_fold(rt_csum_partial(u, 34, rt_csum_pseudo6(&rtr_ll, &ll->addr, RT_IPPROTO_UDP, 34)));
+	memcpy(u + 6, &ck, 2);
+	b = mkpkt(&rtr_ll, &ll->addr, RT_IPPROTO_UDP, 64, u, 34);
+	deliver(&eth1, b, rtr_mac);
+	/* without the cap the gaps grow past 64 s; with it they stay within
+	 * 60 s + 10 % */
+	for (i = 0; i < 400; i++) {
+		advance(1000);
+		now += 1000;
+		if (take_inforeq(&eth1_cap, &xid, &oro83)) {
+			if (last) {
+				gap = now - last;
+				if (gap > maxgap)
+					maxgap = gap;
+			}
+			last = now;
+			sent++;
+		}
+	}
+	CHECK(sent >= 6);
+	CHECK(maxgap >= 54000 && maxgap <= 67000);
+	flush(&eth1_cap);
+}
+
+/* RFC 9777 9.12: MLDv1 querier present for 2 * 125 s plus the query's
+ * Maximum Response Delay (it used to be a fixed 260 s) */
+static void test_mld_v1_present(void)
+{
+	struct ip6_if *ifp = ip6_ifp(&eth0);
+	u8 q[24];
+	u32 left;
+
+	memset(q, 0, sizeof(q));
+	q[0] = RT_ICMP6_MLD_QUERY;
+	rt_put_be16(q + 4, 1000);                       /* 1 s */
+	deliver(&eth0, mkicmp(P("fe80::1"), P("ff02::1"), 1, q, sizeof(q)), rtr_mac);
+	left = ifp->mldv1_until_s - rt_ip6_seconds();
+	CHECK(left == 251);
+	rt_put_be16(q + 4, 20000);                      /* 20 s */
+	deliver(&eth0, mkicmp(P("fe80::1"), P("ff02::1"), 1, q, sizeof(q)), rtr_mac);
+	left = ifp->mldv1_until_s - rt_ip6_seconds();
+	CHECK(left == 270);
+	ifp->mldv1_until_s = 0;
+	advance(21000);
+	flush(&eth0_cap);
+}
+
 static void test_ptp(void)
 {
 	struct in6_ifaddr *ia;
@@ -1579,6 +1817,107 @@ static void test_ptp(void)
 	advance(5000);
 	CHECK(count_type(&tun0_cap, RT_ND_NEIGHBOR_SOLICIT) == 0 && count_type(&tun0_cap, RT_ICMP6_MLDV2_REPORT) == 0);
 	flush(&tun0_cap);
+}
+
+/* captured NS for target t (the others stay); the buffers are freed */
+static int take_ns_for(struct cap *c, const rt_in6_addr *t)
+{
+	struct rt_buf *b, *next;
+	int n = 0;
+
+	for (b = c->q.head; b; b = next) {
+		u8 nxt;
+		int o = b->len >= 40 ? ip6_skip_exthdr(b->data, b->len, &nxt) : -1;
+		next = b->next;
+		if (o >= 0 && nxt == RT_IPPROTO_ICMPV6 && b->data[o] == RT_ND_NEIGHBOR_SOLICIT &&
+		    b->len >= (u32)o + 24 && !memcmp(b->data + o + 8, t->b, 16)) {
+			rt_bufq_unlink(&c->q, b);
+			rt_buf_free(b);
+			n++;
+		}
+	}
+	return n;
+}
+
+static int cfg(const char *line)
+{
+	char err[160];
+	int r;
+
+	rt_lock();
+	r = rt_config_line(line, err, sizeof(err), NULL);
+	rt_unlock();
+	if (r < 0)
+		fprintf(stderr, "%s: %s\n", line, err);
+	return r;
+}
+
+/* the IPv6 page of RiptidePrefs and its IPv6 addresses list, through the
+ * riptide.conf lines it writes: Duplicate checks (dad_count), "nodad",
+ * and Router advertisements off (accept_rtadv) */
+static void test_prefs_lines(void)
+{
+	rt_in6_addr a3 = A("2001:db8:5::3"), a0 = A("2001:db8:5::4"), an = A("2001:db8:5::5");
+	struct in6_ifaddr *ia;
+	struct rt_nexthop6 nh;
+	u8 m[200];
+	u32 n;
+
+	advance(3000);
+	flush(&eth1_cap);
+	/* three checks: three NS a second apart, usable only after them */
+	CHECK(cfg("sysctl net.inet6.ip6.dad_count=3") == 0);
+	CHECK(cfg("ifconfig eth1 inet6 2001:db8:5::3/64") == 0);
+	ia = in6_ifa_find(&eth1, &a3);
+	CHECK(ia && (ia->flags & RT_IN6_IFF_TENTATIVE));
+	advance(2500);
+	CHECK(ia && (ia->flags & RT_IN6_IFF_TENTATIVE));
+	advance(2000);
+	CHECK(ia && !(ia->flags & RT_IN6_IFF_TENTATIVE));
+	n = (u32)take_ns_for(&eth1_cap, &a3);
+	CHECK(n == 3);
+	/* 0: no check, usable at once */
+	CHECK(cfg("sysctl net.inet6.ip6.dad_count=0") == 0);
+	CHECK(cfg("ifconfig eth1 inet6 2001:db8:5::4/64") == 0);
+	ia = in6_ifa_find(&eth1, &a0);
+	CHECK(ia && !(ia->flags & RT_IN6_IFF_TENTATIVE));
+	advance(3000);
+	CHECK(take_ns_for(&eth1_cap, &a0) == 0);
+	/* "nodad" on the address line (Check for duplicates: Off) */
+	CHECK(cfg("sysctl net.inet6.ip6.dad_count=1") == 0);
+	CHECK(cfg("ifconfig eth1 inet6 2001:db8:5::5/64 nodad") == 0);
+	ia = in6_ifa_find(&eth1, &an);
+	CHECK(ia && !(ia->flags & RT_IN6_IFF_TENTATIVE));
+	advance(3000);
+	CHECK(take_ns_for(&eth1_cap, &an) == 0);
+	CHECK(cfg("ifconfig eth1 inet6 2001:db8:5::3 delete") == 0);
+	CHECK(cfg("ifconfig eth1 inet6 2001:db8:5::4 delete") == 0);
+	CHECK(cfg("ifconfig eth1 inet6 2001:db8:5::5 delete") == 0);
+
+	/* Router advertisements off: an RA leaves no address and no route */
+	CHECK(cfg("sysctl net.inet6.ip6.accept_rtadv=0") == 0);
+	n = build_ra(m, 30, 0, 0, "2001:db8:44::", 30, 20, 0, 0);
+	deliver(&eth1, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	advance(100);
+	CHECK(!route6_onlink(P("2001:db8:44::1")));
+	{
+		struct ip6_if *ifp = ip6_ifp(&eth1);
+		for (ia = ifp ? ifp->addrs : NULL; ia; ia = ia->next)
+			CHECK(!rt_in6_prefix_eq(&ia->addr, P("2001:db8:44::"), 64));
+	}
+	rt_lock();
+	CHECK(rt_ip6_route(P("2001:db8:77::1"), &eth1, &nh) < 0 || nh.netif != &eth1 ||
+	      !rt_in6_eq(&nh.nexthop, &rtr_ll));
+	rt_unlock();
+	/* on again: the next RA is taken */
+	CHECK(cfg("sysctl net.inet6.ip6.accept_rtadv=1") == 0);
+	deliver(&eth1, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	advance(100);
+	CHECK(route6_onlink(P("2001:db8:44::1")));
+	CHECK(count_autoconf(&eth1) == 1);
+	advance(32000);                 /* all of it times out */
+	CHECK(count_autoconf(&eth1) == 0 && !route6_onlink(P("2001:db8:44::1")));
+	flush(&eth1_cap);
 }
 
 int main(void)
@@ -1596,12 +1935,16 @@ int main(void)
 	test_neighbours();
 	test_dad_conflict();
 	test_gratuitous_na();
+	test_prefs_lines();
 	test_exthdr();
 	test_reassembly();
 	test_nd_fragmented();
 	test_fragmentation_pmtu();
 	test_select_route();
 	test_dest_sort();
+	test_mld_v1_present();
+	test_known_local();
+	test_dhcp6_inf_max_rt();
 	test_ptp();
 	test_ratelimit();
 	test_ra_flood();

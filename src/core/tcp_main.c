@@ -144,10 +144,13 @@ u32 tcp_secure_seq(const rt_in6_addr *saddr, const rt_in6_addr *daddr, u16 sport
 	return h + (u32)(rt_now_us() << 4);
 }
 
-/* Per address pair timestamp offset (Linux secure_tcp_ts_off). */
-u32 tcp_secure_ts_off(const rt_in6_addr *saddr, const rt_in6_addr *daddr)
+/* Per connection timestamp offset (Linux secure_tcp_ts_off), over the
+ * full 4-tuple as RFC 7323 7.1 suggests: a per host pair offset lets
+ * one's own connections read the clock of another's, which leaks the
+ * source port through SYN cookies (Linux 165573e41f2f). */
+u32 tcp_secure_ts_off(const rt_in6_addr *saddr, const rt_in6_addr *daddr, u16 sport, u16 dport)
 {
-	return (u32)siphash_addrs(saddr, daddr, 0, 0, &tsoff_key);
+	return (u32)siphash_addrs(saddr, daddr, ((u32)sport << 16) | dport, 0, &tsoff_key);
 }
 
 u32 tcp_cookie_hash(const rt_in6_addr *saddr, const rt_in6_addr *daddr, u16 sport, u16 dport,
@@ -1222,7 +1225,7 @@ static int tcp_v4_connect(struct rt_socket *so, const struct rt_sockaddr_in6 *si
 	}
 	if (!tp->write_seq)
 		tp->write_seq = tcp_secure_seq(&tp->saddr, &tp->daddr, tp->sport, tp->dport);
-	tp->ts_offset = tcp_secure_ts_off(&tp->saddr, &tp->daddr);
+	tp->ts_offset = tcp_secure_ts_off(&tp->saddr, &tp->daddr, tp->sport, tp->dport);
 	tcp_bg_classify(tp);
 	tp->pmtu_cookie = (u16)(nh.mtu ? nh.mtu : v4 ? 576 : RT_IP6_MIN_MTU);
 	so->state |= RT_SS_ISCONNECTING | RT_SS_ISBOUND;

@@ -255,7 +255,7 @@ static void tcp_conn_request(struct tcp_sock *lp, struct rt_buf *b, const rt_in6
 	req->mss = (u16)(tcp_route_mtu(raddr, req->scope) - (rt_in6_is_v4mapped(raddr) ? 40 : 60));
 	if (lp->rx_opt.user_mss && req->mss > lp->rx_opt.user_mss)
 		req->mss = lp->rx_opt.user_mss;
-	req->ts_off = tcp_secure_ts_off(laddr, raddr);
+	req->ts_off = tcp_secure_ts_off(laddr, raddr, lport, rport);
 	tcp_req_window(lp, req);
 
 	if (want_cookie) {
@@ -452,7 +452,7 @@ static int tcp_check_req(struct tcp_sock *lp, struct tcp_request_sock *req, stru
 		rt_buf_free(b);
 		return 0;
 	}
-	if ((flg & TCPHDR_ACK) && cb->ack_seq != req->snt_isn + 1)
+	if ((flg & TCPHDR_ACK) && !(flg & TCPHDR_RST) && cb->ack_seq != req->snt_isn + 1)
 		return 1;
 	if (paws_reject || !tcp_in_window(cb->seq, cb->end_seq, req->rcv_isn + 1,
 	                                  req->rcv_isn + 1 + req->rcv_wnd)) {
@@ -467,6 +467,15 @@ static int tcp_check_req(struct tcp_sock *lp, struct tcp_request_sock *req, stru
 		req->ts_recent = opt.rcv_tsval;
 	if (cb->seq == req->rcv_isn)
 		flg &= ~TCPHDR_SYN;
+	/* RFC 5961 3.2 as RFC 9293 3.10.7.4 applies it to SYN-RECEIVED: an
+	 * in-window RST that is not exactly at RCV.NXT gets a challenge ACK
+	 * (Linux a28c4fcbf774) */
+	if ((flg & TCPHDR_RST) && cb->seq != req->rcv_isn + 1) {
+		if (tcp_challenge_ack_allowed(&req->last_oow_ack_time))
+			tcp_req_ack(req);
+		rt_buf_free(b);
+		return 0;
+	}
 	if (flg & (TCPHDR_RST | TCPHDR_SYN)) {
 		int rst = !(flg & TCPHDR_RST);
 		rt_tcpstat.AttemptFails++;
@@ -517,7 +526,7 @@ static int tcp_cookie_check_ack(struct tcp_sock *lp, struct rt_buf *b, const rt_
 		return 1;
 	}
 	rt_tcpstat.SyncookiesRecv++;
-	req.ts_off = tcp_secure_ts_off(laddr, raddr);
+	req.ts_off = tcp_secure_ts_off(laddr, raddr, req.loc_port, req.rmt_port);
 	memset(&opt, 0, sizeof(opt));
 	opt.tstamp_ok = 1;
 	tcp_parse_options(b->data, cb->hdr_len, &opt, 1);

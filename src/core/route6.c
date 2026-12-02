@@ -197,6 +197,19 @@ int rt_route6_delete(const rt_in6_addr *dst, int plen, const rt_in6_addr *gw,
 	return n ? n : -RT_ESRCH;
 }
 
+int rt_route6_remove(struct rt_route6 *victim)
+{
+	struct rt_route6 **pp, *r;
+
+	for (pp = &r6_head; (r = *pp) != NULL; pp = &r->next)
+		if (r == victim) {
+			*pp = r->next;
+			r6_free(r);
+			return 0;
+		}
+	return -RT_ESRCH;
+}
+
 void rt_route6_flush_if(struct rt_netif *nif)
 {
 	struct rt_route6 **pp, *r;

@@ -25,7 +25,9 @@
  * ipv4ll.c picks a 169.254/16 address (RFC 3927) while DISCOVERs go on; a
  * lease replaces it. "dhcp IF linklocal off" turns this off per interface.
  *
- * Not implemented: INIT-REBOOT, ARP probe/DECLINE, option overload (52).
+ * INIT-REBOOT confirms the lease when the link comes back (ST_REBOOTING);
+ * the lease is not kept across restarts. Not implemented: ARP probe of an
+ * offered address with DECLINE (RFC 5227), option overload (52).
  */
 #include "sock_internal.h"
 #include "infra.h"

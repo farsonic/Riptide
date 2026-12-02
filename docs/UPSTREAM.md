@@ -1,0 +1,224 @@
+# Riptide — upstream review record
+
+Riptide's core is modelled on Linux and on the RFCs. This file says where
+to look for changes, what Riptide implements, and what each review
+checked, took in or left out, so the next review only looks at what is
+new. `tools/upstreams.tsv` holds the same "reviewed up to" marks in a
+form `tools/check-upstreams.sh` can read.
+
+Rule from the owner: anything added must be relevant to an Amiga or
+classic Mac host stack (68020+, little memory, one user, mostly a
+client) and not obsolete.
+
+## How to review
+
+1. Run `tools/check-upstreams.sh`. For each source it prints `ok`,
+   `NEW ...` with a link, or `??` for sources checked by hand.
+2. Look only at what is newer than the "reviewed" column of
+   `tools/upstreams.tsv` and than the last log entry below. Skip
+   everything in the "not relevant" lists unless it changed again.
+3. For each item: confirm in the code (grep `src/core`) whether Riptide
+   already does it; then implement, or record why not.
+4. At the end update `tools/upstreams.tsv`, the standards table and add
+   a log entry (reviewed up to, taken in with commits, not relevant with
+   one line each, open items with effort).
+
+### Sources
+
+| Source | URL | How to see what is new |
+|---|---|---|
+| Linux TCP/IP (mainline) | https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git | Per-path logs, newest first: `.../log/net/ipv4/tcp_input.c` (also `tcp_output.c`, `tcp_cubic.c`, `tcp_recovery.c`, `tcp_timer.c`, `tcp_ipv4.c`, `tcp_minisocks.c`, `tcp.c`, `tcp_fastopen.c`, `syncookies.c`, `igmp.c`, `arp.c`, `ip_fragment.c`, `net/ipv6/addrconf.c`, `ndisc.c`, `mcast.c`, `route.c`, `reassembly.c`, `exthdrs.c`, `net/core/secure_seq.c`); `?ofs=50` pages back. Read every commit after the last reviewed date; the commit message usually names the RFC. Tags: `.../refs/tags`; releases: https://www.kernel.org/releases.json |
+| LWN merge window articles | https://lwn.net/Kernel/Index/#Releases | One "merge window part 1/2" article per release: the networking paragraphs list new sysctls and default changes. |
+| Kernel Newbies | https://kernelnewbies.org/LinuxChanges | Per release "Networking" section. |
+| RFC index | https://www.rfc-editor.org/rfc-index.xml (and `rfc-index.txt`) | Entries after the last reviewed RFC number; filter by working group: tcpm, tsvwg, 6man, v6ops, intarea, dnsop, add, dnssd, dhc, ntp, ccwg, pim, iccrg (IRTF, no WG field), 6lo, snac. `tools/check-upstreams.sh` lists them. |
+| RFC errata | https://www.rfc-editor.org/errata.php?rfc=NNNN | For the RFCs in the table below; "Verified" and "Held for Document Update" errata matter (e.g. RFC 3376 erratum 4375 became RFC 9776 8.12). |
+| IANA: TCP parameters | https://www.iana.org/assignments/tcp-parameters/ | New TCP option kinds and experiment IDs. |
+| IANA: BOOTP/DHCP options | https://www.iana.org/assignments/bootp-dhcp-parameters/ | New DHCPv4 options. |
+| IANA: DHCPv6 | https://www.iana.org/assignments/dhcpv6-parameters/ | New DHCPv6 options and status codes. |
+| IANA: ICMPv6 / ND | https://www.iana.org/assignments/icmpv6-parameters/ | ND option types, RA flags (e.g. bit 6 SNAC, RFC 10075). |
+| IANA: special-purpose addresses | https://www.iana.org/assignments/iana-ipv4-special-registry/ and `iana-ipv6-special-registry/` | Address ranges source selection and scope rules must know. |
+
+## Standards Riptide implements
+
+Status: **full** (all a host needs), **partial** (see notes), **not
+done** (listed because people ask). Code is under `src/core` unless said
+otherwise; tests under `tests`.
+
+| RFC | Title (short) | Code | Tests | Status | Notes |
+|---|---|---|---|---|---|
+| 768 | UDP | udp.c | t_udptx_unit, t_udp_loop, t_udp_wire | full | zero checksum on IPv4 by option |
+| 791, 815 | IPv4, reassembly | ip.c, ip_frag.c | t_infra_unit, t_ip_tap | full | |
+| 792, 1812 | ICMP (host parts) | icmp.c | t_icmp_tun | full | rate limits |
+| 826 | ARP | arp.c | t_infra_unit | full | |
+| 1112, 2236, 9776 | IGMPv1/v2/v3 | igmp.c | t_igmp_unit, t_mcast_tap | partial | EXCLUDE{} only (no source filter API); v1/v2 fallback timer per RFC 9776 8.12 |
+| 1122 | Host requirements | everywhere | many | full | |
+| 1191, 8201 | PMTU discovery | route.c, route6.c, tcp_input.c | t_mtup_tun | full | |
+| 4821 | Packetization layer PMTUD (TCP) | tcp_mtup.c | t_mtup_wire, t_mtup_tun | full | |
+| 1071 | Internet checksum | checksum.c, src/arch | t_infra_unit, t_arch_m68k | full | |
+| 1035, 3596 | DNS, AAAA | resolv.c | t_dns_unit, t_dns_tun | full (stub) | |
+| 2308, 9520 | Negative caching, failure caching | resolv.c | t_dns_unit | full | |
+| 6891 | EDNS(0) | resolv.c | t_dns_unit, t_dns_tun | full | |
+| 7766 | DNS over TCP | resolv.c | t_dns_tun | full | |
+| 9715 | No fragmented DNS over UDP | resolv.c | t_dns_tun | full | |
+| 10001 | DNS transport, mixed IPv4/IPv6 | resolv.c (`servers_order`) | t_ip6_unit | partial | servers in RFC 6724 order; skipping IPv4-embedded servers needs PREF64 |
+| 2131, 2132 | DHCP | dhcp.c | t_dhcp_wire, t_dhcp_tap | partial | no ARP probe / DECLINE of the offered address (RFC 5227), no option overload; INIT-REBOOT only after link changes |
+| 3442, 3397, 3396, 4702 | DHCP classless routes, search list, long options, client FQDN | dhcp.c | t_dhcp_ll | full | |
+| 3927 | IPv4 link-local | ipv4ll.c | t_dhcp_ll | full | |
+| 5227 | IPv4 address conflict detection | arp.c, ipv4ll.c | t_infra_unit, t_dhcp_ll | partial | defence and link-local probing; not for DHCP or static addresses |
+| 2474, 8622 | DiffServ, LE PHB | qos.c | t_qos_unit, t_ip_tap | full | |
+| 3168 | ECN (TCP) | tcp_input.c, tcp_output.c | t_ecn_unit | full | |
+| 3493, 2133, 3542 | IPv6 socket API | socket_api.c, inet.c, raw.c | t_ip6_loop, t_sock_unit | full | 24-byte RFC 2133 sockaddr accepted |
+| 4291, 5952 | IPv6 addressing, text form | inet6_text.c | t_ip6_unit | full | |
+| 8200, 2711, 6946 | IPv6, Router Alert, atomic fragments | ip6.c | t_ip6_unit | full | |
+| 5722, 7112, 7739 | IPv6 fragments: overlaps, header chain, random IDs | ip6_frag.c, ip.c | t_ip6_unit | full | |
+| 4443 | ICMPv6 | icmp6.c | t_ip6_unit | full | |
+| 4861, 4862 | ND, SLAAC | nd6.c, ip6_if.c | t_ip6_unit, t_ip6_gvisor | full | |
+| 4191 | Router preferences, RIOs | nd6.c, route6.c | t_ip6_unit | full | type C host |
+| 8106 | RDNSS/DNSSL | nd6.c, resolv.c | t_ip6_unit | full | |
+| 7217, 8981 | Stable and temporary IIDs | ip6_if.c | t_ip6_unit | full | |
+| 7527, 9131, 7559, 6980 | DAD nonces, gratuitous NA, RS backoff, no fragmented ND | ip6_if.c, nd6.c, icmp6.c | t_ip6_unit | full | |
+| 3810, 9777 | MLDv2 (with MLDv1 fallback) | ip6_if.c | t_ip6_unit | partial | EXCLUDE{} only; fallback timer per RFC 9777 9.12 |
+| 6724, 10076 | Address selection | ip6_if.c, inet.c | t_ip6_unit | partial | rules 4 (home addresses), 5.5 (next hop's prefixes, MUST in RFC 10076) and 7 not done; known-local ULAs as RFC 10076 3.3, display requirement n/a |
+| 10075 | SNAC router flag | nd6.c | t_ip6_unit | full (host) | only to ignore those RAs for RFC 10076 |
+| 8415, 9915, 3646 | DHCPv6 | dhcp6.c | t_ip6_unit, t_ip6_gvisor | partial | stateless only (Information-request, DNS, domain list, refresh, INF_MAX_RT); no IA_NA/IA_PD |
+| 6762 | mDNS | mdns.c, resolv.c | t_ip6_unit | partial | own name and .local lookups; no DNS-SD, no NSEC |
+| 8305 | Happy Eyeballs v2 | happy.c, resolv.c | t_ip6_unit, t_ip_tap | full | |
+| 4330, 5905 | SNTP / NTP client mode | ntp.c | t_ntp_tun, t_netsvc_unit | partial | step only (AmigaOS cannot slew) |
+| 8439 | ChaCha20 (RNG) | random.c | t_random_unit | full | |
+| 9293 (793), 896, 5961 | TCP, Nagle, blind attacks | tcp_*.c | t_tcp_unit, t_tcp_loop, t_tcp_edge_unit | full | challenge ACKs incl. SYN-RECEIVED and ACK > SND.NXT |
+| 7323 | Timestamps, window scaling | tcp_input.c, tcp_main.c | t_tcp_unit, t_tcp_edge_unit | full | offsets per 4-tuple |
+| 6298 | RTO | tcp_input.c, tcp_timer.c | t_tcp_wire | full | |
+| 5681, 6582 | Congestion control, NewReno | tcp_recovery.c | t_tcp_wire, t_tcp_edge_unit | full | |
+| 2018, 2883, 6675 | SACK, D-SACK, SACK recovery | tcp_recovery.c | t_tcp_wire | full | |
+| 5682 | F-RTO | tcp_recovery.c | t_tcp_wire | full | |
+| 8985 | RACK-TLP | tcp_recovery.c, tcp_timer.c | t_tcp_wire | full | |
+| 9937 | PRR | tcp_recovery.c | t_tcp_unit | full | |
+| 9438, 9406 | CUBIC, HyStart++ | tcp_cubic.c | t_cubic_unit | full | |
+| 6928, 7661 | IW10, cwnd validation | tcp_main.c, tcp_cong.c | t_tcp_wire | full | |
+| 6817, 9840 | LEDBAT, rLEDBAT | tcp_ledbat.c | t_ledbat_unit, t_ledbat_tun | full | |
+| 7413 | TCP Fast Open | tcp_fastopen.c | t_tcpopt_tun | partial | client only |
+| 6528, 6056, 6191 | ISNs, port randomisation, TIME-WAIT reuse | tcp_main.c, tcp_minisocks.c | t_tcp_loop | full | |
+| 4987 | SYN cookies | tcp_minisocks.c | t_tcp_unit | full | |
+| IEEE 802.1Q | VLANs | vlan.c | t_vlan_unit, t_vlan_wire | full | |
+| 6535 | Bump-in-the-Host | branch p27-bih | — | not in main | |
+| 9768 | AccECN | — | — | not done | see open items |
+| 8781, 9872, 6877 | PREF64 discovery, CLAT | — | — | not done | see open items |
+
+## Review log
+
+### 2026-12-02 (branch p29-upstream)
+
+**Reviewed up to:** Linux mainline commits to 2026-11-17 (v7.4-rc5 is
+the newest tag; the TCP/IPv4/IPv6 paths listed under Sources, from
+2024-11-01); RFCs up to RFC 10102 (November 2026); IANA RA flags.
+
+**Taken in:**
+
+| Change | Upstream | Commit |
+|---|---|---|
+| Non-SACK duplicate ACKs while the peer also sends data | Linux 11140c51df12 (RFC 5681 2) | 5d5c263 |
+| Challenge ACK for SEG.ACK > SND.NXT | Linux 42726ec644cb (RFC 9293 3.10.7.4, RFC 5961 5.2) | 5d5c263 |
+| Header prediction only for ACKs in [SND.UNA, SND.NXT] | Linux f81e6c3fb063 | 5d5c263 |
+| TS.Recent from old ACKs with data | Linux 1b92780ae4fc (RFC 7323 4.3) | 5d5c263 |
+| Challenge ACK for a non-exact RST in SYN-RECEIVED | Linux a28c4fcbf774 (RFC 9293) | 5d5c263 |
+| TCP timestamp offset per 4-tuple | Linux 165573e41f2f | c9c7909 |
+| Classic HyStart round tracking below cwnd 16 | Linux 25c1a9ca53db | f9d2c78 |
+| IGMP/MLD Older Version Querier Present interval | RFC 9776 8.12, RFC 9777 9.12 (erratum 4375) | 58d2e82 |
+| Policy table update, known-local ULAs, SNAC flag | RFC 10076, RFC 10075 | 1831a27 |
+| DNS servers in RFC 6724 order | RFC 10001 4.3 | eb96d49 |
+| DHCPv6 INF_MAX_RT in the ORO and honoured | RFC 9915 21.25, 18.2.10 | 95c9a16 |
+
+**Already in (checked, nothing to do):** Linux d1ad8fb2ac6a (RIO length
+validation: nd6.c already requires 16/24 bytes); c3e67bd82b9b and
+e20d8922aa8f (temporary address lifetimes: `temp_create()` clamps and
+cannot wrap; regeneration is not latched); 1e3bb184e941 (bare FIN into
+a zero window is accepted in `tcp_data_queue()`); 7d52b5d16afc (CUBIC
+module parameter checks: Riptide exposes no such parameters);
+9ff2d2a98370 (malformed fragment queues: RFC 5722/7112 drop already);
+75fa9caeb8aa (MLD join delay: Riptide reports at once, then within
+1 s); 870a9e42ecc6 (advmss clamp: the MSS comes from the route MTU, whose
+learned value has the 552-byte floor of `route.c`); 8c670bdfa58e (memory squeeze zero window: Riptide
+never shrinks the window and keeps rcv_wnd consistent).
+19ec8416a76c (IGMP leave on the joined device: `inet_mc_group()` matches
+memberships by group and interface index, so nothing leaks).
+
+**Not relevant (one line each, do not re-check):**
+
+* Linux 0e24d17bd966, 91934d44468d (receiver after window retraction):
+  Riptide never retracts its window (`tcp_select_window()`).
+* Linux tcp_rmem[2] 32 MB (572be9bf9d0d), rmem/wmem_max 4 MB,
+  tcp_rcvbuf_low_rtt, comp_sack_rtt_percent, rcvbuf autotuning
+  tweaks (ea33537d8292, 63ad7dfedfae, 65c5287892e9, aa251c84636c),
+  tcp_limit_output_bytes 4 MB: sized for 100 Gbit servers; Riptide's
+  buffers are bounded by Amiga memory.
+* Linux tcp_rto_max_ms (54a378f43425): datacenter tuning; Riptide keeps
+  RFC 6298's 120 s maximum.
+* Linux 658eb696544c (ECMP rehash on RTO), PLB, TCP_TX_DELAY, BPF,
+  MPTCP, TCP-AO, PSP, devmem/zerocopy, TSQ/GSO/TSO changes, locking
+  and data-race annotations: server or kernel-internal features.
+* Linux AccECN series (2025-2026): see open items; not a fix.
+* Linux 7da62262ec96 (ip_local_port_step_width), d4d8c6e6fd2a (ehash
+  secrets at connect): hashing internals; Riptide's port choice is
+  RFC 6056 algorithm 3 with its own secret.
+* Linux 24717a02aee4 (NUD_FAILED from NA, routers with
+  accept_untracked_na): router behaviour.
+* RFC 10049 Roughtime (experimental), 10030 NTP over PTP: SNTP client
+  is enough for a desktop.
+* RFC 10055 (UDP ECN socket options, informational): only QUIC-style
+  applications need IP_RECVTOS/IPV6_RECVTCLASS; see open items.
+* RFC 10094 (SRv6), 10069 (multipath QUIC), 10020/10021 (CoAP),
+  10053/10054 (CATS), 10078 (SAV), YANG, PCEP, BGP, RPKI, OAuth, EPP,
+  LISP, OSPF, PQC signature RFCs of September-November 2026: not host
+  networking or not for this stack.
+
+**Open items (effort):**
+
+| Item | Why | Effort |
+|---|---|---|
+| RFC 5227 ACD for DHCP: probe the offered address, DECLINE on conflict | RFC 2131 SHOULD; avoids taking an address in use. Probing adds 1-7 s to bring-up, so likely a short probe by default | 1 day |
+| DHCP lease kept across restarts (INIT-REBOOT at boot) | faster boot, same address | 1 day (Amiga: ENVARC file) |
+| RFC 6724 rule 5.5 (RFC 10076 makes it MUST) | remember which router advertised each prefix; matters only with several routers | 0.5 day |
+| Linux 9ca48d616ed7 (+1e3bb184e941): do not accept data beyond the window unless the queue is empty | memory robustness against peers overrunning the window | 0.5 day |
+| Linux 3ba075278c11: SYN-RECEIVED TSEcr must match a SYN-ACK TSval | stricter 3WHS with timestamps | 0.5 day |
+| PREF64 (RFC 8781 RA option, RFC 9872), then RFC 10001's "no IPv4-embedded DNS servers" | IPv6-only networks with NAT64 | 1 day; CLAT (RFC 6877) 3-5 days |
+| Stateful DHCPv6 IA_NA (RFC 9915) | networks without SLAAC | 3-5 days |
+| AccECN (RFC 9768) | better ECN feedback; Linux has it off by default for active opens | 5+ days |
+| Careful Resume (RFC 9959) | faster start on repeat connections over long paths | 2-3 days |
+| IP_RECVTOS / IPV6_RECVTCLASS on UDP (RFC 10055) | ECN for UDP applications | 0.5 day |
+
+### 2026-11 (early November; recorded afterwards)
+
+**Reviewed up to:** RFCs published June 2024 - October 2026 (up to RFC
+~10055), Linux behaviour as modelled in src/core.
+
+**Taken in:** RFC 9715 (EDNS size from the route MTU, no fragmented
+answers, cf72191), RFC 7559 (RS backoff, f86c202), RFC 6980 (no
+fragmented ND, 60c7cc6), RFC 7217 random secret (a1fda45), mDNS local
+link only (RFC 6762 11, 7cd625c), ChaCha20 RNG (RFC 8439, 2616b58);
+RFC 9937 PRR, RFC 9406 HyStart++, RFC 9840 rLEDBAT and RFC 9131 were
+in already. RFC 6535 went to branch p27-bih.
+
+**Judged then, leftovers now handled:** RFC 10001, 9776/9777, INF_MAX_RT
+(this review). **Still open:** DHCP INIT-REBOOT/ACD, stateful DHCPv6,
+PREF64/CLAT, AccECN, Careful Resume (table above).
+
+**RFCs of June 2024 - October 2026 in the watched working groups that
+need nothing (do not re-check):** 9599, 9601 (ECN in tunnels), 9602,
+9631, 9637, 9812, 9837, 10094 (SRv6, CRH, documentation and
+allocation policy), 9606, 9704 (resolver information, split horizon:
+no stub requirement), 9609, 9615, 9619, 9660, 9718, 9824, 9859, 9904,
+9905, 9906, 9975, 10026 (authoritative/recursive/DNSSEC operations;
+Riptide does not validate), 9648 (TCP YANG), 9653, 9897 (SCTP, DCCP),
+9663, 9818, 9762 (DHCPv6-PD for routers and CE devices), 9664, 9665,
+10029 (DNS-SD update leases, SRP, multiple QTYPEs: no DNS-SD),
+9673 (hop-by-hop processing: Riptide skips unknown options per action
+bits), 9685, 9926, 9927 (6lo registration), 9686 (DHCPv6 registration
+of SLAAC addresses: optional, rarely deployed), 9739, 9798, 9860,
+9960, 9961, 10019, 10028 (PIM, router side), 9743 (how to specify
+CC), 9748, 9769 (NTP registries, interleaved mode: servers), 9805
+(Router Alert deprecation for new protocols: MLD/IGMP keep it), 9844
+(zone IDs in UIs: `%ifname` already accepted), 9868, 9869 (UDP
+options: no user), 9872 (PREF64 recommendations: open item), 9898 (ND
+considerations, informational), 9928 (DHCPv4 over DHCPv6), 9956 (NQB
+PHB: DSCP 45 can be set by `qos rule`), 9959 (Careful Resume: open
+item), 9768 (AccECN: open item).
