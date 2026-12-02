@@ -469,10 +469,12 @@ static void test_happy_eyeballs(void)
 	if (fd >= 0)
 		rt_api_close(&ctx, fd);
 	rt_he_aaaa_filter = 0;
-	/* no preference: RFC 6724 puts IPv4 before a ULA, the first try works */
+	/* no preference: RFC 6724 as RFC 10076 updates it puts a ULA (of
+	 * this site, too) before IPv4, so IPv4 an attempt delay later */
 	CHECK(config("happy_eyeballs prefer auto") == 0 && rt_he_prefer == 0);
 	fd = rt_he_connect(&ctx, "he1.test", 7100, RT_AF_UNSPEC, 0, 5000, &res);
-	CHECKV(fd >= 0 && rt_in6_is_v4mapped(&res.addr) && res.index == 0 && res.attempts == 1 && res.ms < 200,
+	CHECKV(fd >= 0 && rt_in6_is_v4mapped(&res.addr) && res.index == 1 && res.attempts == 2 &&
+	       res.ms >= 200 && res.ms < 1500,
 	       "fd %d index %u attempts %u %lu ms", fd, res.index, res.attempts, (unsigned long)res.ms);
 	if (fd >= 0)
 		rt_api_close(&ctx, fd);
