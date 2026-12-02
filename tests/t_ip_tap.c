@@ -486,7 +486,11 @@ static void test_happy_eyeballs(void)
 	       "fd %d index %u attempts %u %lu ms", fd, res.index, res.attempts, (unsigned long)res.ms);
 	if (fd >= 0)
 		rt_api_close(&ctx, fd);
-	/* Happy Eyeballs off: one address after the other, IPv6 first */
+	/* Happy Eyeballs off: one address after the other, IPv6 first. The
+	 * earlier cases tried the same unreachable IPv6 address; a neighbour
+	 * entry already failing would end its attempt early (correctly), so
+	 * start from an empty neighbour cache to see the full share. */
+	CHECK(config("arp flush -inet6") == 0);
 	CHECK(config("happy_eyeballs prefer ipv6") == 0 && rt_he_prefer == 6);
 	CHECK(config("happy_eyeballs off") == 0 && !rt_he_enable);
 	t0 = ms_now();
