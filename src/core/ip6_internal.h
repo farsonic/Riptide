@@ -57,7 +57,7 @@ struct ip6_if {
 	u32 reachable_set_ms;       /* when reachable_ms was last randomised */
 	u32 rs_next_ms, mld_next_ms, mld_resp_ms;
 	u32 rs_rt_ms;               /* RFC 7559 retransmission time of the last RS, 0: none sent */
-	u32 mldv1_until_s;          /* MLDv1 querier present (RFC 3810 8.2.1) */
+	u32 mldv1_until_s;          /* MLDv1 querier present (RFC 9777 8.2.1) */
 	u8  cur_hlim;               /* RA Cur Hop Limit, 0 = net.inet6.ip6.hlim */
 	u8  rs_left;                /* 1: soliciting routers (until an RA comes) */
 	u8  mld_pending;            /* state change report retransmissions */

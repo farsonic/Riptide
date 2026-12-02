@@ -564,9 +564,12 @@ static void test_v2_v1(void)
 	advance(1000);
 	CHECK(count_igmp() == 0);
 
-	/* the v1 querier goes away: after 400 s back to v3 (the v2 querier
-	 * present timer, 260 s, ran out before) */
-	advance(400000);
+	/* the v1 querier goes away: back to v3 after the Older Version
+	 * Querier Present Interval (RFC 9776 8.12: 2 * 125 s + the query's
+	 * 10 s); the v2 querier present timer ran out before */
+	advance(260000 - 31100 - 1000);   /* 31.1 s went by since the query */
+	CHECK(mcast_rec(g1, &r) && r.igmp == 1);
+	advance(1500);
 	flush();
 	CHECK(mcast_rec(g1, &r) && r.igmp == 3);
 	CHECK(join(g4) == 0);
@@ -590,6 +593,16 @@ static void test_v2_v1(void)
 	flush();
 	CHECK(set_version("0") == 0);
 	CHECK(set_version("4") < 0);
+	advance(3000);
+	flush();
+
+	/* a v2 querier with Max Resp Time 1 s: v2 for 251 s, not 260 */
+	query_v12(0, 10);
+	CHECK(mcast_rec(g1, &r) && r.igmp == 2);
+	advance(250500);
+	CHECK(mcast_rec(g1, &r) && r.igmp == 2);
+	advance(1000);
+	CHECK(mcast_rec(g1, &r) && r.igmp == 3);
 	advance(3000);
 	flush();
 }

@@ -31,7 +31,10 @@
 #define MAX_NEIGHBOR_ADVERTISEMENT 3
 #define MLD_ROBUSTNESS            2
 #define MLD_UNSOL_INTERVAL        1000u
-#define MLD_V1_PRESENT_S          260u    /* RFC 3810 9.12 Older Version Querier Present Timeout */
+/* RFC 9777 9.12 Older Version Querier Present Interval: Robustness
+ * times Query Interval (an MLDv1 query carries neither: the defaults,
+ * 2 * 125 s) plus the query's Maximum Response Delay */
+#define MLD_V1_PRESENT_BASE_S     250u
 #define MLD_MAX_RECORDS           50
 #define IDGEN_RETRIES             3
 #define TEMP_VALID_S              (2u * 86400u)   /* RFC 8981 3.8 */
@@ -434,7 +437,7 @@ void mld6_input(struct rt_netif *nif, const struct rt_ip6hdr *ip6, const u8 *m, 
 	if (len == 24) {
 		/* MLDv1 querier */
 		maxresp = rt_get_be16(m + 4);
-		ifp->mldv1_until_s = rt_ip6_seconds() + MLD_V1_PRESENT_S;
+		ifp->mldv1_until_s = rt_ip6_seconds() + MLD_V1_PRESENT_BASE_S + (maxresp + 999u) / 1000u;
 	} else if (len >= 28) {
 		u16 code = rt_get_be16(m + 4);
 		/* RFC 3810 5.1.3 Maximum Response Code */

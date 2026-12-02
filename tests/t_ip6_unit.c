@@ -1565,6 +1565,29 @@ static void test_dest_sort(void)
 	rt_unlock();
 }
 
+/* RFC 9777 9.12: MLDv1 querier present for 2 * 125 s plus the query's
+ * Maximum Response Delay (it used to be a fixed 260 s) */
+static void test_mld_v1_present(void)
+{
+	struct ip6_if *ifp = ip6_ifp(&eth0);
+	u8 q[24];
+	u32 left;
+
+	memset(q, 0, sizeof(q));
+	q[0] = RT_ICMP6_MLD_QUERY;
+	rt_put_be16(q + 4, 1000);                       /* 1 s */
+	deliver(&eth0, mkicmp(P("fe80::1"), P("ff02::1"), 1, q, sizeof(q)), rtr_mac);
+	left = ifp->mldv1_until_s - rt_ip6_seconds();
+	CHECK(left == 251);
+	rt_put_be16(q + 4, 20000);                      /* 20 s */
+	deliver(&eth0, mkicmp(P("fe80::1"), P("ff02::1"), 1, q, sizeof(q)), rtr_mac);
+	left = ifp->mldv1_until_s - rt_ip6_seconds();
+	CHECK(left == 270);
+	ifp->mldv1_until_s = 0;
+	advance(21000);
+	flush(&eth0_cap);
+}
+
 static void test_ptp(void)
 {
 	struct in6_ifaddr *ia;
@@ -1602,6 +1625,7 @@ int main(void)
 	test_fragmentation_pmtu();
 	test_select_route();
 	test_dest_sort();
+	test_mld_v1_present();
 	test_ptp();
 	test_ratelimit();
 	test_ra_flood();
