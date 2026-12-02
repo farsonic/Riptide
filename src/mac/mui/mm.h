@@ -105,6 +105,7 @@ extern Object *mm_app;
 extern struct Screen mm_screen;
 /* the window of an object, NULL before Setup */
 static inline struct mm_win *mm_win_of(Object *o) { return MMO(o)->win; }
+Object *mm_front_window(void);   /* the program's window in front, NULL if the front one is not its own */
 void mm_app_returnid(ULONG id);
 void mm_win_layout(struct mm_win *w);            /* AskMinMax, layout, redraw */
 void mm_win_redraw(struct mm_win *w);

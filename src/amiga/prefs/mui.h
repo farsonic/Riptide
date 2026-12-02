@@ -271,6 +271,8 @@ struct MUIP_CreateShortHelp { ULONG MethodID; LONG mx; LONG my; };
 #define MUIV_Application_ReturnID_Quit (-1L)
 #define MUIV_Window_LeftEdge_Centered (-1L)
 #define MUIV_Window_TopEdge_Centered (-1L)
+#define MUIV_Window_LeftEdge_Moused (-2L)
+#define MUIV_Window_TopEdge_Moused (-2L)
 #define MUIV_Frame_None              0
 #define MUIV_Frame_Button            1
 #define MUIV_Frame_String            4

@@ -659,6 +659,15 @@ static struct mm_win *front_win(void)
 	return win_of_mac(FrontWindow());
 }
 
+/* the program's window in front (a Window object), NULL when the front window is none of its own
+   (a desk accessory's, a dialog) or there is none: for a program with a document per window, which
+   document a menu command is for */
+Object *mm_front_window(void)
+{
+	struct mm_win *w = front_win();
+	return w ? w->obj : NULL;
+}
+
 /* Close (⌘W): what the front window's close box does */
 static void close_front(void)
 {
@@ -827,10 +836,16 @@ static int win_open(Object *obj, struct mm_wind *d)
 	usable(&u);
 	w->w = mm->DefWidth;
 	w->h = mm->DefHeight;
-	if (w->w > u.right - u.left - 8)
-		w->w = u.right - u.left - 8;
-	if (w->h > u.bottom - u.top - 4)
-		w->h = u.bottom - u.top - 4;
+	{
+		/* a window placed below and to the right of the last (below) gives up that much of its size
+		   rather than its place, so that each one's title bar shows (a program with a window per
+		   document, on a small screen) */
+		int o = d->left < 0 && d->left != MUIV_Window_LeftEdge_Centered ? 20 * (windows_opened % 6) : 0;
+		if (w->w > u.right - u.left - 8 - o)
+			w->w = u.right - u.left - 8 - o;
+		if (w->h > u.bottom - u.top - 4 - o)
+			w->h = u.bottom - u.top - 4 - o;
+	}
 	if (w->w < mm->MinWidth)
 		w->w = mm->MinWidth;
 	if (w->h < mm->MinHeight)
@@ -839,8 +854,9 @@ static int win_open(Object *obj, struct mm_wind *d)
 	{
 		/* Where (Guidelines p. 147-149): on the main screen, wholly below the menu bar.
 		   A window the program centres: across the screen, a third of the way down (where the
-		   Mac puts its alerts and dialogs). Otherwise each new window below and to the right of
-		   the last, from the top left. A position the program gives is kept, inside the screen. */
+		   Mac puts its alerts and dialogs). Otherwise (MUIV_Window_LeftEdge_Moused, which the Mac
+		   takes as "a document window") each new window below and to the right of the last, from
+		   the top left. A position the program gives is kept, inside the screen. */
 		int x, y, room_h = u.bottom - u.top - w->h;
 		if (d->left == MUIV_Window_LeftEdge_Centered || d->left < 0)
 			x = d->left == MUIV_Window_LeftEdge_Centered ? (u.left + u.right - w->w) / 2 : u.left + 8 + 20 * (windows_opened % 6);
