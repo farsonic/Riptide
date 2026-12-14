@@ -1,0 +1,75 @@
+# Riptide on the Apple Lisa that Aurora68 emulates: the network card's program (docs/LISA.md).
+# The stack does not run on the Lisa's 68000: it runs on a card of its own, and the Lisa has a
+# terminal window to it. One source (src/lisa), two builds:
+#
+#   make -f Makefile.lisa host                  build/lisa/riptide-lisacard, the card as a process
+#                                               for Aurora68's PC emulator (lisarun --card) and for
+#                                               tests/lisa (make -f Makefile.lisa check)
+#   make -f Makefile.lisa arm AURORA68=DIR      build/lisa/lisa-net.a68, the card as an ARM image
+#                                               for the Pi's SD card; DIR is an Aurora68 source tree
+#                                               (its sdk/native has the header, the link script and
+#                                               mkblob.py)
+#
+# The ARM build needs a GCC for AArch64 that takes -mbig-endian: ARMCC and ARMLD from the
+# environment, or the first found of aarch64-linux-gnu- (Debian, Ubuntu), aarch64_be-none-linux-gnu-
+# (Arm's), aarch64-elf-, aarch64-none-elf-, aarch64-unknown-linux-gnu- (Homebrew).
+BUILD    := build/lisa
+PYTHON   ?= python3
+CORE_SRC := $(wildcard src/core/*.c)
+CARD_SRC := src/lisa/card_os.c src/lisa/card_con.c src/lisa/card_cmd.c
+HDRS     := $(wildcard include/rt/*.h src/core/*.h src/lisa/*.h)
+
+# ---- the process ----
+HOSTCC     ?= cc
+HOSTCFLAGS ?= -O2 -g
+HOSTCFLAGS += -std=gnu99 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wshadow -Wpointer-arith \
+              -Wstrict-prototypes -Iinclude -Iinclude/rt -Isrc/lisa
+ifeq ($(SAN),1)
+  HOSTCFLAGS += -fsanitize=address,undefined -fno-omit-frame-pointer
+endif
+HOST_OBJ := $(patsubst src/%.c,$(BUILD)/host/%.o,$(CORE_SRC) $(CARD_SRC) src/lisa/port_host.c)
+
+host: $(BUILD)/riptide-lisacard
+$(BUILD)/host/%.o: src/%.c $(HDRS)
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOSTCFLAGS) -c -o $@ $<
+$(BUILD)/riptide-lisacard: $(HOST_OBJ)
+	$(HOSTCC) $(HOSTCFLAGS) -o $@ $(HOST_OBJ)
+
+check: $(BUILD)/riptide-lisacard
+	sh tests/lisa/run.sh
+
+# ---- the ARM image ----
+ARM_PREFIXES := aarch64-linux-gnu- aarch64_be-none-linux-gnu- aarch64-elf- aarch64-none-elf- aarch64-unknown-linux-gnu-
+ARM_PREFIX   := $(firstword $(foreach p,$(ARM_PREFIXES),$(if $(shell command -v $(p)gcc 2> /dev/null),$(p))))
+ARMCC  ?= $(ARM_PREFIX)gcc
+ARMLD  ?= $(ARM_PREFIX)ld
+SDK    := $(AURORA68)/sdk/native
+ARMINC := $(shell $(ARMCC) -print-file-name=include 2> /dev/null)
+# as Aurora68's own images are compiled (sdk/native/README.md, tools/lisa/lisa-a68tools.sh), with
+# Riptide's small C library in the compiler's place (src/amiga/libc.c, which has memcpy and its
+# kin too: sdk/native/a68arm_rt.c would give them twice)
+ARMCFLAGS := -mbig-endian -march=armv8-a -O2 -std=gnu99 -ffreestanding -fno-builtin -fno-pic -fno-pie -mcmodel=small \
+             -mno-outline-atomics -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables \
+             -fno-math-errno -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter \
+             -nostdinc -isystem $(ARMINC) -Isrc/amiga/include -Iinclude -Iinclude/rt -Isrc/lisa -I$(SDK)
+ARM_OBJ := $(patsubst src/%.c,$(BUILD)/arm/%.o,src/lisa/port_arm.c $(CARD_SRC) $(CORE_SRC) src/amiga/libc.c)
+ARMLDQUIET := $(shell $(ARMLD) --help 2> /dev/null | grep -q -e --no-warn-rwx-segments && echo --no-warn-rwx-segments)
+
+arm: arm-check $(BUILD)/lisa-net.a68
+arm-check:
+	@test -n "$(AURORA68)" && test -f "$(SDK)/a68arm.h" || { echo "Makefile.lisa: give AURORA68=<an Aurora68 source tree> (its sdk/native is needed)"; exit 1; }
+	@command -v $(ARMCC) > /dev/null || { echo "Makefile.lisa: no AArch64 compiler found (set ARMCC and ARMLD)"; exit 1; }
+$(BUILD)/arm/%.o: src/%.c $(HDRS)
+	@mkdir -p $(dir $@)
+	$(ARMCC) $(ARMCFLAGS) -c -o $@ $<
+$(BUILD)/lisa-net.elf: $(ARM_OBJ) $(SDK)/a68arm.ld
+	$(ARMLD) -EB -T $(SDK)/a68arm.ld --emit-relocs --gc-sections $(ARMLDQUIET) -o $@ $(ARM_OBJ) -Map $(BUILD)/lisa-net.map
+$(BUILD)/lisa-net.a68: $(BUILD)/lisa-net.elf
+	$(PYTHON) -I $(SDK)/mkblob.py $< -o $@ > $(BUILD)/mkblob.txt
+	@cat $(BUILD)/mkblob.txt
+
+clean:
+	rm -f $(HOST_OBJ) $(HOST_OBJ:.o=.d) $(ARM_OBJ) $(BUILD)/riptide-lisacard $(BUILD)/lisa-net.elf $(BUILD)/lisa-net.a68 \
+	      $(BUILD)/lisa-net.map $(BUILD)/mkblob.txt
+.PHONY: host arm arm-check check clean

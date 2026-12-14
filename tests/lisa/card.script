@@ -1,0 +1,79 @@
+# tests/lisa/run.sh: the card against the test's own servers on a TAP interface.
+# The PC's end is 198.18.83.1, the lease 198.18.83.50 (a range kept for tests, RFC 2544).
+expect 5 help lists the commands
+# the address comes by DHCP once the link is up, and the card says so at the prompt
+expect 20 en0: the address is 198.18.83.50/24
+send ifconfig
+expect 5 inet 198.18.83.50/24
+expect 5 dhcp bound, from 198.18.83.1
+send status
+expect 5 default via 198.18.83.1 on en0
+expect 5 name server 198.18.83.1
+# ping the PC's end
+send ping 198.18.83.1 3
+expect 5 PING 198.18.83.1
+expect 8 64 bytes from 198.18.83.1: seq=3
+expect 5 3 sent, 3 received
+# a name from the name server, and one that is not there
+send host pc.lisa.test
+expect 10 pc.lisa.test has address 198.18.83.1
+send host nobody.lisa.test
+expect 20 no such name
+send ping pc.lisa.test 1
+expect 10 1 sent, 1 received
+# nobody at that address: no answer, and a break stops it
+send ping 198.18.83.77 0
+expect 8 no answer to seq=1
+break
+expect 5 sent, 0 received
+# the same with Control-C
+send ping 198.18.83.77 0
+expect 8 no answer to seq=1
+key 3
+expect 5 sent, 0 received
+# a telnet server: the options, a banner with escape sequences, echo by the server, Control-]
+send telnet 198.18.83.1 2323
+expect 10 Connected to 198.18.83.1
+expect 10 Lisa test server BOLD caf?
+absent [1m
+absent title
+expect 5 login:
+type hello
+key 13
+expect 10 you said hello
+key 29
+expect 5 Connection closed.
+# a service that is no telnet: the card echoes and sends whole lines; a bare line feed is a new line
+send telnet pc.lisa.test 2324
+expect 10 plain service
+type abx
+key 8
+type c
+key 13
+expect 10 got abc
+break
+expect 5 Connection closed.
+# nothing listens there
+send telnet 198.18.83.1 2325
+expect 15 telnet: Connection refused
+# by hand: the lease given up, a fixed address, a host's name
+send dhcp en0 stop
+send ifconfig en0 198.18.83.2/24
+send ifconfig
+expect 5 inet 198.18.83.2/24
+send host testbox 198.18.83.1
+send ping testbox 2
+expect 10 2 sent, 2 received
+send arp
+expect 5 198.18.83.1 at
+send netstat
+expect 5 >
+# the link goes and comes back
+link down
+send ping 198.18.83.1 1
+expect 10 1 sent, 0 received
+link up
+send ping 198.18.83.1 2
+expect 10 seq=2 ttl
+send frobnicate
+expect 5 not a command
