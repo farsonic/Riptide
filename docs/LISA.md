@@ -1,8 +1,9 @@
 # Riptide for the Apple Lisa: the network card's program
 
 Written 14 December 2026. State: the card's program builds for a PC and for the Pi's ARM; on a
-PC it has been tested against a real network interface (below, "What was tested"); the ARM image
-has been built but has not run yet.
+PC it has been tested against a real network interface, and both have run under the Lisa's own
+terminal, the ARM image in Aurora68's kernel on QEMU's model of a Pi 3 (below, "What was
+tested"). It has not run on a Pi.
 
 ## What this is
 
@@ -180,5 +181,15 @@ plain line service) and runs the card with `cardterm.py`, a terminal and host in
 `cardterm.py` also works by hand: `python3 tests/lisa/cardterm.py build/lisa/riptide-lisacard
 --tap NAME` gives the card's prompt in a terminal (Control-\ ends), with the card on that TAP.
 
-Not tested: the ARM image has only been built. Its first run needs Aurora68's kernel or its
-emulator with the Lisa's terminal program, and a real Pi for the WiFi and Ethernet under it.
+With Aurora68 the same day (its docs/28-lisa.md, section 33), under the Lisa's own terminal
+program in the Lisa Office System:
+
+- the PC process in Aurora68's PC emulator (`lisarun --card build/lisa/riptide-lisacard --net
+  BASE`, the frames joined to a TAP by Aurora68's `tools/lisa/lisanet.py`): the address by DHCP,
+  `ifconfig`, `ping` of the PC (4 of 4), a telnet session to a line server on the PC;
+- the ARM image `lisa-net.a68` in Aurora68's kernel on QEMU's Pi 3, on the SD card image, with
+  the kernel's test Ethernet: loaded (792 relocations applied), the greeting in the Lisa's
+  window, the address by DHCP, `ping` of the PC (4 of 4), the same telnet session, and the Lisa
+  shut down with the terminal open.
+
+Not tested: a real Pi, with its WiFi or Ethernet under the card.
