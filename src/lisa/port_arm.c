@@ -17,7 +17,7 @@
 #include "a68arm.h"
 
 static const A68Env *the_env;
-static u32 block_addr;
+static u32 block_addr, block_bytes;
 static int ask_refused;
 
 struct lisacard_block *port_exchange(int *end)
@@ -27,8 +27,9 @@ struct lisacard_block *port_exchange(int *end)
 		ask_refused = 1;                        /* another image's call waits for its answer: no turns to be had */
 	if (answer != LISACARD_GO)
 		*end = 1;
-	return a68_mac(the_env, block_addr, LISACARD_BYTES);
+	return a68_mac(the_env, block_addr, block_bytes);
 }
+u32 port_block_bytes(void) { return block_bytes; }
 u64 port_micros(void) { return the_env->micros(); }
 void port_log(const char *line) { the_env->log("[RIPTIDE] %s\n", line); }
 void port_entropy(void *buf, u32 len)
@@ -54,7 +55,8 @@ A68_MAIN(env, sel, a)
 		return A68_BAD_SELECTOR;
 	if (env->version < 2)
 		return 2;
-	if (a[1] < LISACARD_BYTES || (b = a68_mac(env, a[0], LISACARD_BYTES)) == NULL)
+	block_bytes = a[1] >= LISACARD_FILES_BYTES ? LISACARD_FILES_BYTES : LISACARD_BYTES;
+	if (a[1] < LISACARD_BYTES || (b = a68_mac(env, a[0], block_bytes)) == NULL)
 		return A68_BAD_ADDRESS;
 	the_env = env;
 	block_addr = a[0];

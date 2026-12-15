@@ -34,6 +34,7 @@ import sys
 import time
 
 MAGIC, VERSION, BYTES = 0x4C4E4554, 1, 7264
+ALL = 15484          # the block and the file service's extension after it (lisacard.h): the process takes both
 IN_MAX, OUT_MAX, FRAMES = 64, 1024, 3072
 T_BREAK = 1
 H_NET, H_LINK, H_MORE = 1, 2, 4
@@ -78,6 +79,14 @@ class Card:
         self.more = False
         self.turns = 0
 
+    def extend(self, block):
+        """the block as the process takes it: a terminal of version 1 has zeros in the extension's place"""
+        return block + bytes(ALL - BYTES)
+
+    def taken(self, ext):
+        """the extension as the card left it (a file-service terminal looks at it)"""
+        pass
+
     def turn(self):
         """one turn: the block to the card and back; False when the card has gone"""
         if self.tap >= 0:
@@ -110,17 +119,21 @@ class Card:
         self.brk = False
         block = head + keys.ljust(IN_MAX, b'\0') + b'\0' * OUT_MAX + rx.ljust(FRAMES, b'\0') + b'\0' * FRAMES
         assert len(block) == BYTES
+        block = self.extend(block)
+        assert len(block) == ALL
         try:
             self.proc.stdin.write(block)
             back = b''
-            while len(back) < BYTES:
-                part = self.proc.stdout.read(BYTES - len(back))
+            while len(back) < ALL:
+                part = self.proc.stdout.read(ALL - len(back))
                 if not part:
                     return False
                 back += part
         except (BrokenPipeError, OSError):
             return False
         self.turns += 1
+        self.taken(back[BYTES:])
+        back = back[:BYTES]
         f = struct.unpack(HEAD, back[:32])
         cflags, out_len, tx_len = f[9], f[10], f[11]
         out = back[OFF_OUT:OFF_OUT + min(out_len, OUT_MAX)]

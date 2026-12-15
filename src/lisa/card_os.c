@@ -436,6 +436,16 @@ void card_sleep(u32 ms)
 		card_turn();
 }
 
+struct lisacard_files *card_files(void)
+{
+	struct lisacard_files *x;
+	if (blk == &scratch || port_block_bytes() < LISACARD_FILES_BYTES ||
+	    rt_ntohs(blk->version) != LISACARD_VERSION_FILES)
+		return NULL;
+	x = (struct lisacard_files *)((u8 *)blk + LISACARD_BYTES);
+	return rt_ntohl(x->magic) == LISACARD_FILES_MAGIC ? x : NULL;
+}
+
 int card_main(struct lisacard_block *first)
 {
 	char line[256];
@@ -459,6 +469,19 @@ int card_main(struct lisacard_block *first)
 	}
 	con_reset();
 	turn_begin();
+	/* 15 December 2026: a file-service terminal (Lagoon's tool) gets the file service, which works through the
+	   same stack, turns and interface; built without it, the card says so on the screen, which that tool shows */
+	if (rt_ntohs(blk->version) == LISACARD_VERSION_FILES) {
+#ifdef CARD_FILES
+		if (card_files()) {
+			int r = files_main();
+			if (blk != &scratch)
+				turn_end();
+			return r;
+		}
+#endif
+		con_puts("This card's program has no file service: it was built without Lagoon.\n");
+	}
 	con_printf("Riptide %s on the Lisa's network card. help lists the commands.\n", RIPTIDE_VERSION_STRING);
 	if (!have_nif)
 		con_puts("No network is attached to the card.\n");

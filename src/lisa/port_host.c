@@ -15,7 +15,8 @@
 #include <fcntl.h>
 #include <time.h>
 
-static struct lisacard_block block;
+/* the block and the file service's extension: the process always takes both (lisacard.h) */
+static union { struct lisacard_block b; u8 all[LISACARD_FILES_BYTES]; } block;
 
 static int read_all(void *buf, size_t n)
 {
@@ -49,8 +50,9 @@ struct lisacard_block *port_exchange(int *end)
 {
 	if (!write_all(&block, sizeof block) || !read_all(&block, sizeof block))
 		*end = 1;
-	return &block;
+	return &block.b;
 }
+u32 port_block_bytes(void) { return LISACARD_FILES_BYTES; }
 u64 port_micros(void)
 {
 	struct timespec ts;
@@ -83,5 +85,5 @@ int main(int argc, char **argv)
 	}
 	if (!read_all(&block, sizeof block))
 		return 0;
-	return card_main(&block);
+	return card_main(&block.b);
 }

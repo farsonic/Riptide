@@ -10,6 +10,10 @@
 #                                               (its sdk/native has the header, the link script and
 #                                               mkblob.py)
 #
+# Either build takes LAGOON=DIR, a Lagoon source tree (github.com/farsonic/Lagoon, its src/lisa):
+# the card then also has Lagoon's file service for the Lisa's Lagoon tool (SMB, AFP and NFS
+# shares; docs/LISA.md, and docs/lisa.md in Lagoon's tree), and a larger pool for it.
+#
 # The ARM build needs a GCC for AArch64 that takes -mbig-endian: ARMCC and ARMLD from the
 # environment, or the first found of aarch64-linux-gnu- (Debian, Ubuntu), aarch64_be-none-linux-gnu-
 # (Arm's), aarch64-elf-, aarch64-none-elf-, aarch64-unknown-linux-gnu- (Homebrew).
@@ -18,6 +22,16 @@ PYTHON   ?= python3
 CORE_SRC := $(wildcard src/core/*.c)
 CARD_SRC := src/lisa/card_os.c src/lisa/card_con.c src/lisa/card_cmd.c
 HDRS     := $(wildcard include/rt/*.h src/core/*.h src/lisa/*.h)
+
+# ---- Lagoon's file service (LAGOON=DIR), 15 December 2026 ----
+ifneq ($(LAGOON),)
+  LAGOON_SRC  := $(wildcard $(LAGOON)/src/core/*.c $(LAGOON)/src/core/*/*.c) \
+                 $(addprefix $(LAGOON)/src/lisa/,lisa_net.c lisa_sys.c lisa_share.c lisa_text.c)
+  LAGOON_HDRS := $(wildcard $(LAGOON)/src/core/*.h $(LAGOON)/src/core/*/*.h $(LAGOON)/src/lisa/*.h)
+  # the stack's pool and Lagoon's together: a share's reads and writes are a few pieces of 64 KiB at most
+  CARD_DEFS   := -DCARD_FILES -DCARD_HEAP_BYTES='(2560u * 1024u)'
+  LAGOON_CFLAGS := -I$(LAGOON)/src/core -Wno-shadow -Wno-strict-prototypes -Wno-sign-compare -Wno-missing-field-initializers
+endif
 
 # ---- the process ----
 HOSTCC     ?= cc
@@ -28,13 +42,17 @@ ifeq ($(SAN),1)
   HOSTCFLAGS += -fsanitize=address,undefined -fno-omit-frame-pointer
 endif
 HOST_OBJ := $(patsubst src/%.c,$(BUILD)/host/%.o,$(CORE_SRC) $(CARD_SRC) src/lisa/port_host.c)
+HOST_LOBJ := $(patsubst $(LAGOON)/src/%.c,$(BUILD)/host/lagoon/%.o,$(LAGOON_SRC))
 
 host: $(BUILD)/riptide-lisacard
 $(BUILD)/host/%.o: src/%.c $(HDRS)
 	@mkdir -p $(dir $@)
-	$(HOSTCC) $(HOSTCFLAGS) -c -o $@ $<
-$(BUILD)/riptide-lisacard: $(HOST_OBJ)
-	$(HOSTCC) $(HOSTCFLAGS) -o $@ $(HOST_OBJ)
+	$(HOSTCC) $(HOSTCFLAGS) $(CARD_DEFS) -c -o $@ $<
+$(BUILD)/host/lagoon/%.o: $(LAGOON)/src/%.c $(HDRS) $(LAGOON_HDRS)
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOSTCFLAGS) $(CARD_DEFS) $(LAGOON_CFLAGS) -c -o $@ $<
+$(BUILD)/riptide-lisacard: $(HOST_OBJ) $(HOST_LOBJ)
+	$(HOSTCC) $(HOSTCFLAGS) -o $@ $(HOST_OBJ) $(HOST_LOBJ)
 
 check: $(BUILD)/riptide-lisacard
 	sh tests/lisa/run.sh
@@ -53,7 +71,8 @@ ARMCFLAGS := -mbig-endian -march=armv8-a -O2 -std=gnu99 -ffreestanding -fno-buil
              -mno-outline-atomics -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables \
              -fno-math-errno -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter \
              -nostdinc -isystem $(ARMINC) -Isrc/amiga/include -Iinclude -Iinclude/rt -Isrc/lisa -I$(SDK)
-ARM_OBJ := $(patsubst src/%.c,$(BUILD)/arm/%.o,src/lisa/port_arm.c $(CARD_SRC) $(CORE_SRC) src/amiga/libc.c)
+ARM_OBJ := $(patsubst src/%.c,$(BUILD)/arm/%.o,src/lisa/port_arm.c $(CARD_SRC) $(CORE_SRC) src/amiga/libc.c) \
+           $(patsubst $(LAGOON)/src/%.c,$(BUILD)/arm/lagoon/%.o,$(LAGOON_SRC))
 ARMLDQUIET := $(shell $(ARMLD) --help 2> /dev/null | grep -q -e --no-warn-rwx-segments && echo --no-warn-rwx-segments)
 
 arm: arm-check $(BUILD)/lisa-net.a68
@@ -62,7 +81,10 @@ arm-check:
 	@command -v $(ARMCC) > /dev/null || { echo "Makefile.lisa: no AArch64 compiler found (set ARMCC and ARMLD)"; exit 1; }
 $(BUILD)/arm/%.o: src/%.c $(HDRS)
 	@mkdir -p $(dir $@)
-	$(ARMCC) $(ARMCFLAGS) -c -o $@ $<
+	$(ARMCC) $(ARMCFLAGS) $(CARD_DEFS) -c -o $@ $<
+$(BUILD)/arm/lagoon/%.o: $(LAGOON)/src/%.c $(HDRS) $(LAGOON_HDRS)
+	@mkdir -p $(dir $@)
+	$(ARMCC) $(ARMCFLAGS) $(CARD_DEFS) $(LAGOON_CFLAGS) -c -o $@ $<
 $(BUILD)/lisa-net.elf: $(ARM_OBJ) $(SDK)/a68arm.ld
 	$(ARMLD) -EB -T $(SDK)/a68arm.ld --emit-relocs --gc-sections $(ARMLDQUIET) -o $@ $(ARM_OBJ) -Map $(BUILD)/lisa-net.map
 $(BUILD)/lisa-net.a68: $(BUILD)/lisa-net.elf
@@ -70,6 +92,6 @@ $(BUILD)/lisa-net.a68: $(BUILD)/lisa-net.elf
 	@cat $(BUILD)/mkblob.txt
 
 clean:
-	rm -f $(HOST_OBJ) $(HOST_OBJ:.o=.d) $(ARM_OBJ) $(BUILD)/riptide-lisacard $(BUILD)/lisa-net.elf $(BUILD)/lisa-net.a68 \
+	rm -f $(HOST_OBJ) $(HOST_OBJ:.o=.d) $(HOST_LOBJ) $(ARM_OBJ) $(BUILD)/riptide-lisacard $(BUILD)/lisa-net.elf $(BUILD)/lisa-net.a68 \
 	      $(BUILD)/lisa-net.map $(BUILD)/mkblob.txt
 .PHONY: host arm arm-check check clean

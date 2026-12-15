@@ -87,8 +87,51 @@ struct lisacard_block {
 #define LISACARD_BYTES        7264u
 _Static_assert(sizeof(struct lisacard_block) == LISACARD_BYTES, "struct lisacard_block is 7264 bytes");
 
+/* The file service (15 December 2026). The owner asked for Lagoon, their program that mounts SMB, AFP and NFS
+   shares on the Amiga and the Macintosh, on the Lisa too, working "with the limited memory while still having
+   functionality". Lagoon's core runs on the card beside Riptide (it is linked into the same card program when
+   that is built with Lagoon), so the Lisa holds no protocol and no list longer than its window: its tool, Lagoon
+   (tools/lisa/a68share), draws rows the card hands it and writes and reads the Lisa's files a piece at a time.
+
+   A file-service terminal sets version to LISACARD_VERSION_FILES and gives arg[1] LISACARD_FILES_BYTES: its
+   block is the struct lisacard_block above followed at once by a struct lisacard_files. The host reads and
+   writes only the first LISACARD_BYTES, as for any terminal, so it moves frames for this one unchanged; the
+   extension is between the tool and the card. A card without the service answers a version-2 block as a
+   version-1 terminal would be answered, and its screen bytes say so; the tool shows them.
+
+   The extension is two mailboxes with a number each. The tool puts an ask in its box and adds one to ask_seq;
+   the card deals with each ask once, when it sees the number change, and answers with a say in its own box and
+   say_seq one higher. The tool sends no other ask until the say for this one (the say's answer field is the
+   ask's number) has come, except LF_ASK_STOP, which the card looks at in every turn, as it looks at the break
+   flag. The card may also say things nobody asked for (LF_SAY_BUSY while it works, LF_SAY_WRITE to have a piece
+   of a file written); each is dealt with once, by its number. What the asks and says carry is Lagoon's, in its
+   tree: src/lisa/lisa_share.h. */
+#define LISACARD_VERSION_FILES 2u
+#define LISACARD_FILES_MAGIC   0x4C46494Cu  /* 'LFIL' */
+#define LISACARD_FILES_DATA    4096u        /* bytes in each mailbox */
+
+struct lisacard_files {
+    uint32_t magic;             /* tool: LISACARD_FILES_MAGIC */
+    uint16_t ask_seq;           /* tool: one more for each new ask */
+    uint16_t ask;               /* tool: what it asks (lisa_share.h's LF_ASK_*) */
+    int32_t  ask_arg;           /* tool: a number the ask takes (a row, an offset, a result) */
+    uint16_t ask_len;           /* tool: bytes in ask_data */
+    uint16_t say_seq;           /* card: one more for each new say */
+    uint16_t say;               /* card: what it says (LF_SAY_*) */
+    uint16_t say_answer;        /* card: the ask_seq this says answers, or 0 */
+    int32_t  say_arg;           /* card: a number the say takes */
+    uint16_t say_len;           /* card: bytes in say_data */
+    uint16_t spare;             /* 0 */
+    uint8_t  ask_data[LISACARD_FILES_DATA];
+    uint8_t  say_data[LISACARD_FILES_DATA];
+};
+#define LISACARD_EXT_BYTES     8220u
+#define LISACARD_FILES_BYTES   (LISACARD_BYTES + LISACARD_EXT_BYTES)    /* 15,484 */
+_Static_assert(sizeof(struct lisacard_files) == LISACARD_EXT_BYTES, "struct lisacard_files is 8220 bytes");
+
 /* The card as a process (lisarun --card COMMAND; a PC has no ARM). The block's bytes travel in the terminal's
-   place: lisarun writes all LISACARD_BYTES of the block to the process's standard input at the start of a turn
-   and reads all of them back from its standard output at the turn's end. The process ends when its input ends.
-   Its standard error is its log. */
+   place: lisarun writes LISACARD_FILES_BYTES to the process's standard input at the start of a turn (a version-1
+   terminal's block and then zeros in the extension's place) and reads as many back from its standard output at
+   the turn's end, of which it keeps what the terminal's block holds. The process ends when its input ends. Its
+   standard error is its log. (Until 15 December 2026 both ways were LISACARD_BYTES.) */
 #endif

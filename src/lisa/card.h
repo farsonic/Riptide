@@ -27,6 +27,8 @@ struct rt_sleeper { int woken; };
    new. *end is set when no turn follows (the terminal said LISACARD_END, or the host is gone):
    the block may then be NULL; if it is not, the card's last fields are still taken from it. */
 struct lisacard_block *port_exchange(int *end);
+u32  port_block_bytes(void);                /* how much of the terminal's memory the block is: LISACARD_BYTES, or
+                                               LISACARD_FILES_BYTES for a terminal with the file service's extension */
 u64  port_micros(void);                     /* a clock that never goes back */
 void port_log(const char *line);            /* no line end */
 void port_entropy(void *buf, u32 len);      /* whatever the port has that is hard to guess */
@@ -42,6 +44,13 @@ extern struct rt_sockctx card_ctx;          /* the commands' sockets */
 struct rt_netif *card_nif(void);            /* the Ethernet interface, or NULL while the host has none */
 int  card_link(void);
 extern u32 card_tx_dropped;
+struct lisacard_files *card_files(void);    /* this turn's file-service extension, or NULL (a version-1 terminal);
+                                               like the block, it may be somewhere else after each turn */
+
+/* ---- the file service: Lagoon's src/lisa/lisa_share.c, linked in when the card is built with LAGOON= ---- */
+#ifdef CARD_FILES
+int  files_main(void);                      /* the card for a file-service terminal, from its first turn to its last */
+#endif
 
 /* ---- card_con.c ---- */
 void con_reset(void);

@@ -154,6 +154,17 @@ char *strrchr(const char *s, int c)
 	}
 }
 
+/* 15 December 2026: Lagoon's URL parser and file service, linked into the Lisa's card, look for "://" */
+char *strstr(const char *hay, const char *needle)
+{
+	size_t n = strlen(needle);
+
+	for (; *hay; hay++)
+		if (!strncmp(hay, needle, n))
+			return (char *)hay;
+	return n ? NULL : (char *)hay;
+}
+
 char *strcpy(char *dst, const char *src)
 {
 	char *d = dst;

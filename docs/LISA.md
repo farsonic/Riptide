@@ -71,6 +71,20 @@ Size of the image (14 December 2026, GCC 13, `-O2`):
 The kernel keeps 4 MiB for all loaded images and gives an image 256 KiB of stack. The largest
 stack frame in `src/lisa` is under 1 KB.
 
+### With Lagoon
+
+Either build takes `LAGOON=DIR`, a Lagoon source tree (github.com/farsonic/Lagoon, branch
+`lisa-port`):
+
+    make -f Makefile.lisa arm AURORA68=/path/to/Aurora68 LAGOON=/path/to/Lagoon
+
+The card then also has Lagoon's file service, which the Lisa's Lagoon tool (Aurora68's tool 72)
+uses for SMB, AFP and NFS shares: Lagoon's portable core and its `src/lisa` are compiled into the
+same image, and the heap is 2.5 MiB in place of 1 MiB. On 15 December 2026, with GCC 13: 553,304
+bytes of code and data, 2,758,344 of bss, 3.16 MiB in memory, which leaves the kernel's 4 MiB
+room for the Mandelbrot's ARM half and others. Without `LAGOON` nothing changes, and a Lagoon tool
+that opens the card is told on its screen that the card has no file service.
+
 ## The commands
 
 The card greets with one line and a `> ` prompt. Backspace erases, Control-U erases the line,
@@ -139,6 +153,13 @@ the log on standard error (`-v` for more of it), the end when the input ends.
 The heap is a fixed megabyte inside the image; the stack's buffers, sockets and tables come from
 it. `status` shows what is free.
 
+A terminal block of version 2 (`lisacard.h`, "The file service") carries two mailboxes after the
+terminal's bytes, one for the tool's asks and one for the card's says. With such a block,
+`card_os.c` runs Lagoon's `files_main()` in the commands' place: the same turns, the same stack,
+the same blocking style. On the ARM the image maps the longer block itself (`port_arm.c` takes the
+size from the native call's second argument), so the kernel moves only the frames as before; on
+a PC `lisarun` hands the process the longer block.
+
 How Lisa programs are to reach the network themselves, through this card, through a native
 Riptide running on the Lisa's own 68000, or through any other card (an FPGA Lisa's included), is
 written down in [LISATCP.md](LISATCP.md) (draft, 15 December 2026).
@@ -197,3 +218,10 @@ program in the Lisa Office System:
   shut down with the terminal open.
 
 Not tested: a real Pi, with its WiFi or Ethernet under the card.
+
+With Lagoon (15 December 2026): `sh tests/lisa/files_run.sh LAGOON_DIR`, root, a TAP with the
+PC's end at 192.168.78.1, Lagoon's private Samba on port 4459 and `filesterm.py` in the tool's
+place: a share opened with a name and password, its rows, a text file copied to "the Lisa" and
+one back, a larger one as it is. Then in Aurora68's `lisarun` with Lisa OS and the Lagoon tool
+itself (Aurora68's docs/28-lisa.md, section 51): connect, list, both copies each way, byte for
+byte.
