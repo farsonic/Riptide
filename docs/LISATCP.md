@@ -614,7 +614,14 @@ program's life.
 3. **T2,** for each device path in the text file `LisaTCP.devices` in the boot volume's catalog. The file
    is written when the card's driver is installed, one path a line.
 
+4. **The native provider** (section 11): the file `LisaTCP.n68` in the program's working directory
+   (the startup volume for the Office System's tools), loaded into the program itself. It takes
+   Aurora68's frames (register 23) when they are offered, and otherwise runs with no link, so that a
+   program behaves on any Lisa as it does on a network with nothing on it.
+
 If none answers, NetStart gives `neNoProv`.
+
+As built on 15 December 2026 the unit tries T1 and then the native provider; T2 and T3 come later.
 
 ## 10 The frame interface
 
@@ -676,6 +683,87 @@ assembly (`RT_ARCH_M68K_ASM`) is not used; its C versions are.
 **Timers.** The service sends itself a timed event every 20 ms (`send_event_chn` with an interval),
 polls the frame card on each, runs Riptide's timers, and answers clients' exchanges as they come. Between
 events it sleeps.
+
+### 11.1 As built, 15 December 2026
+
+The provider was built and run the same day, in the program rather than as a service: a Lisa program that
+uses LisaTCP and finds no card runs Riptide itself (step 4a, section 15.5). The service of section 9.3
+(T3) is still the way for several programs to share one stack; until it exists, one program at a time
+holds the frames.
+
+**The image.** `make -f Makefile.lisa native` builds `build/lisa/LisaTCP.n68` (`src/lisa/lisa68.c`,
+`lisa68s.S`, `lisa68.ld`, `tools/mkn68.py`). The file is a 32-byte header (`L68N`, version 1, the image's,
+the zeroed data's and the relocation table's lengths, and the memory it needs), the image, and a table
+of the longs to relocate. The unit reads it into a private data segment, calls the image's relocation
+entry, and then five entries at the image's start, 8 bytes apart, with C's calling convention: relocate,
+start (flags, the time in ms, the process), exchange (the exchange, its length, the time), idle (the
+time) and stop. The image switches to a stack of its own (12 KB) for each call.
+
+| | |
+|---|---|
+| Code and initialised data | 210,886 bytes |
+| Zeroed data (pool of 96 KB, sockets, stack) | 133,574 bytes |
+| Relocations | 5,817 longs, a table of 5,834 bytes |
+| Memory in all | 336 KB: three of Lisa OS's 128 KB segment numbers |
+| Clients, sockets, queries | 4, 8 each, 4 |
+
+Left out of the core for the 68000: start-up by sysctl tables, the control interface, diagnostics,
+priority bands, the packet filter and capture, VLANs, NTP, mDNS, the benchmark and BSD's statistics
+(`N68_LEAVE`; `lisa68_lean.c` stands in for what the rest calls). IPv6 stays: it costs little and
+`ping6 ::1` works.
+
+**The compiler.** Debian's `m68k-linux-gnu-gcc` 13 is built for a 68020 and up, which read a word or a
+long at any address; `-mstrict-align` does not change that. Three things made address errors on a
+68000 and are switched off: small `memcpy`s inlined as word moves (`RT_LIBC_CALLS` keeps them calls),
+byte stores merged into words (`-fno-store-merging`) and byte loads merged into words by the
+byte-swap pass (`-fno-expensive-optimizations`).
+
+**Where the frames come from.** On Aurora68 the kernel offers the Pi's network as frames through
+information register 23 (Aurora68's docs/28-lisa.md, section 54). The image claims them with a token of
+its own; while it holds them another program's stack is answered "taken", and its start returns 1, which
+the unit gives as `neBusy`. A claim lapses when its owner has not called for ten seconds, so a program
+that ends without NetStop frees the network. Without register 23 (a real Lisa, or a Pi with no network)
+the stack starts with no link.
+
+**The time.** Aurora68's millisecond registers (17 and 18) when the probe answers; otherwise Lisa OS's
+`Get_Time`, kept from going back.
+
+**The segment.** Its name is `LisaTCP` and the process's number in hexadecimal; one left by a program
+that ended is killed first. The segment numbers are found, not fixed: the highest run of three free
+ones (`INFO_LDSN`). A fixed 13 to 15 was tried first and taken under the Office System, whose desktop
+libraries bind more numbers than a Workshop program's.
+
+**Measured.** In Aurora68's `n68run` (`tools/lisa/n68run.c`: the image on the emulated board's 68000,
+cycle counted, speaking the card's block to `tests/lisa/ltcpterm.py`), the whole conformance test passed
+on the 68000: TCP both ways, 100,000 bytes echoed, DNS, UDP, listening, ping, IPv6 to itself, four
+clients and then `neBusy`. Cycles for each call (a 5 MHz 68000 does 5,000 a millisecond):
+
+| Call | Cycles | At 5 MHz |
+|---|---|---|
+| relocate, once | 779,916 | 156 ms |
+| start, once | 1,113,984 | 223 ms |
+| idle, nothing to do | 7,091 | 1.4 ms |
+| idle, on average in the test | 12,531 | 2.5 ms |
+| Send of about 4 KB | 266,714 | 53 ms |
+| Recv | 171,926 | 34 ms |
+| Connect | 205,269 | 41 ms |
+| Lookup | 163,792 | 33 ms |
+| Info | 90,635 | 18 ms |
+
+Start-up was 8.9 million cycles before two changes: the check for duplicate names when sysctl entries
+are registered (72% of it) is left out with `RT_NO_DIAG`, and the zeroed data is cleared 52 bytes at a
+time.
+
+In `lisarun`, Aurora68 Network (the unit as built) loaded `LisaTCP.n68` from the startup volume:
+
+- with the Pi's frames on a TAP (no card): the address by DHCP, ping 3 of 3, `ping6 ::1`, a lookup and a
+  telnet session to a line server on the PC;
+- with no network: "no link", and ping says so;
+- with `--stock` (a 68000 and 2 MB, no Aurora68 instruction, the kernel built for the 68000): the
+  stack started, said where it runs, and reported no link.
+
+Not measured: speed on a real Lisa, and a 1 MB Lisa (the 336 KB may not be there; the unit then gives
+`neNoMem`).
 
 ## 12 Secure connections (optional)
 
@@ -856,6 +944,37 @@ its escape sequences left out, a line sent and answered, and the server's close 
 
 Not run: the Pi kernel with `lisa-net.a68`, IPv6 to another machine (the PC had none), and two Lisa
 programs using LisaTCP at once (the provider's eight clients were tested in step 1 through the block).
+
+### 15.5 Step 4a, done on 15 December 2026: Riptide on the Lisa's own 68000
+
+- **Riptide:** the 68000 build (`make -f Makefile.lisa native`), the entries and the frame call
+  (`src/lisa/lisa68.c`, `lisa68s.S`), the provider's name saying where it runs (`LP_WHERE`), and
+  `tests/lisa/ltcp_run.sh [CARD [CLIENTS]]` so the test runs the image through Aurora68's `n68run`.
+- **Aurora68:** register 23's claim and release with a lease (`emu68/src/lisa/lisa_board.c`), frames
+  offered on the Pi without `lisa-net.a68`, `n68run`, the unit's native path (`LTNCALL` in
+  `ltcpcall.asm`), Aurora68 Network's messages, and `build-lisa-os.sh --native-net FILE` (or
+  `DIR/LisaTCP.n68` with `--home DIR`) to put the image on the disk.
+
+Section 11.1 has the sizes, the cycles and what was run.
+
+### 15.6 Next: SLIP, a link for a Lisa with no card
+
+A real Lisa has two serial ports and nothing else to reach a network with. SLIP (RFC 1055) carries IP
+over a serial line to a machine that routes: a Linux PC with `slattach`, or a USB serial adapter on one.
+Planned:
+
+- **Riptide:** a SLIP interface for the native build: framing and unframing (END, ESC and their two
+  escapes), point-to-point addresses set by hand (no ARP, no DHCP), MTU 1006. It is small and host-tested
+  with frames from Linux's own SLIP.
+- **The unit:** the bytes come and go through Lisa OS's serial driver, the port opened as a file
+  (`-RS232B` or `-RS232A`), in the same calls that run the stack.
+- **The settings:** the port, the speed and the two addresses, kept in a small file beside
+  `LisaTCP.n68`, set from a dialog box of the program's menu (Aurora68 Network's Network menu). The
+  port must not be one Preferences has given to a printer or modem.
+- **Testing:** `lisarun` with Serial B on a pseudo-terminal (the SCC model has the hook), `slattach` on
+  the other side; on the Pi, Serial B to a UART or USB adapter; on a real Lisa, a null-modem cable.
+- **Speed:** 19,200 bits a second is about 1.9 KB a second at best, enough for telnet, mail and small
+  files.
 
 ## 16 Open questions
 

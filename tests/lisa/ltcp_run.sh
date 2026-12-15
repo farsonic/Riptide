@@ -6,11 +6,13 @@
 # interface of its own with the PC's end at 198.18.84.1 (a range kept for tests), testpeer.py's servers
 # there (DHCP, names, TCP and UDP echo) and ltcpterm.py as a Lisa program, through a version-3 block.
 #
-#   sh tests/lisa/ltcp_run.sh [CARD]   exit 0 passed, 1 failed, 77 skipped (no TAP to be had: needs
-#                                     Linux, /dev/net/tun and root)
+#   sh tests/lisa/ltcp_run.sh [CARD [CLIENTS]]   exit 0 passed, 1 failed, 77 skipped (no TAP to be
+#                                     had: needs Linux, /dev/net/tun and root); CLIENTS the provider's
+#                                     clients (8; 4 in the Lisa's own 68000, tests/lisa/n68_run.sh)
 here=$(cd "$(dirname "$0")" && pwd)
 top=$here/../..
 card=${1:-$top/build/lisa/riptide-lisacard}
+clients=${2:-8}
 tap=lisaltcp$$
 tap=$(printf %s "$tap" | cut -c1-15)
 work=${TMPDIR:-/tmp}/lisaltcp-test.$$
@@ -40,7 +42,7 @@ until grep -q ready "$work/peer.log" 2> /dev/null; do
     sleep 0.1
 done
 python3 "$here/ltcpterm.py" "$card" --tap "$tap" --mac 02:4c:49:53:41:03 --log "$work/card.log" \
-    --peer 198.18.84.1 --me 198.18.84.50 --peer-log "$work/peer.log"
+    --peer 198.18.84.1 --me 198.18.84.50 --peer-log "$work/peer.log" --clients "$clients"
 r=$?
 if [ $r -ne 0 ]; then
     echo "--- the card's log"; tail -n 10 "$work/card.log"

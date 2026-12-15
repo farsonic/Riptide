@@ -1,6 +1,6 @@
-# Riptide on the Apple Lisa that Aurora68 emulates: the network card's program (docs/LISA.md).
-# The stack does not run on the Lisa's 68000: it runs on a card of its own, and the Lisa has a
-# terminal window to it. One source (src/lisa), two builds:
+# Riptide on the Apple Lisa that Aurora68 emulates: the network card's program (docs/LISA.md), and
+# since 15 December 2026 the same stack for the Lisa's own 68000, which LisaTCP's programs load where
+# no card is (docs/LISATCP.md, section 11). One source (src/lisa), three builds:
 #
 #   make -f Makefile.lisa host                  build/lisa/riptide-lisacard, the card as a process
 #                                               for Aurora68's PC emulator (lisarun --card) and for
@@ -20,7 +20,7 @@
 BUILD    := build/lisa
 PYTHON   ?= python3
 CORE_SRC := $(wildcard src/core/*.c)
-CARD_SRC := src/lisa/card_os.c src/lisa/card_con.c src/lisa/card_cmd.c src/lisa/ltcp.c src/lisa/ltcp_prov.c
+CARD_SRC := src/lisa/card_rt.c src/lisa/card_os.c src/lisa/card_con.c src/lisa/card_cmd.c src/lisa/ltcp.c src/lisa/ltcp_prov.c
 HDRS     := $(wildcard include/rt/*.h src/core/*.h src/lisa/*.h)
 
 # ---- Lagoon's file service (LAGOON=DIR), 15 December 2026 ----
@@ -92,7 +92,54 @@ $(BUILD)/lisa-net.a68: $(BUILD)/lisa-net.elf
 	$(PYTHON) -I $(SDK)/mkblob.py $< -o $@ > $(BUILD)/mkblob.txt
 	@cat $(BUILD)/mkblob.txt
 
+# ---- LisaTCP's native provider: the stack on the Lisa's own 68000 (15 December 2026) ----
+#
+#   make -f Makefile.lisa native                build/lisa/LisaTCP.n68, the image the LisaTCP unit loads
+#                                               when no card carries its exchanges (docs/LISATCP.md,
+#                                               section 11; src/lisa/lisa68.c)
+#
+# Needs a GCC for m68k (m68k-linux-gnu-gcc, or M68KCC/M68KLD). Built for a plain 68000 at 5 MHz with
+# 1 MiB of memory shared with Lisa OS: small pool, small buffers, no IPv6 address work it does not need,
+# and the linker keeps only what LisaTCP's provider reaches.
+M68K_PREFIXES := m68k-linux-gnu- m68k-elf- m68k-unknown-elf- m68k-atari-mint-
+M68K_PREFIX   := $(firstword $(foreach p,$(M68K_PREFIXES),$(if $(shell command -v $(p)gcc 2> /dev/null),$(p))))
+M68KCC ?= $(M68K_PREFIX)gcc
+M68KLD ?= $(M68K_PREFIX)ld
+M68KLDQUIET := $(shell $(M68KLD) --help 2> /dev/null | grep -q -e --no-warn-rwx-segments && echo --no-warn-rwx-segments)
+M68KINC := $(shell $(M68KCC) -print-file-name=include 2> /dev/null)
+L68_HEAP  ?= 96
+L68_STACK ?= 12288
+L68_DEFS  := -DRT_NO_DIAG -DRT_LIBC_CALLS -DCARD_MS_CLOCK -DCARD_HEAP_BYTES='($(L68_HEAP)u * 1024u)' -DLP_CLIENTS=4 -DLP_SOCKS=8 -DLP_QUERIES=4 \
+             -DID_BUCKETS=256 -DDNS_CACHE_MAX=8 -DDNS_NEG_MAX=8 -DFO_CACHE_SIZE=4
+# The m68k-linux GCC is built for the 68020 and up, which read words and longs at any address, and
+# -mstrict-align does not change that: it copies a few bytes with word moves (RT_LIBC_CALLS keeps
+# memcpy a call), and merges byte loads and stores such as (p[0] << 8 | p[1]) into one word access
+# (-fno-store-merging, and -fno-expensive-optimizations for its byte-swap pass, which merges the loads).
+# A 68000 takes an address error for a word at an odd address.
+M68KCFLAGS := -m68000 -Os -fno-store-merging -fno-expensive-optimizations -std=gnu99 -ffreestanding -fno-builtin -fno-pic -fno-pie -fomit-frame-pointer \
+              -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections \
+              -Wall -Wno-unused-parameter -nostdinc -isystem $(M68KINC) -Isrc/amiga/include -Iinclude -Iinclude/rt -Isrc/lisa
+# the core less what a stock Lisa goes without (src/lisa/lisa68_lean.c stands in for it)
+N68_LEAVE := init ctl diag qos bpf capture vlan ntp mdns txbench bsdinfo
+N68_CORE := $(filter-out $(addprefix src/core/,$(addsuffix .c,$(N68_LEAVE))),$(CORE_SRC))
+N68_SRC := src/lisa/lisa68.c src/lisa/lisa68_lean.c src/lisa/lgcc68.c src/lisa/card_rt.c src/lisa/ltcp.c src/lisa/ltcp_prov.c \
+           $(N68_CORE) src/amiga/libc.c
+N68_OBJ := $(patsubst src/%.c,$(BUILD)/n68/%.o,$(N68_SRC)) $(BUILD)/n68/lisa/lisa68s.o
+
+native: $(BUILD)/LisaTCP.n68
+$(BUILD)/n68/%.o: src/%.c $(HDRS)
+	@mkdir -p $(dir $@)
+	$(M68KCC) $(M68KCFLAGS) $(L68_DEFS) -c -o $@ $<
+$(BUILD)/n68/lisa/lisa68s.o: src/lisa/lisa68s.S
+	@mkdir -p $(dir $@)
+	$(M68KCC) -m68000 -DL68_STACK=$(L68_STACK) -c -o $@ $<
+$(BUILD)/LisaTCP.elf: $(N68_OBJ) src/lisa/lisa68.ld
+	$(M68KLD) -T src/lisa/lisa68.ld --emit-relocs --gc-sections $(M68KLDQUIET) -o $@ $(N68_OBJ) -Map $(BUILD)/LisaTCP.map
+$(BUILD)/LisaTCP.n68: $(BUILD)/LisaTCP.elf tools/mkn68.py
+	$(PYTHON) -I tools/mkn68.py $< $@
+
 clean:
+	rm -f $(N68_OBJ) $(BUILD)/LisaTCP.elf $(BUILD)/LisaTCP.n68 $(BUILD)/LisaTCP.map
 	rm -f $(HOST_OBJ) $(HOST_OBJ:.o=.d) $(HOST_LOBJ) $(ARM_OBJ) $(BUILD)/riptide-lisacard $(BUILD)/lisa-net.elf $(BUILD)/lisa-net.a68 \
 	      $(BUILD)/lisa-net.map $(BUILD)/mkblob.txt
-.PHONY: host arm arm-check check clean
+.PHONY: host arm arm-check check clean native

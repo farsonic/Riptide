@@ -81,9 +81,15 @@ void rt_sysctl_register(const struct rt_sysctl *tab, int n)
 		rt_log(RT_LOG_ERR, "sysctl: too many tables, %s dropped", tab[0].name);
 		return;
 	}
+#ifndef RT_NO_DIAG
+	/* every name against every one before it: a check for whoever adds a table, and on the Lisa's
+	   68000 (15 December 2026) most of the stack's start, so builds without diagnostics leave it out */
 	for (i = 0; i < n; i++)
 		if (rt_sysctl_find(tab[i].name))
 			rt_log(RT_LOG_WARN, "sysctl: duplicate %s (first one wins)", tab[i].name);
+#else
+	(void)i;
+#endif
 	sysctl_tabs[sysctl_ntabs].tab = tab;
 	sysctl_tabs[sysctl_ntabs].n = n;
 	sysctl_ntabs++;

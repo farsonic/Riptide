@@ -24,7 +24,10 @@ char  *strcat(char *dst, const char *src);
 /* -ffreestanding turns GCC's built-in memcpy/memset off, so every header
  * field copy was a call; small fixed-size ones are inlined again (others
  * still call the functions in libc.c). vbcc inlines them by itself. */
-#if defined(__GNUC__) && !defined(RT_LIBC_IMPL)
+/* 15 December 2026: not in the Lisa's 68000 build (RT_LIBC_CALLS, Makefile.lisa's native target): the
+ * m68k-linux GCC takes every processor for a 68020, which can read a word at an odd address, and copies a
+ * few bytes with word moves wherever it likes; on a 68000 that is an address error. */
+#if defined(__GNUC__) && !defined(RT_LIBC_IMPL) && !defined(RT_LIBC_CALLS)
 #define memcpy(d, s, n) __builtin_memcpy(d, s, n)
 #define memset(d, c, n) __builtin_memset(d, c, n)
 #endif

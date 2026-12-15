@@ -29,9 +29,24 @@
 #include "ltcp.h"
 #include "rt/rt_ip6.h"
 
+#ifndef LP_CLIENTS                     /* 15 December 2026: smaller for the Lisa's own 68000 (lisa68.c) */
 #define LP_CLIENTS  8
+#endif
+/* where the stack runs, for INFO's and HELLO's provider name (15 December 2026: the 68000 build says
+   it is in the program, so the Network tool does not claim a card that is not there) */
+#ifndef LP_WHERE
+#ifdef CARD_MS_CLOCK
+#define LP_WHERE    "in this program on the Lisa's 68000"
+#else
+#define LP_WHERE    "the Lisa's network card"
+#endif
+#endif
+#ifndef LP_SOCKS
 #define LP_SOCKS    16                  /* sockets a client may have: maxSock */
+#endif
+#ifndef LP_QUERIES
 #define LP_QUERIES  8                   /* lookups and echoes a client may have going */
+#endif
 #define LP_NFDS     (LP_CLIENTS * (LP_SOCKS + LP_QUERIES) + 16)  /* the lookups' own sockets too */
 #define LP_PING_MS  5000
 #define LP_NAME_MS  30000               /* a connection by name: lookups and attempts */
@@ -513,7 +528,7 @@ static s16 op_hello(u8 *x, struct ltcp_msg *m, u32 room)
 	m->a[1] = LP_CAPS;
 	m->a[2] = want;
 	m->a[3] = LP_SOCKS;
-	rt_snprintf(prov, sizeof prov, "Riptide %s, the Lisa's network card", RIPTIDE_VERSION_STRING);
+	rt_snprintf(prov, sizeof prov, "Riptide %s, " LP_WHERE, RIPTIDE_VERSION_STRING);
 	put_name(x, m, prov, want);
 	return 0;
 }
@@ -554,7 +569,7 @@ static s16 op_info(u8 *x, struct ltcp_msg *m)
 	}
 	rt_unlock();
 	rt_strlcpy(in.host, rt_hostname, sizeof in.host);
-	rt_snprintf(in.prov, sizeof in.prov, "Riptide %s, the Lisa's network card", RIPTIDE_VERSION_STRING);
+	rt_snprintf(in.prov, sizeof in.prov, "Riptide %s, " LP_WHERE, RIPTIDE_VERSION_STRING);
 	in.caps = LP_CAPS;
 	in.version = LTCP_VERSION;
 	in.maxsock = LP_SOCKS;

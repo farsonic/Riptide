@@ -10,7 +10,7 @@
 # Lisa's terminal and host, with frames on a TAP. A provider on another card needs only another
 # Provider class.
 #
-#   ltcpterm.py CARD --tap IF --mac M --peer A.B.C.D --me A.B.C.D [--verbose]
+#   ltcpterm.py CARD --tap IF --mac M --peer A.B.C.D --me A.B.C.D [--clients N] [--verbose]
 #     the peer is tests/lisa/testpeer.py's address (DHCP, names, TCP echo 2327, UDP echo 2328);
 #     the card is given the address --me by its DHCP
 import argparse
@@ -492,14 +492,15 @@ def tests(prov, args):
     ans = c.x('SOCKET', a=(TCP, 0))
     check(ans.result == NE['GONE'], 'after BYE: %s' % result_name(ans.result))
     # ---- clients side by side ----
-    cs = [Client(prov) for _ in range(9)]
+    n = args.clients        # 8 on a card; 4 in the Lisa's own 68000 (src/lisa/lisa68.c)
+    cs = [Client(prov) for _ in range(n + 1)]
     res = [k.hello(name='c%d' % i, pid=100 + i).result for i, k in enumerate(cs)]
-    check(res[:8] == [0] * 8 and res[8] == NE['BUSY'], 'eight clients, then %s' % result_name(res[8]))
+    check(res[:n] == [0] * n and res[n] == NE['BUSY'], '%d clients, then %s' % (n, result_name(res[n])))
     a = cs[0].x('SOCKET', a=(UDP, 0))
     b = cs[1].x('SOCKET', a=(UDP, 0))
     ans = cs[1].x('CLOSE', sock=a.sock + 1)
     check(a.sock == 1 and b.sock == 1 and ans.result == NE['BADSOCK'], 'each client numbers its own sockets')
-    for k in cs[:8]:
+    for k in cs[:n]:
         k.x('BYE')
 
 
@@ -514,6 +515,7 @@ def main():
     ap.add_argument('--me', required=True)
     ap.add_argument('--peer-log', required=True)
     ap.add_argument('--verbose', action='store_true')
+    ap.add_argument('--clients', type=int, default=8)
     args = ap.parse_args()
     args.cols, args.rows, args.script = 80, 24, None
     prov = BlockProvider(args)

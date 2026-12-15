@@ -54,7 +54,9 @@
 #define DNS_TCP_TIMEOUT_MS 5000   /* connect + query + answer over TCP */
 #define DNS_TCP_MAX      16384    /* largest TCP answer we parse */
 #define DNS_NOEDNS_MS    600000u  /* a server without EDNS is remembered */
+#ifndef DNS_CACHE_MAX                  /* smaller in the Lisa's 68000 build (Makefile.lisa, native) */
 #define DNS_CACHE_MAX    32
+#endif
 #define DNS_CACHE_NAME   128
 #define DNS_CACHE_ADDRS  8        /* as many as gethostbyname() returns */
 #define DNS_CACHE_MAXTTL 86400u
@@ -150,7 +152,9 @@ static u32 dns_cache_clock;
  *    (RFC 9520 3: at least 1 s, at most 5 minutes). Not for a break
  *    (Ctrl-C), nor when no query could be sent at all; forgotten when the
  *    server list changes. */
+#ifndef DNS_NEG_MAX                  /* smaller in the Lisa's 68000 build (Makefile.lisa, native) */
 #define DNS_NEG_MAX      32
+#endif
 #define NEG_NXDOMAIN     1
 #define NEG_NODATA       2
 #define NEG_FAIL         3

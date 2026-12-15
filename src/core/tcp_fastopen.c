@@ -18,7 +18,9 @@
 #include "tcp.h"
 #include "rt/rt_sysctl.h"
 
+#ifndef FO_CACHE_SIZE                  /* smaller in the Lisa's 68000 build (Makefile.lisa, native) */
 #define FO_CACHE_SIZE  32
+#endif
 #define FO_BLACKHOLE_N 3         /* consecutive lost TFO SYNs before the global switch-off */
 #define FO_LOSS_BASE_S 60        /* per destination: no TFO for 60 s << (syn_loss - 2) */
 

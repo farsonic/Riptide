@@ -37,7 +37,9 @@ static const struct rt_sysctl ip_sysctl[] = {
  * after a pause also adds a random amount below the milliseconds since
  * the bucket's last use, as Linux does, so counting IDs over time tells
  * an observer little. One SipHash per datagram, no 64-bit multiplies. */
+#ifndef ID_BUCKETS                  /* smaller in the Lisa's 68000 build (Makefile.lisa, native) */
 #define ID_BUCKETS 2048
+#endif
 static u16 id_bucket[ID_BUCKETS];
 static u16 id_stamp[ID_BUCKETS];      /* rt_now_ms() of the last use, low 16 bits */
 static u8  id_key[16];

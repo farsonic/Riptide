@@ -8,12 +8,15 @@
  * (the Pi's ARM, or a process beside the PC emulator) and the Lisa has a terminal window to it.
  * lisacard.h (Aurora68's file, carried here) is the interface; docs/LISA.md tells the rest.
  *
- *   card_os.c    rt_os.h for one thread, the turns, the Ethernet interface on the block's frames
+ *   card_rt.c    rt_os.h for one thread: lock, clocks, pool, logging, waiting
+ *   card_os.c    the turns, the Ethernet interface on the block's frames
  *   card_con.c   the console: the screen's bytes, the keys, a line editor
  *   card_cmd.c   the commands: ping, telnet, host, ifconfig, status, arp, route, netstat
  *   ltcp.c       LisaTCP's exchange (docs/LISATCP.md), and ltcp_prov.c its provider on the card
  *   port_arm.c   the card as an ARM image (Aurora68's native call, sdk/native)
  *   port_host.c  the card as a process (lisarun --card; tests/lisa/cardterm.py)
+ *   lisa68.c     15 December 2026: no card at all: the stack and LisaTCP's provider on the Lisa's own
+ *                68000, called by the LisaTCP unit (docs/LISATCP.md, section 11)
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #ifndef RT_LISA_CARD_H
@@ -33,6 +36,15 @@ u32  port_block_bytes(void);                /* how much of the terminal's memory
 u64  port_micros(void);                     /* a clock that never goes back */
 void port_log(const char *line);            /* no line end */
 void port_entropy(void *buf, u32 len);      /* whatever the port has that is hard to guess */
+#ifdef CARD_MS_CLOCK                        /* lisa68.c's: the clock counts milliseconds */
+u32  port_millis(void);
+u32  port_jitter(void);                     /* a fast-moving counter, if the machine has one */
+#endif
+
+/* ---- card_rt.c: the lock, the clocks, the pool, logging, waiting ---- */
+void card_clock_start(void);
+void card_pool_init(void);
+int  card_set_wallclock(u32 sec, u32 usec);
 
 /* ---- card_os.c ---- */
 int  card_main(struct lisacard_block *first);   /* the card, from its first turn to its last; 0 */
