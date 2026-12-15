@@ -1,0 +1,748 @@
+# LisaTCP: TCP/IP for Lisa programs
+
+Specification, version 1 (draft), 15 December 2026.
+
+LisaTCP is a programming interface through which any Apple Lisa program uses TCP/IP. It is meant to
+outlive any one machine or network card. The same program, unchanged, runs on any of these:
+
+- Aurora68 (a Raspberry Pi as the Lisa), where TCP/IP is Riptide on the Pi's ARM;
+- an FPGA Lisa with a network card of its own design;
+- a Lisa whose own 68000 runs the TCP/IP stack, over any card that can send and receive Ethernet frames.
+
+This document is for three kinds of reader. Lisa programmers need sections 3 to 7. People building
+network cards or providers need sections 8 to 11. Anyone checking an implementation needs sections 13
+and 14.
+
+Contents: 1 Why; 2 Precedents; 3 The model; 4 Addresses; 5 The interface (Pascal); 6 Sockets, states
+and the event loop; 7 Result codes; 8 The exchange; 9 Transports; 10 The frame interface; 11 The native
+provider: Riptide on the 68000; 12 Secure connections (optional); 13 Versions and capabilities;
+14 Conformance; 15 Status and plan; 16 Open questions.
+
+## 1 Why
+
+On 15 December 2026 Aurora68's Lisa had a network, through Riptide running on the Pi's ARM as the
+"network card's program" (docs/LISA.md). Two Lisa programs reached it, each in its own way:
+
+- Aurora68 Network is a terminal: keys go in, screen text comes out.
+- Lagoon uses a file mailbox made for it alone.
+
+Both work only on Aurora68. The owner asked three things the same day:
+
+- whether Riptide gives Lisa programs a standard way to use TCP, "our chance to set the standard";
+- that it should also serve an FPGA Lisa, which would have a different network card;
+- that a TCP/IP stack running on the Lisa's own 68000, with no ARM, must work with it too.
+
+The goals that follow from that:
+
+1. **One interface, wherever TCP/IP runs.** A program does not know whether the stack is on a card's
+   processor or on the Lisa's 68000.
+2. **Made for the Lisa's event loop.** No call waits for the network. The stack runs by itself: a
+   program never has to keep calling just to keep connections alive.
+3. **Several programs at once.** The Office System runs several tools at a time, so the interface does
+   too, and each program's sockets are its own.
+4. **Small on the 68000.** The library a program links is a few kilobytes. The heavy work (TCP, names,
+   optionally encryption) is the provider's.
+5. **Lisa conventions.** Calls are Pascal procedures with the error code first, as in Lisa OS's SysCall
+   unit. Data is passed by address as a LONGINT, as READ_DATA and WRITE_DATA take it. Names are unique in
+   their first eight characters, which is all Lisa Pascal reads. Errors are positive numbers and warnings
+   negative ones.
+6. **IPv4 and IPv6** through one address type, and names resolved by the provider, including
+   connecting to a host by name in a single call.
+
+Left out of version 1: raw IP and access to the link for programs (except the echo of section 5.9),
+joining multicast groups, and acting as a TLS server.
+
+## 2 Precedents
+
+Each line says what LisaTCP takes from a design that came before it, and what it avoids.
+
+| Precedent | What it was | What LisaTCP takes, or avoids |
+|---|---|---|
+| BSD sockets (4.2BSD, 1983) | The socket calls: socket, bind, listen, accept, connect, send, recv | The vocabulary and the life of a socket, so anyone who knows sockets knows LisaTCP. Avoided: blocking by default, and `select` over file descriptors, which Lisa OS does not have. |
+| MacTCP (Apple, from 1988) | A driver called with parameter blocks; asynchronous calls with completion routines | One record carrying every call (the exchange, section 8), and calls that return at once. Avoided: completion routines at interrupt time, which have no safe equivalent for a Lisa program, and name lookup as a separate add-on (MacTCP's DNR). |
+| Riptide's .IPP6 (docs/IPP6.md) | MacTCP's model with one address type for IPv4 and IPv6, names resolved by the driver, connect by name with Happy Eyeballs (RFC 8305) | All three: one 20-byte address, lookup in the provider, `NetConnName`. |
+| WinSock 1.1 (1993) | One interface written so that many vendors' stacks could sit under the same programs; `WSAAsyncSelect` posted network events into a GUI's message loop | The point of it: a published interface that independent stacks implement, so programs are not tied to one. Also the shape of event-loop use (section 6). |
+| Open Transport (Apple, 1995) | XTI endpoints, providers chosen at run time | Providers found at run time, and capabilities that a provider states rather than a program guessing them (section 13). |
+| AmiTCP's bsdsocket.library (1993) | The socket interface as one shared library, used by every Amiga stack since | A library whose interface stays the same whatever stack sits under it. Riptide implements bsdsocket.library on the Amiga (docs/AMIGA.md). |
+| Packet Driver Specification (FTP Software, 1986) | One interface for Ethernet cards under DOS, so one stack ran on any card | The frame interface of section 10: the native stack runs on any card that moves frames. |
+| SANA-II (Commodore, 1992) | The Amiga's standard for network device drivers | The same role as the Packet Driver. Riptide runs over SANA-II drivers on the Amiga. |
+| WIZnet's hardwired TCP/IP chips (W5100 and successors) | TCP/IP in the chip: the host reads and writes socket registers | The offload card: a provider that runs TCP itself, so a slow processor only moves data. |
+| ESP8266 and ESP32 "AT" firmware (from 2014) | A co-processor that does TCP, and also TLS, for a small host | The case for optional TLS on cards (section 12): a 68000 cannot do today's encryption at a usable speed; a card's processor can. |
+| uIP and lwIP (2001 onwards) | TCP/IP for small processors | Evidence that a stack fits a small machine. The native provider (section 11) uses Riptide itself, measured for the 68000. |
+
+## 3 The model
+
+```
+  Lisa program ──► LisaTCP unit ──► exchange (section 8) ──► provider
+                   (linked in;       over a transport        │
+                    a few KB)        (section 9)             ├─ card provider: the card runs TCP/IP
+                                                             │   Aurora68 (Riptide on the Pi's ARM),
+                                                             │   an FPGA card, a future slot card
+                                                             └─ native provider: the network service
+                                                                 process runs Riptide on the 68000,
+                                                                 over a frame card (section 10)
+```
+
+**The program** links the LisaTCP unit and calls the procedures of section 5. It sees sockets, as
+small integers, and addresses.
+
+**The provider** owns the network: the link, the addresses, DHCP, DNS, TCP and UDP. There are two kinds.
+
+- A **card provider** runs TCP/IP on the card's own processor and keeps running whatever the Lisa does,
+  as a hardware card would. Examples:
+  - Aurora68's card: Riptide on the Pi's ARM;
+  - an FPGA card with a soft processor or a hardwired TCP/IP chip;
+  - any future card in a Lisa expansion slot.
+- A **native provider** is a Lisa process, the network service. It runs a TCP/IP stack on the Lisa's own
+  68000 (section 11) and reaches the network through a card that only sends and receives frames
+  (section 10). The frame card can be:
+  - Aurora68's frame path;
+  - an FPGA Ethernet controller;
+  - a real Ethernet card for a Lisa slot.
+
+**The exchange** is one record: a request written by the library, then the provider's answer written
+into the same record. It is the same bytes for every provider. Only the way it travels, the
+**transport**, differs:
+
+- **T1, the Aurora68 call:** the instruction only Aurora68's 68000 has. Aurora68 only.
+- **T2, device control:** Lisa OS's DEVICE_CONTROL on a device whose driver passes the exchange to a
+  card. Real and FPGA cards need this, since a Lisa program cannot reach input and output addresses itself.
+- **T3, the service:** a shared data segment and event channels to the network service process.
+
+So one library supports every provider. A new card needs its provider and, for T2, a small driver.
+No program changes.
+
+Rules every provider keeps:
+
+1. **No exchange waits for the network.** Every answer comes at once: done, an error, or the warning
+   `nwWait` ("not yet; ask again"). Waiting is the library's job (section 6.3), using whatever the
+   transport offers to wait without spinning.
+2. **The provider runs by itself.** Retransmissions, keepalives, DHCP renewals and incoming data are
+   handled while no program is calling.
+3. **Each program is a client.** `NetStart` makes the program a client. Its sockets are numbered from 1
+   within it, and no other client can use them.
+4. **A client's sockets end with it.** The library declares a handler for Lisa OS's `SYS_TERMINATE`
+   exception and sends BYE from it, so a program that ends for any reason closes its sockets. A provider
+   that can see Lisa processes (T3) also frees the clients of processes that no longer exist.
+
+## 4 Addresses
+
+```pascal
+NetAddr = RECORD
+            family : INTEGER;                     { nfNone 0, nfIPv4 4, nfIPv6 6 }
+            port   : LONGINT;                     { 0..65535 (a Lisa INTEGER stops at 32767) }
+            bytes  : PACKED ARRAY [0..15] OF 0..255;  { IPv4 in bytes 0..3 }
+          END;
+```
+
+On the wire an address is 20 bytes: the family (1 byte), a flags byte (0), the port (2 bytes), then 16
+address bytes. An IPv6 address with a zone (a link-local `fe80::`) belongs to the provider's one
+interface; version 1 has no zone field.
+
+`NetParse` turns text into an address (`192.0.2.10`, `2001:db8::1`, or with a port: `192.0.2.10:80`,
+`[2001:db8::1]:80`). `NetForm` turns an address into text, using RFC 5952's form for IPv6. Both run in
+the library, so they need no provider.
+
+## 5 The interface (Pascal)
+
+The unit is `LisaTCP`. Its interface part, normative for version 1:
+
+```pascal
+UNIT LisaTCP;
+
+INTERFACE
+
+CONST
+  { kinds, families }
+  nkTCP = 1;  nkUDP = 2;
+  nfNone = 0; nfIPv4 = 4; nfIPv6 = 6;
+  nfAny = 0;                                     { for a preference: either }
+
+  { socket states (NetState) }
+  nsClosed = 0;  nsLookup = 1;  nsConnect = 2;  nsOpen = 3;  nsListen = 4;
+  nsClosing = 5; nsFailed = 6;  nsTLS = 7;
+
+  { options (NetSetOpt, NetGetOpt) }
+  noNoDelay = 1; noKeepAl = 2; noRcvBuf = 3; noSndBuf = 4; noLinger = 5;
+  noReuse = 6;   noBcast = 7;  noTTL = 8;
+
+  { capabilities (NetStatus.caps) }
+  ncIPv4 = 1;  ncIPv6 = 2;  ncTCP = 4;  ncUDP = 8;  ncDNS = 16;  ncByName = 32;
+  ncEcho = 64; ncListen = 128; ncTLS = 256; ncWait = 512; ncLocal = 1024;
+
+  { warnings (negative) and errors (positive): section 7 }
+  nwWait = -8650;  nwClosed = -8651;
+  neNoProv = 8601; neVers = 8602;   neNoSock = 8603;  neBadSock = 8604; neBadAddr = 8605;
+  neRefused = 8606; neReset = 8607; neTimeout = 8608; neUnreach = 8609; neNoName = 8610;
+  neNoDNS = 8611;  neInUse = 8612;  neNotConn = 8613; neShut = 8614;   neNoCap = 8615;
+  neCert = 8616;   neNoMem = 8617;  neBusy = 8618;    neProto = 8619;  neBadArg = 8620;
+  neNoNet = 8621;  neGone = 8622;   neTooBig = 8623;
+
+TYPE
+  NetText  = STRING[255];
+  NetShort = STRING[63];
+  NetAddr  = RECORD
+               family : INTEGER;
+               port   : LONGINT;
+               bytes  : PACKED ARRAY [0..15] OF 0..255;
+             END;
+  NetAList = ARRAY [1..8] OF NetAddr;
+  NetStatus = RECORD
+                link     : INTEGER;              { 0 no link, 1 up }
+                medium   : INTEGER;              { 0 unknown, 1 Ethernet, 2 WiFi }
+                hw       : PACKED ARRAY [0..5] OF 0..255;
+                v4, mask, router, dns : NetAddr;
+                nv6      : INTEGER;              { 0..4 IPv6 addresses in v6 }
+                v6       : ARRAY [1..4] OF NetAddr;
+                host     : NetShort;             { the name the provider answers to (mDNS) }
+                provider : NetShort;             { its own name and version, for people }
+                caps     : LONGINT;              { nc... bits }
+                version  : LONGINT;              { the provider's LisaTCP version: 1 }
+                maxSock  : INTEGER;              { sockets a client may have }
+              END;
+  NetSock  = RECORD                              { NetState }
+               state    : INTEGER;               { ns... }
+               readable : LONGINT;               { bytes waiting (TCP) or the next datagram's size (UDP) }
+               room     : LONGINT;               { bytes NetSend would take now }
+               error    : INTEGER;               { why nsFailed, else 0 }
+               peer     : NetAddr;
+             END;
+
+{ the library and its provider }
+PROCEDURE NetStart  (VAR err: INTEGER; progName: NetShort);
+PROCEDURE NetStop   (VAR err: INTEGER);
+PROCEDURE NetInfo   (VAR err: INTEGER; VAR st: NetStatus);
+
+{ sockets }
+PROCEDURE NetSocket (VAR err: INTEGER; kind, family: INTEGER; VAR s: INTEGER);
+PROCEDURE NetBind   (VAR err: INTEGER; s: INTEGER; local: NetAddr);
+PROCEDURE NetListen (VAR err: INTEGER; s: INTEGER; backlog: INTEGER);
+PROCEDURE NetAccept (VAR err: INTEGER; s: INTEGER; VAR newS: INTEGER; VAR peer: NetAddr);
+PROCEDURE NetConnect(VAR err: INTEGER; s: INTEGER; remote: NetAddr);
+PROCEDURE NetConnName(VAR err: INTEGER; s: INTEGER; name: NetText; port: LONGINT; family: INTEGER);
+PROCEDURE NetSend   (VAR err: INTEGER; s: INTEGER; data, count: LONGINT; VAR done: LONGINT);
+PROCEDURE NetRecv   (VAR err: INTEGER; s: INTEGER; data, count: LONGINT; VAR done: LONGINT);
+PROCEDURE NetSendTo (VAR err: INTEGER; s: INTEGER; data, count: LONGINT; remote: NetAddr;
+                     VAR done: LONGINT);
+PROCEDURE NetRecvFr (VAR err: INTEGER; s: INTEGER; data, count: LONGINT; VAR remote: NetAddr;
+                     VAR done: LONGINT);
+PROCEDURE NetShut   (VAR err: INTEGER; s: INTEGER);
+PROCEDURE NetClose  (VAR err: INTEGER; s: INTEGER; abort: BOOLEAN);
+PROCEDURE NetState  (VAR err: INTEGER; s: INTEGER; VAR st: NetSock);
+PROCEDURE NetMyAddr (VAR err: INTEGER; s: INTEGER; VAR local: NetAddr);
+PROCEDURE NetSetOpt (VAR err: INTEGER; s: INTEGER; opt: INTEGER; value: LONGINT);
+PROCEDURE NetGetOpt (VAR err: INTEGER; s: INTEGER; opt: INTEGER; VAR value: LONGINT);
+
+{ waiting: until something happens to any of this program's sockets, or ms pass }
+PROCEDURE NetWait   (VAR err: INTEGER; ms: LONGINT; VAR changed: BOOLEAN);
+
+{ names }
+PROCEDURE NetLookup (VAR err: INTEGER; name: NetText; family: INTEGER; VAR q: INTEGER);
+PROCEDURE NetFound  (VAR err: INTEGER; q: INTEGER; VAR list: NetAList; VAR n: INTEGER);
+
+{ the echo (ping), IPv4 and IPv6 }
+PROCEDURE NetPing   (VAR err: INTEGER; remote: NetAddr; size: INTEGER; VAR q: INTEGER);
+PROCEDURE NetPingRes(VAR err: INTEGER; q: INTEGER; VAR ms: LONGINT; VAR ttl: INTEGER);
+
+{ optional: a secure connection on a connected TCP socket (section 12) }
+PROCEDURE NetSecure (VAR err: INTEGER; s: INTEGER; serverName: NetText; flags: LONGINT);
+
+{ text, in the library alone }
+PROCEDURE NetParse  (VAR err: INTEGER; text: NetText; VAR a: NetAddr);
+PROCEDURE NetForm   (a: NetAddr; VAR text: NetShort);
+
+IMPLEMENTATION
+...
+```
+
+Every name above differs from every other within its first eight characters, whatever the case of the
+letters (Riptide's `tests/lisa/names8.py` checks a listing).
+
+### 5.1 NetStart, NetStop, NetInfo
+
+- **NetStart** finds a provider (section 9.4) and makes the program its client. Call it once, before any
+  other call except NetParse and NetForm. `progName` is shown in the provider's list of clients.
+  - With no provider anywhere: `neNoProv`.
+  - With a provider of another major version: `neVers`.
+- **NetStop** closes every socket the program has and ends its client. Ending the program does the same
+  (section 3, rule 4).
+- **NetInfo** fills a `NetStatus`. A program shows the address from it, or "no network" while `link` is
+  0 or there is no address.
+
+### 5.2 NetSocket, NetBind, NetListen, NetAccept
+
+- **NetSocket** makes a TCP (`nkTCP`) or UDP (`nkUDP`) socket. `family` says which family the socket
+  takes: `nfAny` takes both, and an IPv4 peer is then given as an `nfIPv4` address.
+- **NetBind** gives the socket a local port, or a local address and port. Port 0 means any free port.
+- **NetListen** makes a bound TCP socket wait for connections.
+- **NetAccept** returns the next waiting connection as a new socket, or `nwWait` when there is none.
+
+### 5.3 NetConnect and NetConnName
+
+- **NetConnect** starts a TCP connection to an address. It answers at once: 0 if already connected
+  (rare), or `nwWait` while the connection is being made.
+  - The socket's state goes from `nsConnect` to `nsOpen`, or to `nsFailed` with the reason in `error`:
+    `neRefused`, `neTimeout`, `neUnreach`.
+  - On UDP it sets the default destination.
+- **NetConnName** does the same with a name and a port. The provider looks the name up (A and AAAA
+  records) and connects, trying IPv6 and IPv4 as RFC 8305 describes. Meanwhile the state is `nsLookup`,
+  then `nsConnect`. Most programs need nothing else.
+
+### 5.4 NetSend and NetRecv
+
+- `data` is the address of the program's bytes, for example `ORD4(@buffer)`, and `count` how many.
+- **NetSend** takes what the provider has room for: `done` can be less than `count`, or 0 with
+  `nwWait`. The program sends the rest later.
+- **NetRecv** gives up to `count` bytes that have arrived. With none it gives 0 and `nwWait`. Once the
+  peer has closed and everything has been read, it gives `nwClosed`.
+- A provider takes or gives at most its exchange size at a time (section 8). The library loops for
+  larger counts and stops at the first `nwWait`, so a program's large send is one call.
+
+### 5.5 NetSendTo and NetRecvFr
+
+These carry UDP datagrams to and from an address.
+
+- A datagram larger than the exchange's data area gives `neTooBig`.
+- **NetRecvFr** gives one whole datagram. If it is larger than `count`, the rest is dropped, as with
+  sockets.
+
+### 5.6 NetShut, NetClose
+
+- **NetShut** ends the sending half of a TCP connection; the program can still read.
+- **NetClose** ends a socket:
+  - With `abort` false, data already given is still sent, and the socket is then freed by the provider.
+  - With `abort` true the connection is reset.
+
+### 5.7 NetState, NetMyAddr, NetSetOpt, NetGetOpt
+
+- **NetState** returns a `NetSock`: the state, the bytes waiting to be read, the room to send, the last
+  error and the peer.
+- **NetMyAddr** gives the socket's own address.
+- Options:
+  - `noNoDelay` (1 sends small segments at once);
+  - `noKeepAl` (seconds between keepalives, 0 off);
+  - `noRcvBuf` and `noSndBuf` (bytes; the provider may round them);
+  - `noLinger` (seconds);
+  - `noReuse` (1 allows binding a port in TIME-WAIT);
+  - `noBcast` (UDP: 1 allows broadcast);
+  - `noTTL` (the hop limit).
+- A provider that lacks an option answers `neNoCap`.
+
+### 5.8 NetWait
+
+**NetWait** returns when anything has happened to one of the program's sockets (data arrived, room to
+send, a connection made or failed, a lookup or echo answered), or after `ms` milliseconds.
+
+- `changed` says which of the two it was. With `ms` 0 it only looks.
+- It waits without using the processor: the program's process sleeps (section 6.3).
+
+### 5.9 NetLookup, NetFound; NetPing, NetPingRes
+
+- **NetLookup** starts looking up a name and returns a query number. **NetFound** gives the addresses
+  (up to 8, in the order RFC 6724 prefers), `nwWait` while the answer is still coming, or `neNoName`.
+- With `ncLocal` the provider also resolves `.local` names by mDNS.
+- **NetPing** sends an ICMP or ICMPv6 echo request. **NetPingRes** gives the round trip in milliseconds
+  and the hop limit of the answer, `nwWait` while none has come, or `neTimeout` after 5 seconds.
+- Query numbers are the client's own; finished queries are forgotten after they are read.
+
+## 6 Sockets, states and the event loop
+
+### 6.1 States
+
+```
+NetSocket ──► nsClosed ──NetConnect────────► nsConnect ──► nsOpen ──peer closes──► nsClosing
+                 │      ──NetConnName─► nsLookup ──┘          │                       │
+                 │                                            └─NetSecure─► nsTLS ─► nsOpen
+                 └─NetBind, NetListen──► nsListen             any failure ──► nsFailed (error says why)
+```
+
+- `nsClosing`: the peer has finished sending. The data already waiting can still be read.
+- `nsFailed`: the socket is dead. NetClose frees it.
+
+### 6.2 A Lisa tool's loop
+
+A Lisa tool spends its life in the window manager's event loop. LisaTCP fits there without a thread or
+an interrupt routine:
+
+```pascal
+REPEAT
+  IF EventAvail THEN
+    BEGIN GetEvent (event); DoEvent (event) END           { the mouse, keys, menus, the Filer }
+  ELSE
+    BEGIN
+      NetWait (err, 100, changed);                       { sleeps up to 0.1 s, at once if anything happens }
+      IF changed THEN DoNetwork;                         { NetState / NetRecv on the sockets it has }
+    END;
+UNTIL quitting;
+```
+
+- `DoNetwork` reads what has arrived with NetRecv until `nwWait`, sends what it can, and acts on state
+  changes.
+- A tool with no socket open does not call NetWait and waits for events as usual.
+- 100 ms keeps the tool's response to the mouse quick. While NetWait sleeps, other processes run.
+
+### 6.3 How NetWait waits
+
+| Transport | How the library waits |
+|---|---|
+| T3, the service | Sends the provider a WAIT exchange and waits on its own event channel (`wait_event_chn`). The service answers when something happens or the time is up. No polling. |
+| T1, T2 | If the provider offers `ncWait` and the transport can block the process alone, as T2 can inside a driver, as for WAIT. Otherwise the library asks POLL, and if nothing has changed sleeps with `delay_time` in steps of 20 ms, asking again after each, until the time is up. |
+
+A T1 exchange runs while the 68000 is stopped, so it must never wait: the whole Lisa would stop with it.
+Hence `delay_time`, which lets other processes run.
+
+## 7 Result codes
+
+Lisa OS's convention: 0 is success, positive numbers are errors, negative numbers are warnings (the call
+did something, or nothing yet, and nothing is wrong). LisaTCP uses 8601 to 8699. No number in that range
+appears in Lisa OS's sources.
+
+| Code | Name | Meaning |
+|---|---|---|
+| -8650 | nwWait | Not yet: no data, no room, still connecting, the answer still coming. Ask again (or NetWait). |
+| -8651 | nwClosed | The peer has closed and everything it sent has been read. |
+| 8601 | neNoProv | No provider: no card, no service, or LisaTCP not started. |
+| 8602 | neVers | The provider speaks another major version. |
+| 8603 | neNoSock | No more sockets for this program (NetStatus.maxSock). |
+| 8604 | neBadSock | No such socket, or not one of this program's. |
+| 8605 | neBadAddr | An address of no family, or one this provider cannot use (for example IPv6 without ncIPv6). |
+| 8606 | neRefused | The peer refused the connection. |
+| 8607 | neReset | The peer reset the connection. |
+| 8608 | neTimeout | No answer in time (a connection, a lookup, an echo). |
+| 8609 | neUnreach | No route to the address. |
+| 8610 | neNoName | No such name. |
+| 8611 | neNoDNS | No name server known, or none answered. |
+| 8612 | neInUse | The local address and port are taken. |
+| 8613 | neNotConn | The socket is not connected. |
+| 8614 | neShut | Sending after NetShut, or on a closing socket. |
+| 8615 | neNoCap | The provider does not have this (an option, TLS, IPv6, listening). |
+| 8616 | neCert | The secure connection's certificate could not be trusted (section 12). |
+| 8617 | neNoMem | The provider is out of memory for this. |
+| 8618 | neBusy | The provider cannot take more clients or queries now. |
+| 8619 | neProto | The exchange came back damaged: a library or provider fault. |
+| 8620 | neBadArg | An argument out of range. |
+| 8621 | neNoNet | No link, or no address yet. |
+| 8622 | neGone | The provider restarted: this program's sockets are gone; NetStart again. |
+| 8623 | neTooBig | A datagram larger than the exchange carries. |
+
+## 8 The exchange
+
+The exchange is the only thing that passes between the library and a provider. Its layout is normative.
+
+- Byte order is big-endian, as the 68000's. Every field is aligned to its size, up to 2.
+- The header is 64 bytes. The data area follows, of the size the provider gives in HELLO: at least 1024
+  bytes, and at most 4096 in version 1.
+
+| Offset | Size | Field | Request | Answer |
+|---|---|---|---|---|
+| 0 | 4 | magic | `LTCP` ($4C544350) | the same |
+| 4 | 2 | version | 1 | the provider's |
+| 6 | 2 | op | the operation | the same |
+| 8 | 4 | client | 0 in HELLO, then the provider's number | the same |
+| 12 | 2 | seq | the library's count, +1 each exchange | the same |
+| 14 | 2 | result | 0 | 0, an error, or a warning |
+| 16 | 2 | sock | the socket, or 0 | the socket (ACCEPT: the listener) |
+| 18 | 2 | count | data bytes in the request | data bytes in the answer |
+| 20 | 24 | a[0..5] | six 32-bit arguments | six 32-bit results |
+| 44 | 20 | addr | an address (section 4) | an address |
+| 64 | count | data | the request's bytes | the answer's bytes |
+
+The provider answers every exchange before the transport returns it (T1, T2) or with one answer event
+(T3). An exchange whose magic, version or client is wrong is answered with `neProto`, `neVers` or
+`neGone`.
+
+### 8.1 Operations
+
+| op | Name | Request | Answer |
+|---|---|---|---|
+| 1 | HELLO | a0 the library's version (1); a1 the process id (Lisa OS `My_ID`); a2 the data size wanted; data: the program's name | client; a0 the provider's version; a1 capabilities; a2 the data size used; a3 sockets a client may have; data: the provider's name |
+| 2 | BYE | | |
+| 3 | INFO | | data: the status record (8.2) |
+| 4 | SOCKET | a0 kind (1 TCP, 2 UDP); a1 family | sock |
+| 5 | BIND | sock; addr | |
+| 6 | LISTEN | sock; a0 backlog | |
+| 7 | ACCEPT | sock | a0 the new socket; addr the peer; or nwWait |
+| 8 | CONNECT | sock; addr | 0 or nwWait |
+| 9 | CONNNAME | sock; a0 port; a1 family; data: the name | nwWait |
+| 10 | SEND | sock; data | a0 bytes taken; nwWait if none |
+| 11 | RECV | sock; a0 most wanted | data; nwWait; nwClosed |
+| 12 | SENDTO | sock; addr; data | a0 bytes taken |
+| 13 | RECVFROM | sock; a0 most wanted | addr; data (one datagram) |
+| 14 | SHUTDOWN | sock | |
+| 15 | CLOSE | sock; a0 1 to abort | |
+| 16 | STATE | sock | a0 state; a1 readable; a2 room; a3 error; addr the peer |
+| 17 | POLL | data: sockets, 2 bytes each, or none for all | a0 records; a1 the client's event count; data: records of 12 bytes: socket (2), state (2), readable (4), room (4) |
+| 18 | SETOPT | sock; a0 option; a1 value | |
+| 19 | GETOPT | sock; a0 option | a1 value |
+| 20 | LOOKUP | a0 family; data: the name | a0 query |
+| 21 | FOUND | a0 query | a0 count; data: count addresses of 20 bytes; nwWait; neNoName |
+| 22 | PING | addr; a0 size (8 to 1024) | a0 query |
+| 23 | PINGRES | a0 query | a0 milliseconds; a1 hop limit; nwWait; neTimeout |
+| 24 | SECURE | sock; a0 flags; data: the server's name | nwWait while the handshake runs (state nsTLS) |
+| 25 | WAIT | a0 milliseconds; a1 the event count last seen | a1 the event count now (answered when it differs or the time is up) |
+| 26 | MYADDR | sock | addr |
+
+**The event count** is a 32-bit number per client. The provider adds one whenever anything that POLL or
+STATE would show changes for one of the client's sockets or queries. POLL, and NetWait through it, need
+only compare it.
+
+### 8.2 The status record (INFO)
+
+All fields are big-endian. A field that is unknown is zero.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 2 | link (0, 1) |
+| 2 | 2 | medium (0 unknown, 1 Ethernet, 2 WiFi) |
+| 4 | 6 | hardware address |
+| 10 | 2 | number of IPv6 addresses (0 to 4) |
+| 12 | 20 | IPv4 address |
+| 32 | 20 | IPv4 mask (as an address) |
+| 52 | 20 | router |
+| 72 | 20 | name server |
+| 92 | 80 | four IPv6 addresses |
+| 172 | 64 | host name, a Pascal string (length byte first) |
+| 236 | 64 | provider's name and version, a Pascal string |
+| 300 | 4 | capabilities |
+| 304 | 4 | version |
+| 308 | 2 | sockets a client may have |
+
+## 9 Transports
+
+### 9.1 T1: the Aurora68 call
+
+Aurora68's 68000 has one instruction more than a Lisa's ($71A6). With it a Lisa program calls the
+emulator (Aurora68's `tools/lisa/a68info/a68call.asm`), and Lisa OS ends a program that uses it on a
+real Lisa (an illegal instruction). The library therefore asks first, with an instruction that is safe
+on every Lisa (`A68There`), as Aurora68's tools already do.
+
+What T1 must provide:
+
+- **One call that carries an exchange:** the address and length of the exchange in the caller's memory.
+  It returns when the card has answered.
+- **A card that keeps running between calls**, run by the Pi itself and not by the calling program.
+- **Several callers,** told apart by the client number in the exchange.
+
+Today Aurora68's card program runs only in "turns" during the calls of the one program that loaded it
+(docs/LISA.md). For LisaTCP, Aurora68's kernel keeps the card program itself and runs its turns
+whatever the Lisa is doing. The terminal and Lagoon's file service become services of the same card
+beside LisaTCP's.
+
+### 9.2 T2: device control
+
+A program on a real Lisa runs in its own memory space and cannot reach the input and output addresses
+of an expansion slot. A card for a real or FPGA Lisa is therefore reached through a Lisa OS configurable
+driver, set up with the Preferences tool like any other device. The library calls:
+
+```
+DEVICE_CONTROL (err, devicePath, dc)   with dc.dcversion = 2, dc.dccode = 100 (EXCHANGE),
+                                       dc.dcdata[0] = the exchange's address, dc.dcdata[1] = its length
+```
+
+The driver copies the exchange to the card and the answer back, as Lisa OS's drivers copy the data of
+READ_DATA and WRITE_DATA. dccode 101 is WAIT; a driver may block the calling process in it, so NetWait
+uses it when the provider offers `ncWait`.
+
+The card's own interface is the card designer's. A suggestion, not part of this standard:
+
+- a shared memory window holding one exchange (64 + 4096 bytes);
+- a doorbell register the driver writes;
+- a done bit the card sets, with an interrupt.
+
+The card's identification follows the Lisa's slot conventions.
+
+### 9.3 T3: the service
+
+The network service is a Lisa process that hosts a provider: the native provider of section 11, or a
+card provider for a card that has no clients of its own.
+
+**Names.** The service makes the event channel `LisaTCP` and receives on it. Each client makes:
+
+- a data segment `LisaTCP.<id>`, holding its exchange (8 KB);
+- an event channel of the same name, on which it receives its answers.
+
+`<id>` is the client's process id in hexadecimal.
+
+**An exchange:**
+
+1. The client writes the request into its segment.
+2. It sends an event on `LisaTCP` whose text is the client's process id and the exchange's seq.
+3. It waits on its own channel.
+
+The service answers in the segment and sends an event on the client's channel.
+
+**WAIT** is answered only when the client's event count changes or the time is up, so a client in
+NetWait sleeps in `wait_event_chn` and uses no processor time.
+
+**Who starts the service.** Lisa OS ends a process's sons when the process ends, so the service must not
+be the son of a short-lived program. Two ways:
+
+1. A Lisa OS built by Aurora68's one-command build starts it at boot, beside the shell. This is one more
+   patch in the patch set (docs/28-lisa.md, the patches' reference).
+2. On an unchanged Lisa OS, a tool that stays open starts it, for example Aurora68 Network with its
+   window open or set aside. The tool's process lives while it has a document, and its son, the
+   service, with it.
+
+### 9.4 How NetStart finds its provider
+
+NetStart tries each transport in this order. The first that answers HELLO is used for the rest of the
+program's life.
+
+1. **T1,** if `A68There` says this is Aurora68.
+2. **T3,** if the event channel `LisaTCP` exists. A service is chosen over a device because a service
+   may itself hold the device.
+3. **T2,** for each device path in the text file `LisaTCP.devices` in the boot volume's catalog. The file
+   is written when the card's driver is installed, one path a line.
+
+If none answers, NetStart gives `neNoProv`.
+
+## 10 The frame interface
+
+A native provider needs a card that moves Ethernet frames and does no more. The frame interface is
+small, so that any card can offer it: an FPGA Ethernet controller, a real slot card, Aurora68's frame
+path. The Packet Driver and SANA-II did the same for DOS and the Amiga.
+
+The frame interface is itself an exchange, with the magic `LFRM` and its own operations:
+
+| op | Name | Request | Answer |
+|---|---|---|---|
+| 1 | OPEN | | a0 capabilities (1 multicast filter, 2 promiscuous); a1 largest frame; data: the hardware address (6 bytes) |
+| 2 | STATUS | | a0 link (0, 1); a1 medium; a2 frames dropped by the card |
+| 3 | FRAMES | data: frames to send, each a 2-byte length and the frame (14-byte header, no check sequence), padded to even | data: frames received, the same layout; a0 1 if more wait |
+| 4 | FILTER | data: multicast hardware addresses, 6 bytes each (up to 32) | |
+| 5 | CLOSE | | |
+
+FRAMES both sends and receives, so a provider that polls moves traffic both ways in one exchange. The
+transports are T1 and T2, as in section 9.
+
+Aurora68 already moves frames this way: the Lisa card's exchange block carries frame records each way
+(`emu68/src/lisa/lisacard.h`, `LISACARD_FRAMES`). The frame interface makes that path, or a slot card's,
+available to a stack on the 68000.
+
+## 11 The native provider: Riptide on the 68000
+
+**It fits.** On 15 December 2026 the whole of Riptide's core (`src/core`, the same C that runs on the
+Amiga, the Macintosh and the Lisa's card) was compiled for a plain 68000 (`m68k-linux-gnu-gcc -m68000
+-Os`). Every file compiled without an error. The measured sizes:
+
+| Build | Code | Initialised data | Zeroed data |
+|---|---|---|---|
+| All of `src/core` | 300,591 bytes | 504 | 46,168 |
+| Without the parts a Lisa does without: capture, packet filter, diagnostics, statistics, the control interface, CUBIC, LEDBAT, TCP Fast Open, path MTU probing, VLANs, priority bands, Happy Eyeballs | 234,935 | 428 | 36,208 |
+| ... and without IPv6 | 201,061 | 384 | 34,400 |
+
+Add the buffers, set by the provider: 64 to 128 KB is enough for a few TCP connections with windows of 8
+to 16 KB.
+
+- **2 MB Lisa:** comfortable.
+- **1 MB Lisa:** possible, with IPv4 only and small windows.
+- **Aurora68's larger memories:** no constraint.
+
+Speed has not been measured. On a 5 MHz 68000 it is bounded by copying and checksumming every byte.
+
+**How it is built and run:**
+
+1. Riptide is compiled by gcc for the 68000 as one position-independent image, as Riptide's ARM image
+   for the card is built today.
+2. The network service, a small Lisa Pascal program, loads the image into a private data segment and
+   calls into it. This is the way Aurora68's tools already carry ARM images (`tools/lisa/lisaarm.py`),
+   except that this image runs on the 68000 itself.
+3. The image reaches Lisa OS through a table of procedures the service hands it: the time, the event
+   channels, and the frame interface's exchange.
+
+Lisa OS's code segments are not involved, since the image is data to Lisa OS. Riptide's 68020
+assembly (`RT_ARCH_M68K_ASM`) is not used; its C versions are.
+
+**Timers.** The service sends itself a timed event every 20 ms (`send_event_chn` with an interval),
+polls the frame card on each, runs Riptide's timers, and answers clients' exchanges as they come. Between
+events it sleeps.
+
+## 12 Secure connections (optional)
+
+TLS needs public-key operations (elliptic curves or RSA) and fast ciphers. On a 68000 a handshake would
+take a long time. A card with its own processor does it in a moment: Aurora68's ARM, or an FPGA card
+with a soft core or a crypto block. So a card provider may offer `ncTLS`:
+
+- **NetSecure** on a connected TCP socket starts a TLS client handshake. `serverName` is used for SNI
+  and for checking the certificate. The state is `nsTLS` until it ends in `nsOpen`, or in `nsFailed`
+  with `neCert` or `neReset`.
+- **The certificate is always checked** against the provider's trusted roots, with no way to turn the
+  check off in version 1. A connection that cannot be trusted fails; it never silently goes ahead
+  unprotected.
+- After the handshake NetSend and NetRecv carry plain text, which the card encrypts and decrypts.
+
+A native provider does not offer `ncTLS` in version 1.
+
+## 13 Versions and capabilities
+
+- **The version** in the exchange is LisaTCP's major version (1).
+  - A provider answers an exchange of another major version with `neVers` and nothing else.
+  - Minor additions within version 1 add new operations and capability bits. They never change an
+    existing one.
+- **Unknown operations** are answered with `neNoCap`.
+- **A program checks NetStatus.caps** before using an optional part:
+  - IPv6;
+  - listening;
+  - connecting by name;
+  - echo;
+  - TLS;
+  - WAIT;
+  - `.local` names.
+
+  Without `ncByName` the library itself does NetLookup, then NetConnect to the first address.
+
+## 14 Conformance
+
+Riptide will carry these, so that anyone building a provider or a card can check theirs:
+
+- **The exchange's codec** in C (`src/lisa/ltcp.h`, `ltcp.c`), with host tests of every operation's
+  layout against this document.
+- **A reference provider on the host:** Riptide's host build answering exchanges over a pipe. This is
+  `riptide-lisacard`'s way today (tests/lisa/cardterm.py, filesterm.py).
+- **A test script** that drives any provider through the transport-independent part. It covers:
+  - HELLO and BYE;
+  - sockets up to the limit;
+  - a TCP connection to a host test server, both ways, with partial sends;
+  - UDP;
+  - a lookup;
+  - an echo;
+  - a refused connection;
+  - closing while data waits;
+  - a client that disappears.
+- **A Lisa tool** that runs the same tests from a Lisa through the real library, built by the Workshop
+  like Aurora68's other tools.
+
+## 15 Status and plan
+
+Status on 15 December 2026: this document only. Nothing implements LisaTCP yet. The order of work
+proposed:
+
+1. **The codec and the card provider in Riptide.** The card's program answers LisaTCP exchanges beside
+   its terminal and Lagoon's file service. Host tests and the reference provider.
+2. **T1 in Aurora68's kernel:** the card program kept by the kernel and run on its own, and the
+   exchange call for any number of Lisa programs.
+3. **The LisaTCP unit,** in Lisa Pascal with a little assembly for T1, built by the Workshop. Aurora68
+   Network's ping and telnet move onto it, with `ping` for IPv6 (owner's request of 15 December) coming
+   with it.
+4. **The native provider:**
+   - Riptide's image for the 68000;
+   - the network service program;
+   - T3;
+   - Aurora68's frame path as its frame card.
+
+   Tried in Aurora68's emulator with a 68000 at the Lisa's own speed.
+5. **T2,** with the first FPGA or slot card's designers.
+
+## 16 Open questions
+
+- **The licence of the library.** Riptide is GPL-2.0-only. A program that links a GPL library is bound by
+  the GPL, which would keep LisaTCP out of programs whose authors choose otherwise. Most interfaces meant
+  as standards have published their headers and libraries under permissive terms; WinSock is an
+  example. To be decided by Riptide's owner: this document and the LisaTCP unit under a permissive
+  licence (MIT, for example), with the providers (Riptide) staying GPL-2.0-only.
+- **An intrinsic unit.** Lisa OS's shared libraries are intrinsic units. As one, LisaTCP could be
+  updated without relinking programs. Version 1 is a unit linked into each program; the interface stays
+  the same if it becomes intrinsic.
+- **T2's device paths** and the card identification, to be settled with the first card.
+- **Whether an Office System tool's process lives on while its documents are set aside,** which
+  section 9.3's second way relies on. To be checked in the emulator.

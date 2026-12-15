@@ -139,6 +139,10 @@ the log on standard error (`-v` for more of it), the end when the input ends.
 The heap is a fixed megabyte inside the image; the stack's buffers, sockets and tables come from
 it. `status` shows what is free.
 
+How Lisa programs are to reach the network themselves, through this card, through a native
+Riptide running on the Lisa's own 68000, or through any other card (an FPGA Lisa's included), is
+written down in [LISATCP.md](LISATCP.md) (draft, 15 December 2026).
+
 ## Limits
 
 - `ping`, `telnet` and `host` use IPv4 only. IPv6 runs in the stack (the interface takes its
