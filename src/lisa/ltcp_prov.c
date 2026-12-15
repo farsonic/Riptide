@@ -551,7 +551,10 @@ static s16 op_info(u8 *x, struct ltcp_msg *m)
 		from_v4(n->addr, &in.v4);
 		if (n->addr)
 			from_v4(n->netmask, &in.mask);
-		if (rt_dhcp_get_info(n, &di) >= 0)
+		if (n->type == RT_IFT_PTP) {
+			in.medium = 3;          /* a serial line (SLIP, 15 December 2026): the other end is the way out */
+			from_v4(n->dstaddr, &in.router);
+		} else if (rt_dhcp_get_info(n, &di) >= 0)
 			from_v4(di.router, &in.router);
 		k = rt_in6_addr_list(n, a6, 8);
 		for (i = 0; i < k && in.n6 < 4; i++)

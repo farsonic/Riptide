@@ -25,8 +25,17 @@
  *
  * The link. On Aurora68 (the unit says so in l68_start's flags) the frames are the host's network's,
  * through Aurora68's frame call (information register 23, LISA_CALL_FRAME). On any other Lisa there
- * is no link yet, so everything still works and every connection answers neNoNet: a serial line
- * (SLIP) or an Ethernet card's driver is another link here, later.
+ * is no link of that kind, so everything still works and every connection answers neNoNet; an
+ * Ethernet card's driver is another link here, later.
+ *
+ * SLIP (added the same day, when the owner asked to "back this up to a linux machine with serial
+ * interface to test SLIP"): with L68_F_SLIP in l68_start's flags the link is a serial line instead,
+ * framed as RFC 1055 says (slip.c) and set by the unit from the user's settings (struct l68_slip: the
+ * Lisa's address, the other end's, a name server, the MTU). The bytes go through Lisa OS's serial
+ * driver, which only the unit can call: it hands what came in to l68_serial and writes what that
+ * gives back. The stack's packets wait framed in a buffer of the image's (L68_SLIP_TX) until then.
+ * Only IPv4: Linux's SLIP carries nothing else, and on a line of 1,900 bytes a second IPv6's
+ * neighbour and router messages would only take time from the packets that matter.
  *
  * Called with the unit's stack switched to the image's own (lisa68s.S); one call at a time.
  * SPDX-License-Identifier: GPL-2.0-only
@@ -35,6 +44,7 @@
 #include "ltcp.h"
 #include "rt/rt_arch.h"
 #include "rt/rt_sysctl.h"
+#include "slip.h"
 
 #ifndef L68_SPACE
 #define L68_SPACE 4096                  /* TCP's send and receive buffers: two Ethernet frames and a bit */
@@ -42,6 +52,9 @@
 #define ETH_HLEN 14u
 #define INFO_MS  500u                   /* how often the link is looked at */
 #define RX_BURST 8                      /* frames taken in one go: the stack gets its turn after them */
+#ifndef L68_SLIP_TX
+#define L68_SLIP_TX 6144                /* framed packets waiting for the serial line: three seconds at 19,200 baud */
+#endif
 
 /* lisa68s.S: Aurora68's frame call (LISA_FRAME_* or what the operation answers), the checksum and the copy */
 int  l68_frame(int op, void *buf, int len, u32 token);
@@ -55,6 +68,15 @@ static u32 l68_csum_copy(void *dst, const void *src, u32 len, u32 sum)
 
 /* l68_start's flags, from the unit */
 #define L68_F_AURORA 1                  /* Aurora68's instruction may be used: frames through register 23 */
+#define L68_F_SLIP   2                  /* the link is a serial line: l68_start's fourth argument says how */
+
+/* the serial line's settings, from the unit (all big-endian longs, as the 68000 has them) */
+struct l68_slip {
+	u32 local;                      /* the Lisa's IPv4 address */
+	u32 peer;                       /* the other end's: the way to everything else */
+	u32 dns;                        /* a name server, or 0 */
+	u32 mtu;                        /* 0 for 1006, RFC 1055's; 296 to 1500 */
+};
 
 #define FR_INFO    1
 #define FR_SEND    2
@@ -202,7 +224,7 @@ static void net_look(void)
 static int net_in(void)
 {
 	int got = 0;
-	if (!have_nif || !link_up)
+	if (!have_nif || !link_up || nif.type != RT_IFT_ETHER)
 		return 0;
 	while (got < RX_BURST) {
 		int len = l68_frame(FR_RECV, rxbuf, LISACARD_FRAME_MAX, token);
@@ -234,6 +256,96 @@ static int net_in(void)
 	return got;
 }
 
+/* ---- the link: a serial line (SLIP) ---------------------------------------------------------- */
+static u8 sltx[L68_SLIP_TX];            /* framed, from sltx_head to sltx_tail */
+static u32 sltx_head, sltx_tail;
+static struct slip_rx slrx;
+
+static int sl_output(struct rt_netif *n, struct rt_buf *b, const u8 *dsthw, u16 ethertype)
+{
+	u32 put;
+	(void)dsthw;
+	if (ethertype != RT_ETH_P_IP) {
+		rt_buf_free(b);                 /* IPv4 only (above) */
+		return 0;
+	}
+	rt_drv_tx_start(n, b->len);
+	if (sltx_head == sltx_tail)
+		sltx_head = sltx_tail = 0;
+	else if (sltx_tail + SLIP_FRAMED(b->len) > sizeof sltx && sltx_head) {
+		memmove(sltx, sltx + sltx_head, sltx_tail - sltx_head);
+		sltx_tail -= sltx_head;
+		sltx_head = 0;
+	}
+	put = slip_encode(sltx + sltx_tail, sizeof sltx - sltx_tail, b->data, b->len);
+	rt_buf_free(b);
+	if (!put) {
+		card_tx_dropped++;              /* the line is behind: TCP sends it again */
+		rt_drv_tx_done(n, -RT_EIO);
+		return -RT_ENOBUFS;
+	}
+	sltx_tail += put;
+	rt_drv_tx_done(n, 0);
+	return 0;
+}
+static void sl_drv_info(struct rt_netif *n, struct rt_ctl_driver *r)
+{
+	(void)n;
+	rt_strlcpy(r->kind, "slip", sizeof(r->kind));
+	rt_strlcpy(r->driver, "a serial line (SLIP)", sizeof(r->driver));
+}
+
+static int sl_create(const struct l68_slip *c)
+{
+	u32 mtu = c->mtu ? c->mtu : 1006;
+	if (!c->local || !c->peer || mtu < 296 || mtu > 1500)
+		return -1;
+	memset(&nif, 0, sizeof nif);
+	memset(&drv, 0, sizeof drv);
+	rt_strlcpy(nif.name, "sl0", sizeof nif.name);
+	rt_strlcpy(nif.descr, "the Lisa's serial line", sizeof nif.descr);
+	nif.type = RT_IFT_PTP;
+	nif.flags = RT_IFF_POINTOPOINT | RT_IFF_NOARP;
+	nif.mtu = (u16)mtu;
+	nif.link_output = sl_output;
+	nif.driver = &nif;
+	drv.noqueue = 1;
+	drv.info = sl_drv_info;
+	rt_drv_attach(&nif, &drv);
+	slip_rx_init(&slrx, rxbuf, sizeof rxbuf);
+	if (rt_netif_add(&nif) < 0)
+		return -1;
+	if (rt_netif_set_addr(&nif, c->local, 0xffffffffu, c->peer) < 0)
+		return -1;
+	rt_netif_up(&nif);
+	link_up = 1;                            /* a serial line has no carrier to look at: it is up */
+	rt_netif_link_change(&nif, 1);
+	rt_route_add(0, 0, c->peer, &nif, RT_RTF_UP | RT_RTF_GATEWAY | RT_RTF_STATIC, 0);
+	if (c->dns)
+		rt_dns_add_server(c->dns);
+	have_nif = 1;
+	if (!rt_hostname[0])
+		rt_strlcpy(rt_hostname, "lisa", sizeof rt_hostname);
+	return 0;
+}
+
+/* a packet the line brought, into the stack */
+static void sl_in(u32 len)
+{
+	struct rt_buf *b;
+	if ((rxbuf[0] >> 4) != 4 || len < 20)
+		return;
+	b = rt_buf_alloc(RT_BUF_HEADROOM, len);
+	if (!b) {
+		rt_drv_rx_nobuf(&nif);
+		return;
+	}
+	rt_copy(b->data, rxbuf, len);
+	b->len = len;
+	rt_drv_rx_done(&nif, -1, len, 0);
+	rt_netif_input(&nif, b, RT_ETH_P_IP, NULL, 0);
+}
+
 static void work(void)
 {
 	rt_lock();
@@ -247,14 +359,19 @@ static void work(void)
 /* ---- the entries (lisa68s.S's table; the unit's ltcpnat.asm calls them) ----------------------- */
 
 /* the stack started: 0; 1 if another program's stack has the frames (the unit answers neBusy); -1 if it
-   could not start. id is the calling process's (My_ID): it goes into the frames' token. */
-int l68_start(u32 flags, u32 ms, u32 id)
+   could not start. id is the calling process's (My_ID): it goes into the frames' token. slip is the serial
+   line's settings, read only with L68_F_SLIP (an older unit passes 0 there). */
+int l68_start(u32 flags, u32 ms, u32 id, const struct l68_slip *slip)
 {
 	static const struct { const char *name; s32 v; } space[] = {
 		{ "net.inet.tcp.sendspace", L68_SPACE }, { "net.inet.tcp.recvspace", L68_SPACE },
 		{ "net.inet.udp.recvspace", L68_SPACE },
 	};
 	now_ms = ms;
+	if ((flags & L68_F_SLIP) && slip)
+		flags &= ~(u32)L68_F_AURORA;    /* the serial line is the link: the frames stay another's */
+	else
+		flags &= ~(u32)L68_F_SLIP;
 	l68_flags = flags;
 	who = id;
 	calls++;
@@ -280,6 +397,14 @@ int l68_start(u32 flags, u32 ms, u32 id)
 	rt_arch.copy_buf = l68_copy;
 	for (u32 i = 0; i < sizeof space / sizeof space[0]; i++)
 		rt_sysctl_byname(space[i].name, NULL, NULL, &space[i].v, sizeof space[i].v);
+	if (flags & L68_F_SLIP) {
+		int r;
+		rt_lock();
+		r = sl_create(slip);
+		rt_unlock();
+		if (r < 0)
+			return -1;
+	}
 	started = 1;
 	work();
 	return 0;
@@ -310,6 +435,32 @@ int l68_idle(u32 ms)
 	ltcp_poll();
 	work();
 	return ltcp_busy();
+}
+
+/* the serial line, both ways: in (inlen bytes) as the driver read them; into out (room bytes) what is to
+   be written. The bytes put in out, or -1 without a serial line. */
+int l68_serial(const u8 *in, u32 inlen, u8 *out, u32 room)
+{
+	u32 n;
+	calls++;
+	if (!started || !(l68_flags & L68_F_SLIP))
+		return -1;
+	rt_lock();
+	while (inlen) {
+		u32 used, len = slip_rx(&slrx, in, inlen, &used);
+		in += used;
+		inlen -= used;
+		if (len)
+			sl_in(len);
+	}
+	rt_stack_poll();
+	rt_unlock();
+	n = sltx_tail - sltx_head;
+	if (n > room)
+		n = room;
+	l68_copy(out, sltx + sltx_head, n);
+	sltx_head += n;
+	return (int)n;
 }
 
 /* the program is ending: every client goes */

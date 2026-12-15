@@ -10,10 +10,12 @@
  * The image (tools/mkn68.py, docs/LISATCP.md section 11) is linked at address 0. Its first bytes:
  *
  *   +0   relocate (base, table, zero, zlen)  once, before anything else -> 0
- *   +8   start (flags, ms)            -> 0, or -1
+ *   +8   start (flags, ms, id, slip)  -> 0, 1 if the frames are another's, or -1
  *   +16  exchange (exch, len, ms)     -> 0, or -1
  *   +24  idle (ms)                    -> 1 if busy
  *   +32  stop
+ *   +40  serial (in, inlen, out, room) -> bytes put in out, or -1 (15 December 2026: SLIP; the file's
+ *        header says the image has it, flags bit 0, so that a unit never calls past an older table)
  *
  * Every entry takes its arguments as C does (pushed right to left, longs, the caller pops them)
  * and answers in D0; D2-D7 and A2-A6 are kept, so Lisa Pascal's A5 and A6 come back as they went.
@@ -36,6 +38,9 @@ l68_table:
 	nop
 	nop
 	bra.w	l68_e_stop
+	nop
+	nop
+	bra.w	l68_e_serial
 	nop
 	nop
 
@@ -105,7 +110,7 @@ l68_relocate:
 /* the entries: the image's own stack, the arguments copied onto it */
 l68_e_start:
 	lea	l68_start,%a0
-	moveq	#3,%d0
+	moveq	#4,%d0
 	bra.s	l68_enter
 l68_e_exchange:
 	lea	l68_exchange,%a0
@@ -114,6 +119,10 @@ l68_e_exchange:
 l68_e_idle:
 	lea	l68_idle,%a0
 	moveq	#1,%d0
+	bra.s	l68_enter
+l68_e_serial:
+	lea	l68_serial,%a0
+	moveq	#4,%d0
 	bra.s	l68_enter
 l68_e_stop:
 	lea	l68_stop,%a0

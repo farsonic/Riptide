@@ -55,6 +55,8 @@ $(BUILD)/riptide-lisacard: $(HOST_OBJ) $(HOST_LOBJ)
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ $(HOST_OBJ) $(HOST_LOBJ)
 
 check: $(BUILD)/riptide-lisacard
+	$(HOSTCC) -std=gnu99 -Wall -Wextra -Iinclude -Iinclude/rt -Isrc/lisa -o $(BUILD)/t_slip tests/lisa/t_slip.c src/lisa/slip.c
+	$(BUILD)/t_slip
 	sh tests/lisa/run.sh
 	sh tests/lisa/ltcp_run.sh
 
@@ -122,7 +124,7 @@ M68KCFLAGS := -m68000 -Os -fno-store-merging -fno-expensive-optimizations -std=g
 # the core less what a stock Lisa goes without (src/lisa/lisa68_lean.c stands in for it)
 N68_LEAVE := init ctl diag qos bpf capture vlan ntp mdns txbench bsdinfo
 N68_CORE := $(filter-out $(addprefix src/core/,$(addsuffix .c,$(N68_LEAVE))),$(CORE_SRC))
-N68_SRC := src/lisa/lisa68.c src/lisa/lisa68_lean.c src/lisa/lgcc68.c src/lisa/card_rt.c src/lisa/ltcp.c src/lisa/ltcp_prov.c \
+N68_SRC := src/lisa/lisa68.c src/lisa/slip.c src/lisa/lisa68_lean.c src/lisa/lgcc68.c src/lisa/card_rt.c src/lisa/ltcp.c src/lisa/ltcp_prov.c \
            $(N68_CORE) src/amiga/libc.c
 N68_OBJ := $(patsubst src/%.c,$(BUILD)/n68/%.o,$(N68_SRC)) $(BUILD)/n68/lisa/lisa68s.o
 
@@ -139,7 +141,7 @@ $(BUILD)/LisaTCP.n68: $(BUILD)/LisaTCP.elf tools/mkn68.py
 	$(PYTHON) -I tools/mkn68.py $< $@
 
 clean:
-	rm -f $(N68_OBJ) $(BUILD)/LisaTCP.elf $(BUILD)/LisaTCP.n68 $(BUILD)/LisaTCP.map
+	rm -f $(N68_OBJ) $(BUILD)/t_slip $(BUILD)/LisaTCP.elf $(BUILD)/LisaTCP.n68 $(BUILD)/LisaTCP.map
 	rm -f $(HOST_OBJ) $(HOST_OBJ:.o=.d) $(HOST_LOBJ) $(ARM_OBJ) $(BUILD)/riptide-lisacard $(BUILD)/lisa-net.elf $(BUILD)/lisa-net.a68 \
 	      $(BUILD)/lisa-net.map $(BUILD)/mkblob.txt
 .PHONY: host arm arm-check check clean native

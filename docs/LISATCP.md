@@ -190,7 +190,7 @@ TYPE
   NetAList = ARRAY [1..8] OF NetAddr;
   NetStatus = RECORD
                 link     : INTEGER;              { 0 no link, 1 up }
-                medium   : INTEGER;              { 0 unknown, 1 Ethernet, 2 WiFi }
+                medium   : INTEGER;              { 0 unknown, 1 Ethernet, 2 WiFi, 3 serial }
                 hw       : PACKED ARRAY [0..5] OF 0..255;
                 v4, mask, router, dns : NetAddr;
                 nv6      : INTEGER;              { 0..4 IPv6 addresses in v6 }
@@ -251,6 +251,11 @@ PROCEDURE NetSecure (VAR err: INTEGER; s: INTEGER; serverName: NetText; flags: L
 { text, in the library alone }
 PROCEDURE NetParse  (VAR err: INTEGER; text: NetText; VAR a: NetAddr);
 PROCEDURE NetForm   (a: NetAddr; VAR text: NetShort);
+{ Lisa OS's error when the library last failed to open the serial line it was set to use (section 11.2),
+  0 if it did not }
+FUNCTION  NetLinkOS : INTEGER;
+{ milliseconds, never going back: the library's own clock, for a program's timeouts and intervals }
+FUNCTION  NetMillis : LONGINT;
 
 IMPLEMENTATION
 ...
@@ -494,7 +499,7 @@ All fields are big-endian. A field that is unknown is zero.
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 2 | link (0, 1) |
-| 2 | 2 | medium (0 unknown, 1 Ethernet, 2 WiFi) |
+| 2 | 2 | medium (0 unknown, 1 Ethernet, 2 WiFi, 3 a serial line: SLIP) |
 | 4 | 6 | hardware address |
 | 10 | 2 | number of IPv6 addresses (0 to 4) |
 | 12 | 20 | IPv4 address |
@@ -615,7 +620,8 @@ program's life.
    is written when the card's driver is installed, one path a line.
 
 4. **The native provider** (section 11): the file `LisaTCP.n68` in the program's working directory
-   (the startup volume for the Office System's tools), loaded into the program itself. It takes
+   (the startup volume for the Office System's tools), loaded into the program itself; if it is not
+   there or not sound, `{T71}LisaTCP.n68` (section 11.2). It takes
    Aurora68's frames (register 23) when they are offered, and otherwise runs with no link, so that a
    program behaves on any Lisa as it does on a network with nothing on it.
 
@@ -764,6 +770,81 @@ In `lisarun`, Aurora68 Network (the unit as built) loaded `LisaTCP.n68` from the
 
 Not measured: speed on a real Lisa, and a 1 MB Lisa (the 336 KB may not be there; the unit then gives
 `neNoMem`).
+
+### 11.2 SLIP, as built on 15 December 2026
+
+A Lisa with no card reaches a network through a serial port: SLIP (RFC 1055) to a computer that routes,
+such as Linux with `slattach`. The owner asked for it ("might need to add SLIP to riptide", then "back this
+up to a linux machine with serial interface to test SLIP also. might need a menu option or settings").
+
+**Riptide** (`src/lisa/slip.c`, `slip.h`): the framing (END `$C0`, ESC `$DB`, and the two escapes `$DC`
+and `$DD`) both ways, a frame at a time out and a byte at a time in, so the bytes may arrive in pieces of
+any size. A frame longer than the MTU, or an ESC followed by anything but the two escapes, is dropped
+up to the next END. `tests/lisa/t_slip.c` (in `make -f Makefile.lisa check`) frames and unframes every
+byte value, packets split at every place, frames of Linux's own SLIP and the faults: 15,243 checks.
+
+**The provider** (`src/lisa/lisa68.c`): with `L68_F_SLIP` (2) in `l68_start`'s flags, the fourth argument
+is the settings (`struct l68_slip`: the Lisa's address, the other end's, a name server, the MTU, 296 to
+1,500, 0 for 1,006), and the link is the point-to-point interface `sl0`: those two addresses, no ARP and no
+DHCP, the default route by the other end, IPv4 only. INFO says medium 3 and the other end as the router.
+Lisa OS's serial driver can only be called by the program, so the image has a sixth entry, at offset 40:
+
+```
+l68_serial(in, inlen, out, room)    the bytes that came in; gives back up to room bytes to send
+```
+
+The stack's packets wait framed in the image's own buffer (6 KB, three seconds at 19,200 baud) until the
+unit asks. An image that has the entry says so in its header (`tools/mkn68.py`: flags bit 0); the unit does
+not call it in an older one.
+
+**The unit** (`tools/lisa/lisatcp/lisatcp.pas` in Aurora68): the settings are the file `LisaTCP.slip`
+beside `LisaTCP.n68`, nine big-endian longs:
+
+| Offset | Field |
+|---|---|
+| 0 | `'LSLP'` |
+| 4 | version, 1 |
+| 8 | on (1) or off (0) |
+| 12 | the port: 1 Serial A, 2 Serial B |
+| 16 | the baud rate: 300, 600, 1,200, 2,400, 4,800, 9,600 or 19,200 |
+| 20 | the Lisa's IPv4 address |
+| 24 | the other end's |
+| 28 | the name server's, or 0 |
+| 32 | the MTU, or 0 for 1,006 |
+
+When it is there and on, NetStart mounts the port (`#10#1` or `#10#2`; already mounted is no fault), opens
+it, and sets it with DEVICE_CONTROL: no parity, no handshake on output, the baud rate, reads that do not
+wait, and a type-ahead buffer of 512 bytes. Before and after every exchange it reads what has come, hands it
+to the image's serial entry and writes what that gives back (`LtPump`). If the port cannot be opened the
+stack runs with no link, and `NetLinkOS` gives Lisa OS's error. NetStop closes the port.
+
+**The stack's file goes with the tool.** The Office System's desktop copies a tool together with every
+file whose name begins with the tool's own prefix, and shows nothing else. So a program that ships the
+stack names it `{Tnn}LisaTCP.n68` with its own tool number (Aurora68 Network: `{T71}`), and the unit loads
+that when there is no plain `LisaTCP.n68`. Dragging the tool from a diskette to the ProFile then brings the
+stack along.
+
+**A clock.** Lisa OS's `Get_Time` gives whole seconds (its milliseconds are always 0), so timeouts and ping
+times measured with it were wrong on a Lisa that is not Aurora68's: ping said 0 ms and waited for ever for its
+second answer. The unit now takes Lisa OS's own millisecond counter (`Timer`, in the system library), and
+gives it to programs as `NetMillis`.
+
+**Aurora68 Network** has a command, `serial a|b BAUD LISA PEER [DNS]` (`serial off`, and `serial` alone to show
+them), and Serial Line Settings in its Network menu, which puts that command on the line to be edited. The
+command writes the file and starts the network again with it.
+
+**What was run** (Aurora68's `lisarun`, Serial B on a pseudo-terminal at 19,200 baud, joined to a TUN on the
+PC by a small SLIP peer, with a line server and an SNTP server on the PC):
+
+- the Office System on the built 68020 kernel: the address set, ping 3 of 3 at about 95 ms, a telnet session,
+  and Aurora68 Clock's network time through a name lookup of `pool.ntp.org`;
+- the Office System as Apple made it on a stock Lisa (`--stock`, 68000, 2 MB): ping 3 of 3 at 132 to 158 ms,
+  telnet, and the Clock's time;
+- the same stock Lisa, both tools installed by dragging them from a 400 KB diskette, the stack coming with
+  Aurora68 Network as `{T71}LisaTCP.n68`, then set up, ping and telnet, and the Clock: the same results.
+
+Not run: Linux's own `slattach` (the peer was a SLIP framer of our own on a TUN, written to RFC 1055), a real
+Lisa, a 1 MB Lisa.
 
 ## 12 Secure connections (optional)
 
@@ -957,11 +1038,12 @@ programs using LisaTCP at once (the provider's eight clients were tested in step
 
 Section 11.1 has the sizes, the cycles and what was run.
 
-### 15.6 Next: SLIP, a link for a Lisa with no card
+### 15.6 Step 4b, done on 15 December 2026: SLIP, a link for a Lisa with no card
+
+As built, section 11.2. What was planned:
 
 A real Lisa has two serial ports and nothing else to reach a network with. SLIP (RFC 1055) carries IP
 over a serial line to a machine that routes: a Linux PC with `slattach`, or a USB serial adapter on one.
-Planned:
 
 - **Riptide:** a SLIP interface for the native build: framing and unframing (END, ESC and their two
   escapes), point-to-point addresses set by hand (no ARP, no DHCP), MTU 1006. It is small and host-tested

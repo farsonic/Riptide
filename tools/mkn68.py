@@ -10,7 +10,8 @@
 #
 # LisaTCP.n68, big-endian:
 #   0  'L68N'
-#   4  version (1), a word; flags (0), a word
+#   4  version (1), a word; flags, a word: bit 0 the table has the serial entry at +40 (SLIP, 15 December
+#      2026; an image without it has only relocate, start, exchange, idle and stop)
 #   8  image bytes: code, constants and initial data, from address 0
 #   12 zeroed bytes after the image (bss)
 #   16 table bytes (after the image in the file)
@@ -102,7 +103,7 @@ def main():
     table += b'\0\0\0\0\0'
     need = image_end + max(bss, len(table))
     need = (need + 511) & ~511
-    head = struct.pack('>4sHHIIIIII', b'L68N', 1, 0, image_end, bss, len(table), need, len(fix), 0)
+    head = struct.pack('>4sHHIIIIII', b'L68N', 1, 1, image_end, bss, len(table), need, len(fix), 0)
     open(sys.argv[2], 'wb').write(head + bytes(image) + bytes(table))
     print('mkn68: %s: %d bytes of image, %d zeroed, %d longs relocated (a table of %d bytes); '
           '%d KiB of memory in all' % (sys.argv[2], image_end, bss, len(fix), len(table), need // 1024))
