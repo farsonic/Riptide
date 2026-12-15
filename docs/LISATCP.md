@@ -524,10 +524,29 @@ What T1 must provide:
 - **A card that keeps running between calls**, run by the Pi itself and not by the calling program.
 - **Several callers,** told apart by the client number in the exchange.
 
-Today Aurora68's card program runs only in "turns" during the calls of the one program that loaded it
-(docs/LISA.md). For LisaTCP, Aurora68's kernel keeps the card program itself and runs its turns
-whatever the Lisa is doing. The terminal and Lagoon's file service become services of the same card
-beside LisaTCP's.
+How Aurora68 does it (since 15 December 2026, section 15.3):
+
+- **The call.** The information register `LISA_CALL_LTCP` (22, Aurora68's `emu68/src/lisa/lisa_board.h`;
+  the register level is 5 or more). Read, it is 1 when the exchange call is offered. Written with
+  `D0.W = $8016`, `A0` = the exchange and `D1.W` = its length (64 to 4160 bytes), it carries one
+  exchange and returns in `D0.L`:
+
+  | D0 | Meaning |
+  |---|---|
+  | 0 | answered: the answer is in the exchange |
+  | -1 | not offered here (no card program on this machine) |
+  | -2 | the address or the length is wrong |
+  | -3 | a tool has the card to itself (the terminal before step 3, Lagoon's tool): `neBusy` |
+  | -4 | the card did not answer, or stopped; it starts afresh at the next call: `neGone` |
+
+- **The card.** The kernel loads the card's program at the first exchange and keeps it, with its block in
+  memory no Lisa program can reach. It runs a turn for each exchange and, between exchanges, one every
+  10 ms (at once while the card or the network has more), so connections go on while no program asks.
+- **Several callers** are told apart by the client number, as the exchange says.
+
+A tool that opens the card for itself (Lagoon's, until its file service moves into LisaTCP's card)
+takes the card back: the kernel stops its own copy first, LisaTCP's callers get -3 while the tool has the
+card, and their clients are gone afterwards (`neGone`; a program says HELLO again).
 
 ### 9.2 T2: device control
 
@@ -768,15 +787,14 @@ The order of work, as proposed when this document was written:
   was not tried there; the script tries it wherever the PC's interface has an IPv6 link-local address.
 - **An interim transport** until T1 exists (section 15.2).
 
-Not done yet: steps 2 to 5. The provider has not yet run on a Pi: the card's ARM image is built with it
-(3.2 MiB with Lagoon's file service, within the 4 MiB the kernel gives native images), but only the
-process form was tested.
+The provider has not yet run on a Pi: the card's ARM image is built with it (3.2 MiB with Lagoon's file
+service, within the 4 MiB the kernel gives native images), but only the process form was tested.
 
 ### 15.2 The interim transport: the card's block
 
-Not part of this standard. Until Aurora68's kernel keeps the card's program and carries exchanges (T1),
-the card runs only during the calls of the one Lisa program that loaded it (docs/LISA.md). A Lisa program
-can still reach LisaTCP that way, as the only client: it opens the card as Lagoon's tool does, with a
+Not part of this standard, and since step 2 not needed by Lisa programs (T1 is there); the kernel itself
+reaches the card this way. Before step 2 the card ran only during the calls of the one Lisa program that
+loaded it (docs/LISA.md), and a Lisa program could still reach LisaTCP that way, as the only client: it opens the card as Lagoon's tool does, with a
 version-3 block (`LISACARD_VERSION_LTCP` in `src/lisa/lisacard.h`). The block's extension holds one
 exchange (`struct lisacard_ltcp`):
 
@@ -785,6 +803,59 @@ exchange (`struct lisacard_ltcp`):
 - between exchanges the program keeps calling for turns, so the card keeps working.
 
 When the program ends, the card's turns end, and so do its sockets.
+
+### 15.3 Step 2, done on 15 December 2026: T1 in Aurora68's kernel
+
+In Aurora68 (branch `lisa`), `emu68/src/lisa/lisa_board.c` and `lisa_board.h`, `lisacard.h` and the two
+hosts, the Pi kernel (`emu68/src/psmac/psmac_lisa.c`) and `lisarun`:
+
+- The kernel keeps 16 KB after the Lisa's RAM for the card's block (`LISACARD_SERVICE_BYTES`), where no
+  Lisa program can reach it, and runs the card's program on it as a version-3 tool would. The card is
+  given the block at a made-up address (`LISACARD_SERVICE`) that the kernel maps to the hidden block
+  only during the card's own turns.
+- The exchange call of section 9.1: the card is loaded at the first exchange; each exchange is copied into
+  the block, answered in the card's next turns and copied back (the header and the data the answer
+  carries, no more than the caller's length).
+- Between exchanges the kernel runs a turn every 10 ms, and at once while the card or the network has
+  more to do, from the 68000's own loop on the Pi and from lisarun's.
+- A tool that loads the card itself stops the kernel's copy first; exchanges answer -3 while it holds the
+  card. A Lisa program's own native calls cannot touch the kernel's copy.
+- The kernel's own users of the card (network time, the remote control) work with either copy.
+
+`tools/lisa/cardtest.c` there runs 68000 code against a stand-in card and checks the call: not offered,
+wrong lengths and addresses, the first exchange loading the card, answers copied back, turns while
+idle and while more is waiting, a tool taking the card and giving it back, a card that stops, and a reset
+(67 checks).
+
+### 15.4 Step 3, done on 15 December 2026: the unit and Aurora68 Network
+
+- **The unit** is in Aurora68's `tools/lisa/lisatcp/`: `lisatcp.pas` (UNIT LisaTCP, section 5's interface
+  word for word, with T1 as its transport) and `ltcpcall.asm` (the exchange call and a byte copy). The
+  Workshop builds both, as `tools/lisa/lisa-a68tools.sh` does; a program says
+  `USES {$U A68/LTCP.OBJ} LisaTCP` after SysCall and is linked with `LTCP` and `LTCA`. Every name is
+  unique within Lisa Pascal's eight characters. Only T1 is there: T2 and T3 come with steps 4 and 5.
+- **Aurora68 Network** (`tools/lisa/a68net/a68net.pas`) no longer shows the card's terminal. Its commands
+  are its own, on the unit:
+
+  | Command | What it does |
+  |---|---|
+  | `ping NAME [COUNT]` | echoes over either family, 4 unless COUNT says |
+  | `ping6 NAME [COUNT]` | the same over IPv6 only (the owner's request of 15 December) |
+  | `telnet NAME [PORT]` | a session (port 23); options answered as a plain terminal's, escape sequences left out, Apple with a letter sends that control character |
+  | `lookup NAME` | the addresses a name has |
+  | `info` | the provider, the addresses, the router and the name server |
+  | `clear`, `help` | |
+
+  Apple-period stops a ping or a lookup and ends a session.
+
+Run in `lisarun` with this repository's card as a process on a TAP interface (the Office System on the
+built 68020 kernel with 15 MB): the tool opened from the disk's window, `ping` of the PC (3 sent,
+3 answered), `ping6 ::1` (2 answered), a literal looked up, an unknown command, and a telnet session to
+a line server on the PC: the server's WILL ECHO and WILL SGA answered DO, its DO TTYPE answered WONT,
+its escape sequences left out, a line sent and answered, and the server's close reported.
+
+Not run: the Pi kernel with `lisa-net.a68`, IPv6 to another machine (the PC had none), and two Lisa
+programs using LisaTCP at once (the provider's eight clients were tested in step 1 through the block).
 
 ## 16 Open questions
 

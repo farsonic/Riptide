@@ -163,10 +163,12 @@ a PC `lisarun` hands the process the longer block.
 How Lisa programs are to reach the network themselves, through this card, through a native
 Riptide running on the Lisa's own 68000, or through any other card (an FPGA Lisa's included), is
 written down in [LISATCP.md](LISATCP.md) (draft, 15 December 2026). The card is LisaTCP's first
-provider (`ltcp.c`, the exchange's codec; `ltcp_prov.c`, the provider). Until Aurora68's kernel
-carries LisaTCP's exchanges itself, a Lisa program reaches it with a version-3 block, whose
-extension holds one exchange (LISATCP.md, section 15.2); `card_os.c` then runs `ltcp_main()` in
-the commands' place.
+provider (`ltcp.c`, the exchange's codec; `ltcp_prov.c`, the provider). Aurora68's kernel keeps
+the card running itself and carries LisaTCP's exchanges for any number of Lisa programs (LISATCP.md,
+section 15.3); to the card that is a version-3 block, whose extension holds one exchange
+(section 15.2), and `card_os.c` then runs `ltcp_main()` in the commands' place. Aurora68 Network
+uses it through the LisaTCP unit (section 15.4) and no longer shows this card's terminal; the
+terminal's commands are still here for a tool that loads the card with a version-1 block.
 
 ## Limits
 
@@ -237,4 +239,5 @@ port 2327 and UDP echo on 2328) and runs `ltcpterm.py`, a Lisa program's side of
 a version-3 block: every operation but SECURE and WAIT, the list in LISATCP.md section 15.1. All
 passed, also with `SAN=1` and in the build with Lagoon (whose `files_run.sh` passed too). The PC
 had no IPv6, so IPv6 was tried inside the card (`::1`) only. Not yet run: the provider in the ARM
-image on QEMU or a Pi, and a Lisa program using it (that needs the LisaTCP unit, the plan's step 3).
+image on QEMU or a Pi. A Lisa program using it, Aurora68 Network on the LisaTCP unit through the
+kernel's card, was run in Aurora68's `lisarun` with this card as a process (LISATCP.md, section 15.4).
