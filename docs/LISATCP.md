@@ -1,6 +1,7 @@
 # LisaTCP: TCP/IP for Lisa programs
 
-Specification, version 1 (draft), 15 December 2026.
+Specification, version 1 (draft), 15 December 2026. Step 1 of the plan (section 15) is done: the codec,
+the card's provider and the conformance script are in Riptide.
 
 LisaTCP is a programming interface through which any Apple Lisa program uses TCP/IP. It is meant to
 outlive any one machine or network card. The same program, unchanged, runs on any of these:
@@ -714,8 +715,7 @@ Riptide will carry these, so that anyone building a provider or a card can check
 
 ## 15 Status and plan
 
-Status on 15 December 2026: this document only. Nothing implements LisaTCP yet. The order of work
-proposed:
+The order of work, as proposed when this document was written:
 
 1. **The codec and the card provider in Riptide.** The card's program answers LisaTCP exchanges beside
    its terminal and Lagoon's file service. Host tests and the reference provider.
@@ -732,6 +732,59 @@ proposed:
 
    Tried in Aurora68's emulator with a 68000 at the Lisa's own speed.
 5. **T2,** with the first FPGA or slot card's designers.
+
+### 15.1 Step 1, done on 15 December 2026
+
+- **The codec:** `src/lisa/ltcp.h` and `ltcp.c`: the header, addresses, the status record, POLL's
+  records, the names of operations and results. `tests/lisa/t_ltcp.c` checks every offset, and also
+  reads this document: the Pascal constants of section 5, the rows of section 7, the operations of
+  section 8.1 and the layout tables of sections 8 and 8.2 must match the header (234 checks).
+- **The card provider:** `src/lisa/ltcp_prov.c`, in the card's program on the Pi's ARM and in the card
+  as a process (`riptide-lisacard`).
+  - Every operation of section 8.1 except SECURE and WAIT, which answer `neNoCap`. The capabilities it
+    gives are `ncIPv4`, `ncIPv6`, `ncTCP`, `ncUDP`, `ncDNS`, `ncByName`, `ncEcho` and `ncListen`.
+  - 8 clients, 16 sockets each, 8 lookups and echoes going at once for each.
+  - Sockets reach both families, as the Mac's `.IPP6` does: an IPv4 peer is an IPv4-mapped address inside
+    the card and family 4 on the wire. A socket made for one family refuses the other's addresses
+    (`neBadAddr`).
+  - Connecting by name uses Riptide's Happy Eyeballs (RFC 8305). Lookups give IPv6 addresses first when
+    IPv6 reaches beyond the link, else IPv4 first: a short form of RFC 6724's order. A literal address
+    is its own answer at once.
+  - A client ends with BYE, when the same process says HELLO again, or when the transport ends. A
+    client number from before a restart is answered with `neGone`.
+- **The conformance script:** `tests/lisa/ltcpterm.py`, run by `tests/lisa/ltcp_run.sh` (and by
+  `make -f Makefile.lisa check`). The tests know only the exchange: a provider on another card needs
+  only another transport class. They cover the list of section 14, and also:
+  - a damaged exchange, another version, and an unknown client;
+  - INFO's addresses;
+  - options read back;
+  - listening, with the PC connecting to the card;
+  - a datagram longer than asked for;
+  - a refused connection and a name that does not exist;
+  - echoes over IPv4 and over IPv6 (`::1`), and TCP over IPv6;
+  - 8 clients side by side, each numbering its own sockets, and a ninth refused with `neBusy`.
+
+  All of them pass on the PC (Linux, a TAP interface). That PC had no IPv6, so IPv6 to another machine
+  was not tried there; the script tries it wherever the PC's interface has an IPv6 link-local address.
+- **An interim transport** until T1 exists (section 15.2).
+
+Not done yet: steps 2 to 5. The provider has not yet run on a Pi: the card's ARM image is built with it
+(3.2 MiB with Lagoon's file service, within the 4 MiB the kernel gives native images), but only the
+process form was tested.
+
+### 15.2 The interim transport: the card's block
+
+Not part of this standard. Until Aurora68's kernel keeps the card's program and carries exchanges (T1),
+the card runs only during the calls of the one Lisa program that loaded it (docs/LISA.md). A Lisa program
+can still reach LisaTCP that way, as the only client: it opens the card as Lagoon's tool does, with a
+version-3 block (`LISACARD_VERSION_LTCP` in `src/lisa/lisacard.h`). The block's extension holds one
+exchange (`struct lisacard_ltcp`):
+
+- the program writes a request and adds one to `req_seq`;
+- the card answers in that turn and sets `ans_seq` to `req_seq`;
+- between exchanges the program keeps calling for turns, so the card keeps working.
+
+When the program ends, the card's turns end, and so do its sockets.
 
 ## 16 Open questions
 

@@ -10,12 +10,17 @@
 #                      echo, sends a banner with an escape sequence in it, echoes what is typed and
 #                      answers the line "hello"
 #   port 2324          no telnet at all: a line in, "got LINE" and a bare line feed out
+#   port 2327          TCP echo (15 December 2026, for LisaTCP's tests): what comes in goes back; on
+#                      the IPv4 address and on the interface's IPv6 link-local address
+#   port 2328          UDP echo, on the IPv4 address
+#   (ports 2325 and 2399 have nothing: a connection there is refused)
 #
 #   testpeer.py IFNAME ADDR LEASE LOG      LOG gets what the telnet client negotiated; runs until killed
 import socket
 import struct
 import sys
 import threading
+import time
 
 IAC, DONT, DO, WONT, WILL, SB, SE = 255, 254, 253, 252, 251, 250, 240
 log_lock = threading.Lock()
@@ -94,6 +99,63 @@ def plain_conn(c, path):
             c.sendall(b'got ' + line + b'\n')
 
 
+def echo_conn(c, path):
+    n = 0
+    while True:
+        try:
+            data = c.recv(65536)
+        except OSError:
+            data = b''
+        if not data:
+            log(path, 'echo closed %d' % n)
+            return
+        n += len(data)
+        try:
+            c.sendall(data)
+        except OSError:
+            log(path, 'echo closed %d' % n)
+            return
+
+
+def udp_echo(addr, path):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind((addr, 2328))
+    while True:
+        d, who = s.recvfrom(65536)
+        log(path, 'udp %d' % len(d))
+        s.sendto(d, who)
+
+
+def link_local(ifname):
+    """the interface's fe80:: address and index, once it has one (DAD done)"""
+    for _ in range(100):
+        try:
+            for line in open('/proc/net/if_inet6'):
+                f = line.split()
+                if f[5] == ifname and f[0].startswith('fe80') and not int(f[4], 16) & 0x40:   # not tentative
+                    a = ':'.join(f[0][i:i + 4] for i in range(0, 32, 4))
+                    return socket.inet_ntop(socket.AF_INET6, socket.inet_pton(socket.AF_INET6, a)), int(f[1], 16)
+        except OSError:
+            pass
+        time.sleep(0.1)
+    return None, 0
+
+
+def serve6(ifname, port, fn, path):
+    a, index = link_local(ifname)
+    if not a:
+        log(path, 'no IPv6 link-local address')
+        return
+    s = socket.socket(socket.AF_INET6)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind((a, port, 0, index))
+    s.listen(4)
+    log(path, 'ipv6 %s' % a)
+    while True:
+        c, _ = s.accept()
+        threading.Thread(target=lambda: (fn(c, path), c.close()), daemon=True).start()
+
+
 def serve(addr, port, fn, path):
     s = socket.socket()
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -162,6 +224,9 @@ def main(argv):
     open(path, 'w').close()
     threads = [threading.Thread(target=serve, args=(addr, 2323, telnet_conn, path), daemon=True),
                threading.Thread(target=serve, args=(addr, 2324, plain_conn, path), daemon=True),
+               threading.Thread(target=serve, args=(addr, 2327, echo_conn, path), daemon=True),
+               threading.Thread(target=serve6, args=(ifname, 2327, echo_conn, path), daemon=True),
+               threading.Thread(target=udp_echo, args=(addr, path), daemon=True),
                threading.Thread(target=dns, args=(addr,), daemon=True),
                threading.Thread(target=dhcp, args=(ifname, addr, lease, path), daemon=True)]
     for t in threads:

@@ -20,7 +20,7 @@
 BUILD    := build/lisa
 PYTHON   ?= python3
 CORE_SRC := $(wildcard src/core/*.c)
-CARD_SRC := src/lisa/card_os.c src/lisa/card_con.c src/lisa/card_cmd.c
+CARD_SRC := src/lisa/card_os.c src/lisa/card_con.c src/lisa/card_cmd.c src/lisa/ltcp.c src/lisa/ltcp_prov.c
 HDRS     := $(wildcard include/rt/*.h src/core/*.h src/lisa/*.h)
 
 # ---- Lagoon's file service (LAGOON=DIR), 15 December 2026 ----
@@ -56,6 +56,7 @@ $(BUILD)/riptide-lisacard: $(HOST_OBJ) $(HOST_LOBJ)
 
 check: $(BUILD)/riptide-lisacard
 	sh tests/lisa/run.sh
+	sh tests/lisa/ltcp_run.sh
 
 # ---- the ARM image ----
 ARM_PREFIXES := aarch64-linux-gnu- aarch64_be-none-linux-gnu- aarch64-elf- aarch64-none-elf- aarch64-unknown-linux-gnu-

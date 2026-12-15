@@ -446,6 +446,16 @@ struct lisacard_files *card_files(void)
 	return rt_ntohl(x->magic) == LISACARD_FILES_MAGIC ? x : NULL;
 }
 
+struct lisacard_ltcp *card_ltcp(void)
+{
+	struct lisacard_ltcp *x;
+	if (blk == &scratch || port_block_bytes() < LISACARD_FILES_BYTES ||
+	    rt_ntohs(blk->version) != LISACARD_VERSION_LTCP)
+		return NULL;
+	x = (struct lisacard_ltcp *)((u8 *)blk + LISACARD_BYTES);
+	return rt_ntohl(x->magic) == LISACARD_LTCP_MAGIC ? x : NULL;
+}
+
 int card_main(struct lisacard_block *first)
 {
 	char line[256];
@@ -481,6 +491,14 @@ int card_main(struct lisacard_block *first)
 		}
 #endif
 		con_puts("This card's program has no file service: it was built without Lagoon.\n");
+	}
+	/* 15 December 2026: a LisaTCP terminal (a version-3 block) gets LisaTCP's provider, until the kernel carries
+	   LisaTCP's exchanges itself */
+	if (card_ltcp()) {
+		int r = ltcp_main();
+		if (blk != &scratch)
+			turn_end();
+		return r;
 	}
 	con_printf("Riptide %s on the Lisa's network card. help lists the commands.\n", RIPTIDE_VERSION_STRING);
 	if (!have_nif)

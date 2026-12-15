@@ -11,6 +11,7 @@
  *   card_os.c    rt_os.h for one thread, the turns, the Ethernet interface on the block's frames
  *   card_con.c   the console: the screen's bytes, the keys, a line editor
  *   card_cmd.c   the commands: ping, telnet, host, ifconfig, status, arp, route, netstat
+ *   ltcp.c       LisaTCP's exchange (docs/LISATCP.md), and ltcp_prov.c its provider on the card
  *   port_arm.c   the card as an ARM image (Aurora68's native call, sdk/native)
  *   port_host.c  the card as a process (lisarun --card; tests/lisa/cardterm.py)
  * SPDX-License-Identifier: GPL-2.0-only
@@ -46,6 +47,15 @@ int  card_link(void);
 extern u32 card_tx_dropped;
 struct lisacard_files *card_files(void);    /* this turn's file-service extension, or NULL (a version-1 terminal);
                                                like the block, it may be somewhere else after each turn */
+
+struct lisacard_ltcp *card_ltcp(void);      /* this turn's LisaTCP extension, or NULL (not a version-3 terminal) */
+
+/* ---- ltcp_prov.c: LisaTCP's provider (docs/LISATCP.md) ---- */
+void ltcp_answer(u8 *exch, u32 room);       /* one exchange (header and data area, room bytes), answered in place */
+void ltcp_poll(void);                       /* between exchanges: lookups, connections by name, echoes move on */
+int  ltcp_busy(void);                       /* something under way wants turns soon */
+void ltcp_reset(void);                      /* every client ends */
+int  ltcp_main(void);                       /* the card for a LisaTCP terminal, from its first turn to its last */
 
 /* ---- the file service: Lagoon's src/lisa/lisa_share.c, linked in when the card is built with LAGOON= ---- */
 #ifdef CARD_FILES

@@ -80,9 +80,9 @@ Either build takes `LAGOON=DIR`, a Lagoon source tree (github.com/farsonic/Lagoo
 
 The card then also has Lagoon's file service, which the Lisa's Lagoon tool (Aurora68's tool 72)
 uses for SMB, AFP and NFS shares: Lagoon's portable core and its `src/lisa` are compiled into the
-same image, and the heap is 2.5 MiB in place of 1 MiB. On 15 December 2026, with GCC 13: 553,304
-bytes of code and data, 2,758,344 of bss, 3.16 MiB in memory, which leaves the kernel's 4 MiB
-room for the Mandelbrot's ARM half and others. Without `LAGOON` nothing changes, and a Lagoon tool
+same image, and the heap is 2.5 MiB in place of 1 MiB. On 15 December 2026, with GCC 13 and
+LisaTCP's provider in it too: 582,088 bytes of code and data, 2,780,392 of bss, 3.21 MiB in
+memory, which leaves the kernel's 4 MiB room for the Mandelbrot's ARM half and others. Without `LAGOON` nothing changes, and a Lagoon tool
 that opens the card is told on its screen that the card has no file service.
 
 ## The commands
@@ -162,7 +162,11 @@ a PC `lisarun` hands the process the longer block.
 
 How Lisa programs are to reach the network themselves, through this card, through a native
 Riptide running on the Lisa's own 68000, or through any other card (an FPGA Lisa's included), is
-written down in [LISATCP.md](LISATCP.md) (draft, 15 December 2026).
+written down in [LISATCP.md](LISATCP.md) (draft, 15 December 2026). The card is LisaTCP's first
+provider (`ltcp.c`, the exchange's codec; `ltcp_prov.c`, the provider). Until Aurora68's kernel
+carries LisaTCP's exchanges itself, a Lisa program reaches it with a version-3 block, whose
+extension holds one exchange (LISATCP.md, section 15.2); `card_os.c` then runs `ltcp_main()` in
+the commands' place.
 
 ## Limits
 
@@ -225,3 +229,12 @@ place: a share opened with a name and password, its rows, a text file copied to 
 one back, a larger one as it is. Then in Aurora68's `lisarun` with Lisa OS and the Lagoon tool
 itself (Aurora68's docs/28-lisa.md, section 51): connect, list, both copies each way, byte for
 byte.
+
+LisaTCP's provider (15 December 2026): `sh tests/lisa/ltcp_run.sh`, also run by `make -f
+Makefile.lisa check`. It first checks the codec against LISATCP.md itself (`t_ltcp.c`), then, as
+root, makes a TAP with the PC's end at 198.18.84.1, starts `testpeer.py` (with its TCP echo on
+port 2327 and UDP echo on 2328) and runs `ltcpterm.py`, a Lisa program's side of LisaTCP, through
+a version-3 block: every operation but SECURE and WAIT, the list in LISATCP.md section 15.1. All
+passed, also with `SAN=1` and in the build with Lagoon (whose `files_run.sh` passed too). The PC
+had no IPv6, so IPv6 was tried inside the card (`::1`) only. Not yet run: the provider in the ARM
+image on QEMU or a Pi, and a Lisa program using it (that needs the LisaTCP unit, the plan's step 3).
