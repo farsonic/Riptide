@@ -3,6 +3,10 @@
 Specification, version 1 (draft), 15 December 2026. Step 1 of the plan (section 15) is done: the codec,
 the card's provider and the conformance script are in Riptide.
 
+Licence: MIT (docs/LISATCP-LICENSE.txt), for this document, the exchange's codec
+(src/lisa/ltcp.h, ltcp.c) and the Pascal unit; the providers, Riptide among them, stay
+GPL-2.0-only. Section 16 says why.
+
 LisaTCP is a programming interface through which any Apple Lisa program uses TCP/IP. It is meant to
 outlive any one machine or network card. The same program, unchanged, runs on any of these:
 
@@ -1060,11 +1064,12 @@ over a serial line to a machine that routes: a Linux PC with `slattach`, or a US
 
 ## 16 Open questions
 
-- **The licence of the library.** Riptide is GPL-2.0-only. A program that links a GPL library is bound by
-  the GPL, which would keep LisaTCP out of programs whose authors choose otherwise. Most interfaces meant
-  as standards have published their headers and libraries under permissive terms; WinSock is an
-  example. To be decided by Riptide's owner: this document and the LisaTCP unit under a permissive
-  licence (MIT, for example), with the providers (Riptide) staying GPL-2.0-only.
+- **The licence of the library** (settled 15 December 2026). Riptide is GPL-2.0-only, and a program
+  that links a GPL library is bound by the GPL, which would keep LisaTCP out of programs whose authors
+  choose otherwise. Most interfaces meant as standards have published their headers and libraries
+  under permissive terms; WinSock is an example. Riptide's owner chose MIT for this document, the
+  exchange's codec and the LisaTCP unit (docs/LISATCP-LICENSE.txt); the providers, Riptide among
+  them, stay GPL-2.0-only. A program links only the unit; a provider is a separate program or card.
 - **An intrinsic unit.** Lisa OS's shared libraries are intrinsic units. As one, LisaTCP could be
   updated without relinking programs. Version 1 is a unit linked into each program; the interface stays
   the same if it becomes intrinsic.

@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "rt_types.h"
 #include "ltcp.h"
 
 static int checks, failed;

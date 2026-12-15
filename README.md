@@ -118,6 +118,7 @@ Not implemented: stateful DHCPv6, multicast routing, SSL, packet-filter
 hooks, and the MiamiDx-private
 `miami.library` calls used by Miami's own NetStat, DiG and NSLookup.
 
-Licence: GPL-2.0-only. MiamiDx is © Nordic Global Inc.; this repository
+Licence: GPL-2.0-only, except LisaTCP's specification, codec and Pascal unit, which
+are MIT (docs/LISATCP-LICENSE.txt). MiamiDx is © Nordic Global Inc.; this repository
 contains none of its code or SDK files. `speedtest` follows the behaviour
 of speedtest-cli by Matt Martz (Apache-2.0) but contains none of its code.

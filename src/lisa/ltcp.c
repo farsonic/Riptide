@@ -3,13 +3,16 @@
  *
  * Backstory (15 December 2026): the first piece of LisaTCP's plan, written with the card's provider
  * (ltcp_prov.c) and checked offset by offset against the document by tests/lisa/t_ltcp.c.
- * SPDX-License-Identifier: GPL-2.0-only
+ * Licence (15 December 2026, the owner's decision; docs/LISATCP.md, section 16): this file and ltcp.h
+ * are MIT, so that any provider or program can take them whatever its own licence; the rest of
+ * Riptide, the providers included, stays GPL-2.0-only. The text is in docs/LISATCP-LICENSE.txt.
+ * SPDX-License-Identifier: MIT
  */
 #include "ltcp.h"
 
-void ltcp_get_addr(const u8 *p, struct ltcp_addr *a)
+void ltcp_get_addr(const uint8_t *p, struct ltcp_addr *a)
 {
-	u32 i;
+	uint32_t i;
 
 	a->family = p[0];
 	a->flags = p[1];
@@ -17,9 +20,9 @@ void ltcp_get_addr(const u8 *p, struct ltcp_addr *a)
 	for (i = 0; i < 16; i++) a->b[i] = p[4 + i];
 }
 
-void ltcp_put_addr(u8 *p, const struct ltcp_addr *a)
+void ltcp_put_addr(uint8_t *p, const struct ltcp_addr *a)
 {
-	u32 i;
+	uint32_t i;
 
 	p[0] = a->family;
 	p[1] = a->flags;
@@ -27,54 +30,54 @@ void ltcp_put_addr(u8 *p, const struct ltcp_addr *a)
 	for (i = 0; i < 16; i++) p[4 + i] = a->b[i];
 }
 
-void ltcp_get_msg(const u8 *x, struct ltcp_msg *m)
+void ltcp_get_msg(const uint8_t *x, struct ltcp_msg *m)
 {
-	u32 i;
+	uint32_t i;
 
 	m->magic = ltcp_get32(x + LTCP_O_MAGIC);
 	m->version = ltcp_get16(x + LTCP_O_VERSION);
 	m->op = ltcp_get16(x + LTCP_O_OP);
 	m->client = ltcp_get32(x + LTCP_O_CLIENT);
 	m->seq = ltcp_get16(x + LTCP_O_SEQ);
-	m->result = (s16)ltcp_get16(x + LTCP_O_RESULT);
+	m->result = (int16_t)ltcp_get16(x + LTCP_O_RESULT);
 	m->sock = ltcp_get16(x + LTCP_O_SOCK);
 	m->count = ltcp_get16(x + LTCP_O_COUNT);
 	for (i = 0; i < 6; i++) m->a[i] = ltcp_get32(x + LTCP_O_ARGS + 4 * i);
 	ltcp_get_addr(x + LTCP_O_ADDR, &m->addr);
 }
 
-void ltcp_put_msg(u8 *x, const struct ltcp_msg *m)
+void ltcp_put_msg(uint8_t *x, const struct ltcp_msg *m)
 {
-	u32 i;
+	uint32_t i;
 
 	ltcp_put32(x + LTCP_O_MAGIC, m->magic);
 	ltcp_put16(x + LTCP_O_VERSION, m->version);
 	ltcp_put16(x + LTCP_O_OP, m->op);
 	ltcp_put32(x + LTCP_O_CLIENT, m->client);
 	ltcp_put16(x + LTCP_O_SEQ, m->seq);
-	ltcp_put16(x + LTCP_O_RESULT, (u16)m->result);
+	ltcp_put16(x + LTCP_O_RESULT, (uint16_t)m->result);
 	ltcp_put16(x + LTCP_O_SOCK, m->sock);
 	ltcp_put16(x + LTCP_O_COUNT, m->count);
 	for (i = 0; i < 6; i++) ltcp_put32(x + LTCP_O_ARGS + 4 * i, m->a[i]);
 	ltcp_put_addr(x + LTCP_O_ADDR, &m->addr);
 }
 
-u32 ltcp_put_pstr(u8 *out, const char *s, u32 room)
+uint32_t ltcp_put_pstr(uint8_t *out, const char *s, uint32_t room)
 {
-	u32 n = 0;
+	uint32_t n = 0;
 
 	if (!room) return 0;
 	while (s && s[n] && n + 1 < room && n < 255) {
-		out[1 + n] = (u8)s[n];
+		out[1 + n] = (uint8_t)s[n];
 		n++;
 	}
-	out[0] = (u8)n;
+	out[0] = (uint8_t)n;
 	return n + 1;
 }
 
-void ltcp_get_pstr(const u8 *in, char *s, u32 room)
+void ltcp_get_pstr(const uint8_t *in, char *s, uint32_t room)
 {
-	u32 i, n = in[0];
+	uint32_t i, n = in[0];
 
 	if (!room) return;
 	if (n > room - 1) n = room - 1;
@@ -82,9 +85,9 @@ void ltcp_get_pstr(const u8 *in, char *s, u32 room)
 	s[n] = 0;
 }
 
-void ltcp_put_info(u8 *o, const struct ltcp_info *in)
+void ltcp_put_info(uint8_t *o, const struct ltcp_info *in)
 {
-	u32 i;
+	uint32_t i;
 
 	for (i = 0; i < LTCP_INFO_BYTES; i++) o[i] = 0;
 	ltcp_put16(o + 0, in->link);
@@ -103,9 +106,9 @@ void ltcp_put_info(u8 *o, const struct ltcp_info *in)
 	ltcp_put16(o + 308, in->maxsock);
 }
 
-void ltcp_get_info(const u8 *o, struct ltcp_info *in)
+void ltcp_get_info(const uint8_t *o, struct ltcp_info *in)
 {
-	u32 i;
+	uint32_t i;
 
 	in->link = ltcp_get16(o + 0);
 	in->medium = ltcp_get16(o + 2);
@@ -129,7 +132,7 @@ static const char *const op_names[LTCP_OPS_END] = {
 	"FOUND", "PING", "PINGRES", "SECURE", "WAIT", "MYADDR"
 };
 
-const char *ltcp_op_name(u32 op)
+const char *ltcp_op_name(uint32_t op)
 {
 	return op < LTCP_OPS_END ? op_names[op] : "?";
 }
@@ -140,7 +143,7 @@ static const char *const err_names[] = {
 	"neBusy", "neProto", "neBadArg", "neNoNet", "neGone", "neTooBig"
 };
 
-const char *ltcp_result_name(s32 r)
+const char *ltcp_result_name(int32_t r)
 {
 	if (r == 0) return "done";
 	if (r == LTCP_NW_WAIT) return "nwWait";

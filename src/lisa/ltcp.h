@@ -9,11 +9,14 @@
  *
  * The exchange is a 64-byte header and a data area, big-endian, the same bytes for every provider
  * and every transport. Nothing here touches the stack: these are plain functions on byte arrays.
- * SPDX-License-Identifier: GPL-2.0-only
+ * Licence (15 December 2026, the owner's decision; docs/LISATCP.md, section 16): this file and ltcp.c
+ * are MIT, so that any provider or program can take them whatever its own licence; the rest of
+ * Riptide, the providers included, stays GPL-2.0-only. The text is in docs/LISATCP-LICENSE.txt.
+ * SPDX-License-Identifier: MIT
  */
 #ifndef RT_LISA_LTCP_H
 #define RT_LISA_LTCP_H
-#include "rt_types.h"
+#include <stdint.h>
 
 #define LTCP_MAGIC      0x4C544350u     /* 'LTCP' */
 #define LTCP_VERSION    1
@@ -96,50 +99,50 @@ enum { LTCP_O_NODELAY = 1, LTCP_O_KEEPAL, LTCP_O_RCVBUF, LTCP_O_SNDBUF, LTCP_O_L
 
 /* an address on the wire: family, a flags byte (0), the port, 16 bytes (IPv4 in the first 4) */
 struct ltcp_addr {
-	u8  family;
-	u8  flags;
-	u16 port;
-	u8  b[16];
+	uint8_t  family;
+	uint8_t  flags;
+	uint16_t port;
+	uint8_t  b[16];
 };
 
 /* the header, as numbers */
 struct ltcp_msg {
-	u32 magic;
-	u16 version, op;
-	u32 client;
-	u16 seq;
-	s16 result;
-	u16 sock, count;
-	u32 a[6];
+	uint32_t magic;
+	uint16_t version, op;
+	uint32_t client;
+	uint16_t seq;
+	int16_t result;
+	uint16_t sock, count;
+	uint32_t a[6];
 	struct ltcp_addr addr;
 };
 
 /* the status record (section 8.2), as numbers */
 struct ltcp_info {
-	u16 link, medium;
-	u8  hw[6];
-	u16 n6;
+	uint16_t link, medium;
+	uint8_t  hw[6];
+	uint16_t n6;
 	struct ltcp_addr v4, mask, router, dns;
 	struct ltcp_addr v6[4];
 	char host[64];                  /* C strings here; Pascal strings on the wire */
 	char prov[64];
-	u32 caps, version;
-	u16 maxsock;
+	uint32_t caps, version;
+	uint16_t maxsock;
 };
 
-static inline u16 ltcp_get16(const u8 *p) { return (u16)((p[0] << 8) | p[1]); }
-static inline u32 ltcp_get32(const u8 *p) { return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3]; }
-static inline void ltcp_put16(u8 *p, u32 v) { p[0] = (u8)(v >> 8); p[1] = (u8)v; }
-static inline void ltcp_put32(u8 *p, u32 v) { p[0] = (u8)(v >> 24); p[1] = (u8)(v >> 16); p[2] = (u8)(v >> 8); p[3] = (u8)v; }
+static inline uint16_t ltcp_get16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
+static inline uint32_t ltcp_get32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+static inline void ltcp_put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static inline void ltcp_put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
 
-void ltcp_get_addr(const u8 *p, struct ltcp_addr *a);
-void ltcp_put_addr(u8 *p, const struct ltcp_addr *a);
-void ltcp_get_msg(const u8 *x, struct ltcp_msg *m);     /* the 64-byte header */
-void ltcp_put_msg(u8 *x, const struct ltcp_msg *m);
-void ltcp_put_info(u8 *out, const struct ltcp_info *i); /* LTCP_INFO_BYTES */
-void ltcp_get_info(const u8 *in, struct ltcp_info *i);
-u32  ltcp_put_pstr(u8 *out, const char *s, u32 room);   /* a Pascal string; the bytes used */
-void ltcp_get_pstr(const u8 *in, char *s, u32 room);
-const char *ltcp_op_name(u32 op);
-const char *ltcp_result_name(s32 r);
+void ltcp_get_addr(const uint8_t *p, struct ltcp_addr *a);
+void ltcp_put_addr(uint8_t *p, const struct ltcp_addr *a);
+void ltcp_get_msg(const uint8_t *x, struct ltcp_msg *m);     /* the 64-byte header */
+void ltcp_put_msg(uint8_t *x, const struct ltcp_msg *m);
+void ltcp_put_info(uint8_t *out, const struct ltcp_info *i); /* LTCP_INFO_BYTES */
+void ltcp_get_info(const uint8_t *in, struct ltcp_info *i);
+uint32_t  ltcp_put_pstr(uint8_t *out, const char *s, uint32_t room);   /* a Pascal string; the bytes used */
+void ltcp_get_pstr(const uint8_t *in, char *s, uint32_t room);
+const char *ltcp_op_name(uint32_t op);
+const char *ltcp_result_name(int32_t r);
 #endif
