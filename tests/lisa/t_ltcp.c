@@ -35,6 +35,8 @@ static const struct named consts[] = {
 	{ "ncIPv4", LTCP_C_IPV4 }, { "ncIPv6", LTCP_C_IPV6 }, { "ncTCP", LTCP_C_TCP }, { "ncUDP", LTCP_C_UDP },
 	{ "ncDNS", LTCP_C_DNS }, { "ncByName", LTCP_C_BYNAME }, { "ncEcho", LTCP_C_ECHO },
 	{ "ncListen", LTCP_C_LISTEN }, { "ncTLS", LTCP_C_TLS }, { "ncWait", LTCP_C_WAIT }, { "ncLocal", LTCP_C_LOCAL },
+	{ "ncConfig", LTCP_C_CONFIG }, { "nhUnknown", LTCP_HOW_UNKNOWN }, { "nhDHCP", LTCP_HOW_DHCP },
+	{ "nhHand", LTCP_HOW_HAND }, { "nhSerial", LTCP_HOW_SERIAL },
 	{ "nwWait", LTCP_NW_WAIT }, { "nwClosed", LTCP_NW_CLOSED },
 	{ "neNoProv", LTCP_NE_NOPROV }, { "neVers", LTCP_NE_VERS }, { "neNoSock", LTCP_NE_NOSOCK },
 	{ "neBadSock", LTCP_NE_BADSOCK }, { "neBadAddr", LTCP_NE_BADADDR }, { "neRefused", LTCP_NE_REFUSED },
@@ -123,7 +125,7 @@ static void check_document(const char *path)
 			"| 0 | 2 | link (0, 1) |", "| 2 | 2 | medium", "| 4 | 6 | hardware address |", "| 10 | 2 | number of IPv6",
 			"| 12 | 20 | IPv4 address |", "| 32 | 20 | IPv4 mask", "| 52 | 20 | router |", "| 72 | 20 | name server |",
 			"| 92 | 80 | four IPv6 addresses |", "| 172 | 64 | host name", "| 236 | 64 | provider", "| 300 | 4 | capabilities |",
-			"| 304 | 4 | version |", "| 308 | 2 | sockets a client may have |",
+			"| 304 | 4 | version |", "| 308 | 2 | sockets a client may have |", "| 310 | 2 | how the IPv4 address was set",
 		};
 		for (i = 0; i < sizeof rows / sizeof rows[0]; i++) {
 			checks++;
@@ -205,6 +207,7 @@ static void check_info(void)
 	in.caps = LTCP_C_IPV4 | LTCP_C_TCP | LTCP_C_LISTEN;
 	in.version = 1;
 	in.maxsock = 16;
+	in.how = LTCP_HOW_HAND;
 	ltcp_put_info(o, &in);
 
 	CHECK(o[1] == 1 && o[3] == 2);
@@ -222,11 +225,12 @@ static void check_info(void)
 	CHECK(o[300] == 0 && o[301] == 0 && o[302] == 0 && o[303] == 0x85);
 	CHECK(o[307] == 1);
 	CHECK(o[308] == 0 && o[309] == 16);
-	CHECK(o[310] == 0xEE);
+	CHECK(o[310] == 0 && o[311] == 2);
+	CHECK(o[312] == 0xEE);
 
 	ltcp_get_info(o, &b);
 	CHECK(b.link == 1 && b.medium == 2 && b.n6 == 2 && b.maxsock == 16 && b.caps == in.caps);
-	CHECK(!strcmp(b.host, "lisa") && !strcmp(b.prov, "Riptide card 1"));
+	CHECK(!strcmp(b.host, "lisa") && !strcmp(b.prov, "Riptide card 1") && b.how == LTCP_HOW_HAND);
 	CHECK(b.v6[1].b[15] == 0x77 && b.dns.family == 6);
 }
 
@@ -245,7 +249,7 @@ static void check_strings(void)
 	ltcp_put_pstr(o, "abc", 64);
 	ltcp_get_pstr(o, s, 3);
 	CHECK(!strcmp(s, "ab"));
-	CHECK(!strcmp(ltcp_op_name(LTCP_MYADDR), "MYADDR") && !strcmp(ltcp_op_name(99), "?"));
+	CHECK(!strcmp(ltcp_op_name(LTCP_MYADDR), "MYADDR") && !strcmp(ltcp_op_name(LTCP_CONFIG), "CONFIG") && !strcmp(ltcp_op_name(99), "?"));
 	CHECK(!strcmp(ltcp_result_name(LTCP_NE_TOOBIG), "neTooBig") && !strcmp(ltcp_result_name(LTCP_NW_CLOSED), "nwClosed"));
 	CHECK(!strcmp(ltcp_result_name(LTCP_NE_NOPROV), "neNoProv") && !strcmp(ltcp_result_name(1), "?"));
 }

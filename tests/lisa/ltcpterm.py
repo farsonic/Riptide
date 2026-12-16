@@ -29,7 +29,7 @@ HEAD = '>IHHIHhHH6I'                # magic version op client seq result sock co
 
 OPS = dict(HELLO=1, BYE=2, INFO=3, SOCKET=4, BIND=5, LISTEN=6, ACCEPT=7, CONNECT=8, CONNNAME=9, SEND=10, RECV=11,
            SENDTO=12, RECVFROM=13, SHUTDOWN=14, CLOSE=15, STATE=16, POLL=17, SETOPT=18, GETOPT=19, LOOKUP=20,
-           FOUND=21, PING=22, PINGRES=23, SECURE=24, WAIT=25, MYADDR=26)
+           FOUND=21, PING=22, PINGRES=23, SECURE=24, WAIT=25, MYADDR=26, CONFIG=27)
 NW_WAIT, NW_CLOSED = -8650, -8651
 NE = dict(NOPROV=8601, VERS=8602, NOSOCK=8603, BADSOCK=8604, BADADDR=8605, REFUSED=8606, RESET=8607,
           TIMEOUT=8608, UNREACH=8609, NONAME=8610, NODNS=8611, INUSE=8612, NOTCONN=8613, SHUT=8614, NOCAP=8615,
@@ -234,7 +234,8 @@ def tests(prov, args):
     mask, router, dns = ans.data[32:52], ans.data[52:72], ans.data[72:92]
     host = ans.data[173:173 + ans.data[172]].decode('latin-1')
     pcaps, version, ms = struct.unpack('>IIH', ans.data[300:310])
-    check(ans.count == 310 and link == 1 and hw == bytes(int(x, 16) for x in args.mac.split(':')),
+    how = struct.unpack('>H', ans.data[310:312])[0]
+    check(ans.count == 312 and how == 1 and link == 1 and hw == bytes(int(x, 16) for x in args.mac.split(':')),
           'INFO: link %d, medium %d, hardware %s, host "%s"' % (link, medium, hw.hex(':'), host))
     check(addr_text(v4) == args.me + ':0' and addr_text(mask) == '255.255.255.0:0' and
           addr_text(router) == args.peer + ':0' and addr_text(dns) == args.peer + ':0',
@@ -468,6 +469,64 @@ def tests(prov, args):
     n6 = struct.unpack('>H', ans.data[10:12])[0]
     v6s = [addr_text(ans.data[92 + 20 * i:112 + 20 * i]) for i in range(n6)]
     check(any(v.startswith('[fe80:') for v in v6s), 'INFO later: the card\'s IPv6 addresses %s' % ', '.join(v6s))
+    # ---- CONFIG: the address by hand, and back to DHCP (16 December 2026) ----
+    def config(how, a, m, r, d):
+        return c.x('CONFIG', a=(how,), data=addr(a) + addr(m) + addr(r) + addr(d))
+
+    def info4():
+        i = c.x('INFO')
+        return (addr_text(i.data[12:32]), addr_text(i.data[32:52]), addr_text(i.data[52:72]),
+                addr_text(i.data[72:92]), struct.unpack('>H', i.data[310:312])[0])
+    check(caps & 0x800, 'HELLO offers ncConfig')
+    net = args.me.rsplit('.', 1)[0]
+    for bad in (('%s.60' % net, '255.0.255.0', args.peer, args.peer), ('%s.60' % net, '255.255.255.0', '10.9.9.9', ''),
+                ('%s.0' % net, '255.255.255.0', '', ''), ('%s.255' % net, '255.255.255.0', '', ''),
+                ('127.0.0.5', '255.0.0.0', '', ''), ('%s.60' % net, '255.255.255.255', '', '')):
+        ans = config(1, *bad)
+        check(ans.result == NE['BADADDR'], 'CONFIG by hand %s: %s' % ('/'.join(b or '-' for b in bad),
+                                                                     result_name(ans.result)))
+    check(info4()[0] == args.me + ':0', 'a refused CONFIG changes nothing')
+    ans = c.x('CONFIG', a=(1,), data=addr(args.me))
+    check(ans.result == NE['BADARG'], 'CONFIG by hand with one address: %s' % result_name(ans.result))
+    ans = c.x('CONFIG', a=(2,))
+    check(ans.result == NE['BADARG'], 'CONFIG 2: %s' % result_name(ans.result))
+    ans = config(1, '%s.60' % net, '255.255.255.0', args.peer, args.peer)
+    got = info4()
+    check(ans.result == 0 and got == ('%s.60:0' % net, '255.255.255.0:0', args.peer + ':0', args.peer + ':0', 2),
+          'CONFIG by hand: INFO %s' % ', '.join(map(str, got)))
+    s = c.x('SOCKET', a=(TCP, 4)).sock
+    c.x('CONNECT', sock=s, ad=addr(args.peer, 2327))
+    st = c.wait_state(s, (OPEN, FAILED))
+    ans = config(1, '%s.60' % net, '255.255.255.0', args.peer, args.peer)
+    c.send_all(s, b'still here')
+    check(ans.result == 0 and st[0] == OPEN and c.recv_n(s, 10) == b'still here',
+          'the same CONFIG again leaves a connection as it was')
+    c.x('CLOSE', sock=s)
+    q = c.x('PING', ad=addr(args.peer), a=(64,)).a[0]
+    ans = c.until('PINGRES', a=(q,))
+    check(ans.result == 0, 'PING %s from the address by hand: %s' % (args.peer, result_name(ans.result)))
+    q = c.x('LOOKUP', a=(4,), data=b'pc.lisa.test').a[0]
+    ans = c.until('FOUND', a=(q,))
+    check(ans.result == 0 and addr_text(ans.data[:20]) == args.peer + ':0', 'LOOKUP with the name server by hand: %s' %
+          result_name(ans.result))
+    ans = config(1, '%s.61' % net, '255.255.255.0', '', '')
+    got = info4()
+    check(ans.result == 0 and got == ('%s.61:0' % net, '255.255.255.0:0', '-:0', '-:0', 2),
+          'CONFIG by hand, no router, no name server: INFO %s' % ', '.join(map(str, got)))
+    ans = c.x('CONFIG', a=(0,))
+    end = time.time() + 20
+    while True:
+        got = info4()
+        if got[0] == args.me + ':0' or time.time() > end:
+            break
+        prov.pause()
+    check(ans.result == 0 and got == (args.me + ':0', '255.255.255.0:0', args.peer + ':0', args.peer + ':0', 1),
+          'CONFIG DHCP: INFO %s' % ', '.join(map(str, got)))
+    ans = c.x('CONFIG', a=(0,))
+    check(ans.result == 0 and info4()[0] == args.me + ':0', 'CONFIG DHCP while DHCP runs keeps the lease')
+    q = c.x('PING', ad=addr(args.peer), a=(64,)).a[0]
+    ans = c.until('PINGRES', a=(q,))
+    check(ans.result == 0, 'PING %s after DHCP again: %s' % (args.peer, result_name(ans.result)))
     # ---- what the provider does not have ----
     ans = c.x('WAIT', a=(100, 0))
     check(ans.result == NE['NOCAP'] and not caps & 512, 'WAIT without ncWait: %s' % result_name(ans.result))

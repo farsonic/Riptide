@@ -104,6 +104,7 @@ void ltcp_put_info(uint8_t *o, const struct ltcp_info *in)
 	ltcp_put32(o + 300, in->caps);
 	ltcp_put32(o + 304, in->version);
 	ltcp_put16(o + 308, in->maxsock);
+	ltcp_put16(o + 310, in->how);
 }
 
 void ltcp_get_info(const uint8_t *o, struct ltcp_info *in)
@@ -124,12 +125,13 @@ void ltcp_get_info(const uint8_t *o, struct ltcp_info *in)
 	in->caps = ltcp_get32(o + 300);
 	in->version = ltcp_get32(o + 304);
 	in->maxsock = ltcp_get16(o + 308);
+	in->how = ltcp_get16(o + 310);
 }
 
 static const char *const op_names[LTCP_OPS_END] = {
 	"?", "HELLO", "BYE", "INFO", "SOCKET", "BIND", "LISTEN", "ACCEPT", "CONNECT", "CONNNAME", "SEND",
 	"RECV", "SENDTO", "RECVFROM", "SHUTDOWN", "CLOSE", "STATE", "POLL", "SETOPT", "GETOPT", "LOOKUP",
-	"FOUND", "PING", "PINGRES", "SECURE", "WAIT", "MYADDR"
+	"FOUND", "PING", "PINGRES", "SECURE", "WAIT", "MYADDR", "CONFIG"
 };
 
 const char *ltcp_op_name(uint32_t op)

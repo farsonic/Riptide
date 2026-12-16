@@ -174,6 +174,10 @@ CONST
   { capabilities (NetStatus.caps) }
   ncIPv4 = 1;  ncIPv6 = 2;  ncTCP = 4;  ncUDP = 8;  ncDNS = 16;  ncByName = 32;
   ncEcho = 64; ncListen = 128; ncTLS = 256; ncWait = 512; ncLocal = 1024;
+  ncConfig = 2048;
+
+  { how the IPv4 address was set (NetStatus.how), and what NetConfig asks for }
+  nhUnknown = 0; nhDHCP = 1; nhHand = 2; nhSerial = 3;
 
   { warnings (negative) and errors (positive): section 7 }
   nwWait = -8650;  nwClosed = -8651;
@@ -204,6 +208,7 @@ TYPE
                 caps     : LONGINT;              { nc... bits }
                 version  : LONGINT;              { the provider's LisaTCP version: 1 }
                 maxSock  : INTEGER;              { sockets a client may have }
+                how      : INTEGER;              { nh...: how the IPv4 address was set }
               END;
   NetSock  = RECORD                              { NetState }
                state    : INTEGER;               { ns... }
@@ -217,6 +222,9 @@ TYPE
 PROCEDURE NetStart  (VAR err: INTEGER; progName: NetShort);
 PROCEDURE NetStop   (VAR err: INTEGER);
 PROCEDURE NetInfo   (VAR err: INTEGER; VAR st: NetStatus);
+{ the IPv4 address by DHCP (nhDHCP), or by hand (nhHand: address, mask, router, name server; family
+  nfNone for none), for every program on the provider }
+PROCEDURE NetConfig (VAR err: INTEGER; how: INTEGER; addr, mask, router, dns: NetAddr);
 
 { sockets }
 PROCEDURE NetSocket (VAR err: INTEGER; kind, family: INTEGER; VAR s: INTEGER);
@@ -277,7 +285,14 @@ letters (Riptide's `tests/lisa/names8.py` checks a listing).
 - **NetStop** closes every socket the program has and ends its client. Ending the program does the same
   (section 3, rule 4).
 - **NetInfo** fills a `NetStatus`. A program shows the address from it, or "no network" while `link` is
-  0 or there is no address.
+  0 or there is no address. `how` says where the IPv4 address came from: `nhDHCP`, `nhHand`, `nhSerial` (a
+  serial line's settings, section 11.2) or `nhUnknown` (no address, or a provider older than CONFIG).
+- **NetConfig** (16 December 2026) sets the provider's IPv4 address for every program on it: `nhDHCP`, or
+  `nhHand` with the address, the mask (8 to 30 bits), the router (in the address's network, or none) and the
+  name server (or none). A provider without `ncConfig` answers `neNoCap`, and so does a serial line, whose
+  addresses are its settings. A refused setting changes nothing (`neBadAddr`). It is meant for a settings
+  program such as Aurora68 Network; the address is not kept by the provider across its own restarts, which
+  is what the file of section 11.3 is for.
 
 ### 5.2 NetSocket, NetBind, NetListen, NetAccept
 
@@ -491,6 +506,7 @@ The provider answers every exchange before the transport returns it (T1, T2) or 
 | 24 | SECURE | sock; a0 flags; data: the server's name | nwWait while the handshake runs (state nsTLS) |
 | 25 | WAIT | a0 milliseconds; a1 the event count last seen | a1 the event count now (answered when it differs or the time is up) |
 | 26 | MYADDR | sock | addr |
+| 27 | CONFIG | a0 0 for DHCP, 1 by hand; data (by hand): address, mask, router, name server, 20 bytes each (family 0: none) | |
 
 **The event count** is a 32-bit number per client. The provider adds one whenever anything that POLL or
 STATE would show changes for one of the client's sockets or queries. POLL, and NetWait through it, need
@@ -516,6 +532,10 @@ All fields are big-endian. A field that is unknown is zero.
 | 300 | 4 | capabilities |
 | 304 | 4 | version |
 | 308 | 2 | sockets a client may have |
+| 310 | 2 | how the IPv4 address was set (0 unknown, 1 DHCP, 2 by hand, 3 a serial line's settings) |
+
+The record was 310 bytes until 16 December 2026; a provider older than CONFIG answers INFO with a count of
+310, and the library then gives `how` as 0.
 
 ## 9 Transports
 
@@ -828,6 +848,9 @@ stack names it `{Tnn}LisaTCP.n68` with its own tool number (Aurora68 Network: `{
 that when there is no plain `LisaTCP.n68`. Dragging the tool from a diskette to the ProFile then brings the
 stack along.
 
+**The serial line comes first** (16 December 2026). When `LisaTCP.slip` is there and on, NetStart does not
+try T1 and goes to the native provider, so that a Lisa with a card can still be set to use its serial port.
+
 **A clock.** Lisa OS's `Get_Time` gives whole seconds (its milliseconds are always 0), so timeouts and ping
 times measured with it were wrong on a Lisa that is not Aurora68's: ping said 0 ms and waited for ever for its
 second answer. The unit now takes Lisa OS's own millisecond counter (`Timer`, in the system library), and
@@ -849,6 +872,37 @@ PC by a small SLIP peer, with a line server and an SNTP server on the PC):
 
 Not run: Linux's own `slattach` (the peer was a SLIP framer of our own on a TUN, written to RFC 1055), a real
 Lisa, a 1 MB Lisa.
+
+### 11.3 An address by hand, 16 December 2026
+
+The owner asked for the network's settings to be a tool of their own: "a tool that just shows the IP address
+details from DHCP or allow static assignment and device, SLIP or Aurora NIC and another app for the terminal
+interactivity". The provider takes the address by CONFIG (section 8.1), and the settings are kept in a file
+beside `LisaTCP.slip`, `LisaTCP.addr`, seven big-endian longs:
+
+| Offset | Field |
+|---|---|
+| 0 | `'LADR'` |
+| 4 | version, 1 |
+| 8 | how: 1 DHCP, 2 by hand |
+| 12 | the IPv4 address |
+| 16 | the mask |
+| 20 | the router, or 0 |
+| 24 | the name server, or 0 |
+
+When it says "by hand" and the provider has `ncConfig`, NetStart sends CONFIG after HELLO. Every program does,
+because a native provider is each program's own stack; on a card the second and later CONFIGs that change
+nothing are taken without touching the interface. With no file, or "DHCP", NetStart sends nothing and the
+provider keeps what it has, which after its start is DHCP. A refused setting does not stop NetStart; the
+program finds the address missing in NetInfo, as it would on a network without DHCP.
+
+**Riptide** (`src/lisa/ltcp_prov.c`, `op_config`): by hand, the DHCP client is stopped (its lease released),
+the interface's IPv4 addresses and its default routes go, the address and mask are set, a static default route
+by the router is added, and the name servers are those given; DHCP again starts the client when it is not
+running, after taking away what was set by hand. A serial line answers `neNoCap`. Riptide's
+`tests/lisa/ltcp_run.sh` sets an address by hand on its TAP, pings and looks a name up with it, refuses six
+bad settings (a mask with a hole, a router outside the network, the network's first and last address, the
+loopback network, a mask of 32 bits) and goes back to DHCP.
 
 ## 12 Secure connections (optional)
 

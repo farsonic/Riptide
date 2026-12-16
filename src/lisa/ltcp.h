@@ -24,7 +24,7 @@
 #define LTCP_DATA_MIN   1024
 #define LTCP_DATA_MAX   4096
 #define LTCP_ADDR_BYTES 20
-#define LTCP_INFO_BYTES 310             /* the status record, section 8.2 */
+#define LTCP_INFO_BYTES 312             /* the status record, section 8.2 (310 before CONFIG) */
 #define LTCP_POLL_REC   12              /* one record of POLL's answer */
 
 /* header offsets (section 8) */
@@ -45,7 +45,7 @@ enum {
 	LTCP_HELLO = 1, LTCP_BYE, LTCP_INFO, LTCP_SOCKET, LTCP_BIND, LTCP_LISTEN, LTCP_ACCEPT, LTCP_CONNECT,
 	LTCP_CONNNAME, LTCP_SEND, LTCP_RECV, LTCP_SENDTO, LTCP_RECVFROM, LTCP_SHUTDOWN, LTCP_CLOSE, LTCP_STATE,
 	LTCP_POLL, LTCP_SETOPT, LTCP_GETOPT, LTCP_LOOKUP, LTCP_FOUND, LTCP_PING, LTCP_PINGRES, LTCP_SECURE,
-	LTCP_WAIT, LTCP_MYADDR, LTCP_OPS_END
+	LTCP_WAIT, LTCP_MYADDR, LTCP_CONFIG, LTCP_OPS_END
 };
 
 /* results (section 7): 0 done, positive errors, negative warnings */
@@ -96,6 +96,13 @@ enum { LTCP_O_NODELAY = 1, LTCP_O_KEEPAL, LTCP_O_RCVBUF, LTCP_O_SNDBUF, LTCP_O_L
 #define LTCP_C_TLS    0x0100
 #define LTCP_C_WAIT   0x0200
 #define LTCP_C_LOCAL  0x0400
+#define LTCP_C_CONFIG 0x0800
+
+/* CONFIG's a0, and how the IPv4 address was set (the status record's last field) */
+#define LTCP_HOW_UNKNOWN 0
+#define LTCP_HOW_DHCP    1
+#define LTCP_HOW_HAND    2
+#define LTCP_HOW_SERIAL  3
 
 /* an address on the wire: family, a flags byte (0), the port, 16 bytes (IPv4 in the first 4) */
 struct ltcp_addr {
@@ -128,6 +135,7 @@ struct ltcp_info {
 	char prov[64];
 	uint32_t caps, version;
 	uint16_t maxsock;
+	uint16_t how;                   /* LTCP_HOW_* (16 December 2026) */
 };
 
 static inline uint16_t ltcp_get16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }

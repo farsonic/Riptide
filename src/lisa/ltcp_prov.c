@@ -53,7 +53,7 @@
 #define LP_LOOK_MS  10000
 
 #define LP_CAPS (LTCP_C_IPV4 | LTCP_C_IPV6 | LTCP_C_TCP | LTCP_C_UDP | LTCP_C_DNS | LTCP_C_BYNAME | LTCP_C_ECHO | \
-                 LTCP_C_LISTEN)
+                 LTCP_C_LISTEN | LTCP_C_CONFIG)
 
 struct lp_sock {
 	u8  used, kind, fam;                /* fam: what SOCKET asked for, 0 (either), 4 or 6 */
@@ -533,6 +533,104 @@ static s16 op_hello(u8 *x, struct ltcp_msg *m, u32 room)
 	return 0;
 }
 
+/* the gateway of the interface's default route, or 0 */
+static u32 default_router(struct rt_netif *n)
+{
+	struct rt_route *r;
+
+	for (r = rt_route_list(); r; r = r->next)
+		if (r->dst == 0 && r->mask == 0 && r->netif == n && r->gateway)
+			return r->gateway;
+	return 0;
+}
+
+/* an IPv4 address from the data area (20 bytes at at), network order; 0 if it is none */
+static u32 data_v4(const u8 *x, u32 at, int *bad)
+{
+	struct ltcp_addr a;
+	u32 v;
+
+	ltcp_get_addr(x + LTCP_HEAD + at, &a);
+	if (a.family == LTCP_FAM_NONE)
+		return 0;
+	if (a.family != LTCP_FAM_IPV4)
+		*bad = 1;
+	memcpy(&v, a.b, 4);
+	return v;
+}
+
+/* CONFIG (16 December 2026, docs/LISATCP.md section 8.1): the card's IPv4 address by DHCP (a0 0) or by hand
+ * (a0 1; the data: address, mask, router, name server, 20 bytes each). For every client, as Aurora68 Network
+ * sets it; a serial line's addresses are its own settings, so neNoCap there. */
+static s16 op_config(u8 *x, struct ltcp_msg *m)
+{
+	struct rt_netif *n = card_nif();
+	struct rt_dhcp_info di;
+	u32 addr, mask, router, dns, host;
+	int bad = 0;
+
+	if (!n)
+		return LTCP_NE_NONET;
+	if (n->type == RT_IFT_PTP)
+		return LTCP_NE_NOCAP;
+	if (m->a[0] == 0) {
+		rt_lock();
+		if (rt_dhcp_get_info(n, &di) == RT_DHCPS_NONE) {
+			rt_route_delete_match(0, 0, 0, n, RT_RTF_STATIC);
+			rt_dns_clear_servers();
+			n->nalias = 0;
+			rt_netif_set_addr(n, 0, 0, 0);
+			rt_dhcp_start(n, NULL);
+			rt_route_changed();
+		}
+		rt_unlock();
+		return 0;
+	}
+	if (m->a[0] != 1)
+		return LTCP_NE_BADARG;
+	if (m->count < 4 * LTCP_ADDR_BYTES)
+		return LTCP_NE_BADARG;
+	addr = data_v4(x, 0, &bad);
+	mask = data_v4(x, 20, &bad);
+	router = data_v4(x, 40, &bad);
+	dns = data_v4(x, 60, &bad);
+	host = rt_ntohl(mask);
+	/* the mask: 8 to 30 ones from the top; the address: not the net's first or last, not 0, 127, D or E */
+	if (bad || !addr || !host || (host & (~host >> 1)) != 0 || (host & 0xff000000u) != 0xff000000u ||
+	    (host & 3u) != 0)
+		return LTCP_NE_BADADDR;
+	if ((addr & ~mask) == 0 || (addr & ~mask) == ~mask)
+		return LTCP_NE_BADADDR;
+	host = rt_ntohl(addr) >> 24;
+	if (host == 0 || host == 127 || host >= 224)
+		return LTCP_NE_BADADDR;
+	if (router && ((router & mask) != (addr & mask) || router == addr))
+		return LTCP_NE_BADADDR;
+	rt_lock();
+	if (rt_dhcp_get_info(n, &di) == RT_DHCPS_NONE && n->addr == addr && n->netmask == mask &&
+	    default_router(n) == router) {
+		u32 sv[2];
+		int k = rt_dns_get_servers(sv, 2);
+		if ((dns == 0 && k == 0) || (dns != 0 && k == 1 && sv[0] == dns)) {
+			rt_unlock();
+			return 0;               /* as it is already: each program's NetStart sends it (section 11.3) */
+		}
+	}
+	if (rt_dhcp_get_info(n, &di) != RT_DHCPS_NONE)
+		rt_dhcp_stop(n);
+	rt_route_delete_match(0, 0, 0, n, 0);
+	n->nalias = 0;
+	rt_netif_set_addr(n, addr, mask, 0);
+	if (router)
+		rt_route_add(0, 0, router, n, RT_RTF_UP | RT_RTF_GATEWAY | RT_RTF_STATIC, n->metric);
+	rt_dns_clear_servers();
+	if (dns)
+		rt_dns_add_server(dns);
+	rt_route_changed();
+	rt_unlock();
+	return 0;
+}
+
 static s16 op_info(u8 *x, struct ltcp_msg *m)
 {
 	struct ltcp_info in;
@@ -554,8 +652,14 @@ static s16 op_info(u8 *x, struct ltcp_msg *m)
 		if (n->type == RT_IFT_PTP) {
 			in.medium = 3;          /* a serial line (SLIP, 15 December 2026): the other end is the way out */
 			from_v4(n->dstaddr, &in.router);
-		} else if (rt_dhcp_get_info(n, &di) >= 0)
+			in.how = LTCP_HOW_SERIAL;
+		} else if (rt_dhcp_get_info(n, &di) != RT_DHCPS_NONE) {
 			from_v4(di.router, &in.router);
+			in.how = LTCP_HOW_DHCP;
+		} else {
+			from_v4(default_router(n), &in.router);
+			in.how = n->addr ? LTCP_HOW_HAND : LTCP_HOW_UNKNOWN;
+		}
 		k = rt_in6_addr_list(n, a6, 8);
 		for (i = 0; i < k && in.n6 < 4; i++)
 			if (!(a6[i].flags & (RT_IN6_IFF_TENTATIVE | RT_IN6_IFF_DUPLICATED)))
@@ -1105,6 +1209,7 @@ void ltcp_answer(u8 *x, u32 room)
 		m.count = 0;
 		break;
 	case LTCP_INFO:     r = op_info(x, &m); break;
+	case LTCP_CONFIG:   r = op_config(x, &m); m.count = 0; break;
 	case LTCP_SOCKET:   m.count = 0; r = op_socket(c, &m); break;
 	case LTCP_BIND:     m.count = 0; r = op_bind(s, &m); break;
 	case LTCP_LISTEN:
