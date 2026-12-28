@@ -673,6 +673,27 @@ static void test_res_send_small(void)
 	CHECK(rt_res_send(q, n, ans, 11) == -RT_NO_RECOVERY);
 }
 
+/* a chain of compression pointers, each to the one before: up to 128
+ * followed (a name has at most 127 labels), longer refused */
+static void test_pointer_chain(void)
+{
+	static u8 msg[12 + 5 + 2 * 300];
+	char out[256];
+	u32 next, i;
+
+	memset(msg, 0, sizeof(msg));
+	memcpy(msg + 12, "\003www\000", 5);
+	for (i = 0; i < 300; i++) {
+		u32 to = i ? 17 + 2 * (i - 1) : 12;
+		msg[17 + 2 * i] = (u8)(0xc0 | (to >> 8));
+		msg[18 + 2 * i] = (u8)to;
+	}
+	CHECK(dns_expand(msg, sizeof(msg), 17 + 2 * 127, out, sizeof(out), &next) == 0 &&
+	      !strcmp(out, "www") && next == 17 + 2 * 128);
+	CHECK(dns_expand(msg, sizeof(msg), 17 + 2 * 128, out, sizeof(out), &next) == -1);
+	CHECK(dns_expand(msg, sizeof(msg), 17 + 2 * 299, out, sizeof(out), &next) == -1);
+}
+
 int main(void)
 {
 	rt_lock();
@@ -688,6 +709,7 @@ int main(void)
 	test_config();
 	test_netdb();
 	test_res_send_small();
+	test_pointer_chain();
 	printf("t_dns_unit: %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }

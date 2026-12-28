@@ -610,7 +610,7 @@ int dns_expand_ex(const u8 *msg, u32 len, u32 off, char *out, u32 outlen, u32 *n
                   int lenient)
 {
 	u32 pos = off, olen = 0, limit = off, i;
-	int jumped = 0;
+	int jumped = 0, hops = 0;
 
 	if (outlen == 0)
 		return -1;
@@ -628,7 +628,11 @@ int dns_expand_ex(const u8 *msg, u32 len, u32 off, char *out, u32 outlen, u32 *n
 				*next = pos + 2;
 				jumped = 1;
 			}
-			if (ptr >= limit || ptr >= pos)
+			/* a name has at most 127 labels, so needs no more
+			 * pointers; a longer chain (thousands fit in a TCP or
+			 * mDNS message) cost each record that names its end
+			 * a walk of all of it */
+			if (ptr >= limit || ptr >= pos || ++hops > 128)
 				return -1;
 			limit = ptr;
 			pos = ptr;
