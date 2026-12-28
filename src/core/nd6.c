@@ -747,8 +747,8 @@ static void ra_input(struct rt_netif *nif, const struct rt_ip6hdr *ip6, const u8
 			int plen = opt[2];
 			u32 valid = rt_get_be32(opt + 4), prefl = rt_get_be32(opt + 8);
 			rt_in6_addr pfx;
-			if (plen > 128)
-				continue;
+			if (plen > 128 || plen == 0)
+				continue;       /* ::/0 is a router's, not a prefix */
 			memcpy(pfx.b, opt + 16, 16);
 			rt_in6_mask(&pfx, &pfx, plen);
 			if (rt_in6_is_linklocal(&pfx) || rt_in6_is_mcast(&pfx))
@@ -784,7 +784,7 @@ static void ra_input(struct rt_netif *nif, const struct rt_ip6hdr *ip6, const u8
 				if (lt)
 					rt_dns_add_server6(&ns, nif->index, lt, RT_DNS_SRC_RA);
 				else
-					rt_dns_remove_server6(&ns);
+					rt_dns_remove_learned6(&ns);
 			}
 		} else if (opt[0] == ND_OPT_DNSSL) {
 			dnssl_option(opt, ol);

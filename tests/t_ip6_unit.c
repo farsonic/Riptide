@@ -614,6 +614,76 @@ static void test_redirect(void)
 	flush(&eth0_cap);
 }
 
+static int has_server(const rt_in6_addr *a)
+{
+	rt_in6_addr sv[8];
+	int n, i;
+
+	rt_lock();
+	n = rt_dns_get_servers6(sv, NULL, NULL, 8);
+	rt_unlock();
+	for (i = 0; i < n && i < 8; i++)
+		if (rt_in6_eq(&sv[i], a))
+			return 1;
+	return 0;
+}
+
+/* an RA from another node (not even a router: lifetime 0) must not
+ * remove what the router gave or the user configured: its on-link
+ * prefix options touch only on-link routes, ::/0 is no prefix, and an
+ * RDNSS lifetime of 0 ends only learned servers */
+static void test_ra_other_node(void)
+{
+	struct rt_nexthop6 nh;
+	u8 m[200];
+	u32 n;
+
+	/* the router: a route for 2001:db8:99::/48 (Route Information) */
+	n = build_ra(m, 1800, 0, 0, NULL, 0, 0, 0, 0);
+	m[n] = 24; m[n + 1] = 2; m[n + 2] = 48;
+	rt_put_be32(m + n + 4, 1800);
+	memcpy(m + n + 8, P("2001:db8:99::")->b, 8);
+	n += 16;
+	deliver(&eth0, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(rt_dns_add_server6(P("2001:db8::5353"), 0, RT_IN6_INFINITE, RT_DNS_SRC_STATIC) == 0);
+	CHECK(rt_ip6_route(P("2001:db8:99::1"), NULL, &nh) == 0 && rt_in6_eq(&nh.nexthop, &rtr_ll));
+	rt_unlock();
+	/* the other node: prefixes 2001:db8:99::/48 and ::/0, on-link, valid
+	 * 0; RDNSS lifetime 0 for the configured server */
+	n = build_ra(m, 0, 0, 0, NULL, 0, 0, 0, 0);
+	m[n] = 3; m[n + 1] = 4; m[n + 2] = 48; m[n + 3] = 0x80;
+	memcpy(m + n + 16, P("2001:db8:99::")->b, 16);
+	n += 32;
+	m[n] = 3; m[n + 1] = 4; m[n + 2] = 0; m[n + 3] = 0x80;
+	n += 32;
+	m[n] = 25; m[n + 1] = 3;
+	memcpy(m + n + 8, P("2001:db8::5353")->b, 16);
+	n += 24;
+	deliver(&eth0, mkicmp(&peer_ll, P("ff02::1"), 255, m, n), peer_mac);
+	rt_lock();
+	CHECK(rt_ip6_route(P("2001:db8:99::1"), NULL, &nh) == 0 && rt_in6_eq(&nh.nexthop, &rtr_ll));
+	CHECK(rt_ip6_route(P("2001:db8:77::1"), NULL, &nh) == 0 && rt_in6_eq(&nh.nexthop, &rtr_ll));
+	rt_unlock();
+	CHECK(has_server(P("2001:db8::5353")));
+	/* the user can still remove it; the router's route goes with its own
+	 * lifetime 0 */
+	rt_lock();
+	rt_dns_remove_server6(P("2001:db8::5353"));
+	rt_unlock();
+	CHECK(!has_server(P("2001:db8::5353")));
+	n = build_ra(m, 1800, 0, 0, NULL, 0, 0, 0, 0);
+	m[n] = 24; m[n + 1] = 2; m[n + 2] = 48;
+	memcpy(m + n + 8, P("2001:db8:99::")->b, 8);
+	n += 16;
+	deliver(&eth0, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(rt_ip6_route(P("2001:db8:99::1"), NULL, &nh) == 0 && rt_in6_eq(&nh.nexthop, &rtr_ll) &&
+	      nh.flags & RT_RTF_GATEWAY);
+	rt_unlock();
+	flush(&eth0_cap);
+}
+
 /* a flood of router advertisements: each from another router with
  * another prefix; addresses, default routers and prefixes stay capped */
 static int count_autoconf(struct rt_netif *n)
@@ -2010,6 +2080,7 @@ int main(void)
 	test_bringup();
 	test_ra_slaac();
 	test_redirect();
+	test_ra_other_node();
 	test_neighbours();
 	test_dad_conflict();
 	test_gratuitous_na();

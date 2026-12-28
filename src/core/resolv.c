@@ -245,19 +245,33 @@ int rt_dns_add_server(u32 addr)
 	return rt_dns_add_server6(&a, 0, RT_IN6_INFINITE, RT_DNS_SRC_STATIC);
 }
 
-void rt_dns_remove_server6(const rt_in6_addr *a)
+static void remove_server6(const rt_in6_addr *a, int learned_only)
 {
 	int i, j;
 
 	for (i = 0; i < dns_nservers; i++) {
 		if (!rt_in6_eq(&dns_servers[i].addr, a))
 			continue;
+		if (learned_only && dns_servers[i].source == RT_DNS_SRC_STATIC)
+			return;
 		for (j = i; j + 1 < dns_nservers; j++)
 			dns_servers[j] = dns_servers[j + 1];
 		dns_nservers--;
 		neg_flush(1);
 		return;
 	}
+}
+
+void rt_dns_remove_server6(const rt_in6_addr *a)
+{
+	remove_server6(a, 0);
+}
+
+/* a learned server's lifetime ended (an RA's RDNSS lifetime 0): a
+ * configured one stays, as rt_dns_add_server6() keeps it */
+void rt_dns_remove_learned6(const rt_in6_addr *a)
+{
+	remove_server6(a, 1);
 }
 
 void rt_dns_remove_server(u32 addr)

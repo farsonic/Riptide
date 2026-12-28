@@ -254,17 +254,37 @@ static int ra_full(const struct rt_netif *nif, int dflt)
 	return n >= (dflt ? RA_MAX_ROUTERS : RA_MAX_ROUTES);
 }
 
+/* exactly this route: gw NULL means on-link, not any gateway (a prefix
+ * option must not touch the routes other routers gave) */
+static struct rt_route6 *ra_find(const rt_in6_addr *dst, int plen, const rt_in6_addr *gw,
+                                 const struct rt_netif *nif)
+{
+	struct rt_route6 *r;
+	rt_in6_addr d;
+
+	rt_in6_mask(&d, dst, plen);
+	for (r = r6_head; r; r = r->next) {
+		if (r->plen != plen || !rt_in6_eq(&r->dst, &d) || (r->flags & RT_RTF_PMTU) ||
+		    r->netif != nif)
+			continue;
+		if (gw ? (r->flags & RT_RTF_GATEWAY) && rt_in6_eq(&r->gateway, gw)
+		       : !(r->flags & RT_RTF_GATEWAY))
+			return r;
+	}
+	return NULL;
+}
+
 void route6_ra_update(const rt_in6_addr *dst, int plen, const rt_in6_addr *gw,
                       struct rt_netif *nif, u32 lifetime_s, s8 pref)
 {
-	struct rt_route6 *r = route6_find(dst, plen, gw, nif);
+	struct rt_route6 *r = ra_find(dst, plen, gw, nif);
 	u32 exp;
 
 	if (r && !(r->flags & RT_RTF_RA))
 		return;                  /* a configured route wins */
 	if (lifetime_s == 0) {
 		if (r)
-			rt_route6_delete(dst, plen, gw, nif, RT_RTF_RA);
+			rt_route6_remove(r);
 		return;
 	}
 	exp = lifetime_s == RT_IN6_INFINITE ? 0 : rt_ip6_seconds() + lifetime_s;
@@ -277,7 +297,7 @@ void route6_ra_update(const rt_in6_addr *dst, int plen, const rt_in6_addr *gw,
 		}
 		if (rt_route6_add(dst, plen, gw, nif, RT_RTF_RA, RA_METRIC) < 0)
 			return;
-		r = route6_find(dst, plen, gw, nif);
+		r = ra_find(dst, plen, gw, nif);
 		if (!r)
 			return;
 	}

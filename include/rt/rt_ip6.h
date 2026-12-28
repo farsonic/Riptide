@@ -325,6 +325,7 @@ extern struct rt_icmp6_stats rt_icmp6stat;
  * and DHCPv6 information (RFC 8415). Lock held. ---- */
 int  rt_dns_add_server6(const rt_in6_addr *a, u32 ifindex, u32 lifetime_s, int source);
 void rt_dns_remove_server6(const rt_in6_addr *a);
+void rt_dns_remove_learned6(const rt_in6_addr *a);   /* not a configured one */
 #define RT_DNS_SRC_STATIC 0
 #define RT_DNS_SRC_RA     1
 #define RT_DNS_SRC_DHCP6  2
