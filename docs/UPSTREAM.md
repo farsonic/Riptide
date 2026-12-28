@@ -106,6 +106,27 @@ otherwise; tests under `tests`.
 
 ## Review log
 
+### 2026-12-28, second pass (after 0.40 was packaged)
+
+**Reviewed up to:** the same releases and RFCs; the commits that the
+first pass's paths missed because they arrived through later merges
+(9cecd5856d2c, cafe142a7222). Nothing to take in.
+
+**Not relevant (one line each, do not re-check):**
+
+* 1c634da101e3 tcp_v6_err() looks the connection up with inet6_iif():
+  Linux's error path now uses the arrival interface as its receive path
+  does; Riptide's tcp_lookup_established() takes no interface in either
+  path, so they already agree (two connections to one link-local peer
+  and port pair on two interfaces would clash in both: a known limit).
+* a4a304f126da BPF syncookie helpers: no BPF.
+* 3ab5aae0eb60 conntrack defrag forwarding: no conntrack, no forwarding.
+* 322fe17ee64e, 173237d180cf RPL source routing header (unclone, csum)
+  and 47f89dfc930b SRv6 Hop Limit checksum: a host processes no routing
+  header type (ip6.c refuses segments left).
+* 098c4ae912cd, b9fe7a5d3164 ICMP/ICMPv6 errors quoting decrypted
+  payload: no IPsec.
+
 ### 2026-12-28 (branch p30-upstream, for 0.40)
 
 **Reviewed up to:** Linux v7.4 (released) and commits to 2026-12-12 on

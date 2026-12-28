@@ -22,13 +22,13 @@ linux-igmp	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/l
 linux-route6	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv6/route.c	2026-12-11	route6.c (RIOs, PMTU, redirects)
 linux-reassembly	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv6/reassembly.c	2026-11-19	ip6_frag.c, ip_frag.c
 linux-arp	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/arp.c	2026-11-17	arp.c
-linux-tcp_ipv6	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv6/tcp_ipv6.c	2026-12-05	tcp_ipv6.c (IPv6 demux and ICMPv6 errors: tcp_input.c)
+linux-tcp_ipv6	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv6/tcp_ipv6.c	2026-12-11	tcp_ipv6.c (IPv6 demux and ICMPv6 errors: tcp_input.c)
 linux-tcp_cong	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/tcp_cong.c	2026-12-07	tcp_cong.c (Reno, AIMD helpers)
 linux-syncookies	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/syncookies.c	2026-12-01	syncookies.c (tcp_minisocks.c cookies)
-linux-ip_fragment	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/ip_fragment.c	2026-11-24	ip_frag.c
-linux-exthdrs	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv6/exthdrs.c	2026-12-09	ip6.c extension headers
-linux-icmp	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/icmp.c	2026-12-07	icmp.c
-linux-icmp6	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv6/icmp.c	2026-12-07	icmp6.c
+linux-ip_fragment	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/ip_fragment.c	2026-11-27	ip_frag.c
+linux-exthdrs	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv6/exthdrs.c	2026-12-11	ip6.c extension headers
+linux-icmp	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/icmp.c	2026-12-11	icmp.c
+linux-icmp6	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv6/icmp.c	2026-12-11	icmp6.c
 linux-udp	linux-path	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/log/net/ipv4/udp.c	2026-12-07	udp.c
 lwn	manual	https://lwn.net/Kernel/Index/#Releases	7.4 merge window	merge window summaries (new sysctls, defaults)
 kernelnewbies	manual	https://kernelnewbies.org/LinuxChanges	7.4	per release networking changes
