@@ -105,10 +105,13 @@ static void mtup_forget(const struct tcp_sock *tp)
 void tcp_mtup_init(struct tcp_sock *tp)
 {
 	const struct mtup_entry *e;
-	u32 low;
+	u32 low, high;
 
 	tp->mtup_enabled = (u8)(sysctl_tcp_mtu_probing > 1);
-	tp->mtup_search_high = (u16)(tp->rx_opt.mss_clamp + TCP_HDR_LEN + tp->net_hlen);
+	high = (u32)tp->rx_opt.mss_clamp + TCP_HDR_LEN + tp->net_hlen;
+	/* a peer MSS near 65535 (any value is taken) once wrapped the u16
+	 * to a few bytes, and so mss_cache to 48 */
+	tp->mtup_search_high = (u16)(high > 65535u ? 65535u : high);
 	low = tcp_mss_to_mtu(tp, (u32)sysctl_tcp_base_mss);
 	tp->mtup_probe_size = 0;
 	tp->mtup_probe_ts = tcp_jiffies();

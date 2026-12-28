@@ -637,6 +637,29 @@ static void icmp_for(u8 type, u8 code, u32 info, u16 lport, u16 rport, u32 seq)
 	rt_unlock();
 }
 
+/* a peer MSS of 65535: the search range starts at the largest MTU, it
+ * does not wrap to a few bytes */
+static void test_mtup_big_mss(void)
+{
+	struct tcp_sock *tp = calloc(1, sizeof(*tp));
+	s32 old = sysctl_tcp_mtu_probing;
+
+	if (!tp)
+		return;
+	sysctl_tcp_mtu_probing = 2;
+	tp->rx_opt.mss_clamp = 65535;
+	tp->net_hlen = 20;
+	rt_in6_set_v4mapped(&tp->daddr, rt_htonl(PEER));
+	tcp_mtup_init(tp);
+	CHECK(tp->mtup_search_high == 65535 && tp->mtup_search_low >= 512 &&
+	      tp->mtup_search_low < tp->mtup_search_high);
+	tp->rx_opt.mss_clamp = 1460;
+	tcp_mtup_init(tp);
+	CHECK(tp->mtup_search_high == 1500);
+	sysctl_tcp_mtu_probing = old;
+	free(tp);
+}
+
 static void test_synack_icmp(void)
 {
 	static const struct { u8 type, code; u32 info; int ends; } c[] = {
@@ -708,6 +731,7 @@ int main(void)
 	test_acceptable_seq_wscale();
 	test_ack_of_iss();
 	test_synack_icmp();
+	test_mtup_big_mss();
 
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
