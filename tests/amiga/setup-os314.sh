@@ -1,35 +1,36 @@
 #!/bin/sh
-# Riptide - install AmigaOS 3.1.4 (and optionally Picasso96 RTG) into host
-# folders for the emulator tests, from your own copies of the disks.
-# See docs/DEVELOPMENT.md.
+# Riptide - install AmigaOS 3.1.4 (and optionally PrismRTG for a Picasso II)
+# into host folders for the emulator tests, from your own copies of the
+# disks. See docs/DEVELOPMENT.md.
 #
-#   tests/amiga/setup-os314.sh ROM ADFDIR [Picasso96.lha]
+#   tests/amiga/setup-os314.sh ROM ADFDIR [PrismRTG.lha Picasso96.lha]
 #
 #   ROM      an A1200 Kickstart 3.1.4 image (46.143)
 #   ADFDIR   Workbench3_1_4.adf, Install3_1_4.adf, Extras3_1_4.adf,
 #            Storage3_1_4.adf, Fonts.adf and Locale.adf (names may have a
 #            prefix, as uploads do)
-#   Picasso96.lha   Picasso96 3.6 (iComp's archive); optional
+#   PrismRTG.lha    PrismRTG (0.3.6 or later), the RTG system
+#   Picasso96.lha   iComp's Picasso96 3.6: only its Picasso II board driver
+#                   (PicassoII.card, CirrusGD542X.chip) is used
 #
 # It makes, in OS314 (default /root/amiga-os314, what tests/amiga/ks314.sh
 # expects):
 #   rom/kick.a1200.46.143     the ROM
 #   adf/<disk>/               each disk unpacked (xdftool)
 #   system/                   an installed Workbench 3.1.4 (KS314_SYS)
-#   system-rtg/               the same with Picasso96 for a Picasso II,
-#                             settings attached, Workbench on
-#                             PicassoII:1024x768 8bit (with the archive)
+#   system-rtg/               the same with PrismRTG, installed by its own
+#                             installer, and Workbench on the Picasso II at
+#                             1024x768 in 256 colours
 #   copperline/wb314.toml, wb314-rtg.toml   Copperline configurations
 #
 # The ROM, the disks and Picasso96 are copyrighted: they stay in OS314 and
 # never go into the Riptide tree or a package.
 # Needs: xdftool (pip install amitools), lhasa, python3; copperline on PATH
-# (or COPPERLINE=) to attach the Picasso96 settings, which is done by
-# booting the RTG system once.
+# (or COPPERLINE=) for the RTG system: PrismRTG-Install runs in one boot.
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
 [ $# -ge 2 ] || { sed -n '2,/^# SPDX/p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
-ROM=$1 ADFDIR=$2 P96=${3:-}
+ROM=$1 ADFDIR=$2 PRISM=${3:-} P96=${4:-}
 OS314=${OS314:-/root/amiga-os314}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 COPPERLINE=${COPPERLINE:-$(command -v copperline || true)}
@@ -70,24 +71,24 @@ volume = "System"
 bootpri = 6
 EOF
 
-[ -n "$P96" ] || { say "no Picasso96 archive: done"; exit 0; }
+[ -n "$PRISM" ] || { say "no PrismRTG archive: done"; exit 0; }
+[ -n "$P96" ] || { say "PrismRTG needs Picasso96.lha for the Picasso II driver"; exit 1; }
+[ -n "$COPPERLINE" ] || { say "the RTG system needs copperline (PrismRTG-Install runs on the Amiga)"; exit 1; }
 
-say "Picasso96 -> $OS314/system-rtg"
+say "PrismRTG -> $OS314/system-rtg"
 R=$OS314/system-rtg
-rm -rf "$R" "$OS314/p96"; cp -R "$S" "$R"
-mkdir -p "$OS314/p96" && (cd "$OS314/p96" && lhasa xq "$P96")
+rm -rf "$R" "$OS314/p96" "$OS314/prism"; cp -R "$S" "$R"
+mkdir -p "$OS314/p96" "$OS314/prism"
+(cd "$OS314/p96" && lhasa xq "$P96")
+(cd "$OS314/prism" && lhasa xq "$PRISM")
 P=$OS314/p96/Picasso96Install
-[ -f "$P/Libs/Picasso96/rtg.library" ] || { say "not the Picasso96 archive expected"; exit 1; }
-mkdir -p "$R/Libs/Picasso96" "$R/Tools/P96" "$R/out"
-cp "$P/Libs/Picasso96API.library" "$R/Libs/"
-cp "$P"/Libs/Picasso96/rtg.library "$P"/Libs/Picasso96/emulation.library \
-   "$P"/Libs/Picasso96/PicassoII.card "$P"/Libs/Picasso96/CirrusGD542X.chip "$R/Libs/Picasso96/"
-cp "$P/devs/monitors/Picasso96" "$R/Devs/Monitors/PicassoII"
-python3 "$REPO/tools/mkicon.py" tool "$R/Devs/Monitors/PicassoII.info" --tooltype IgnoreMask=Yes \
-	--tooltype SettingsFile=SYS:Devs/Picasso96Settings --tooltype BoardType=PicassoII >/dev/null
-cp "$P/devs/Picasso96Settings.31" "$R/Devs/Picasso96Settings"
-cp "$P"/prefs/Picasso96Mode "$P"/prefs/Picasso96Mode.info "$P"/prefs/P96Prefs "$P"/prefs/P96Prefs.info "$R/Prefs/"
-cp "$P/picasso96/debug/CheckBoards" "$P/picasso96/AttachSettings" "$R/Tools/P96/"
+[ -f "$P/Libs/Picasso96/PicassoII.card" ] || { say "not the Picasso96 archive expected"; exit 1; }
+[ -f "$OS314/prism/PrismRTG/PrismRTG-Install" ] || { say "not the PrismRTG archive expected"; exit 1; }
+# the board driver, where PrismRTG looks for it (LIBS:Picasso96); nothing
+# else of Picasso96
+mkdir -p "$R/Libs/Picasso96" "$R/out"
+cp "$P/Libs/Picasso96/PicassoII.card" "$P/Libs/Picasso96/CirrusGD542X.chip" "$R/Libs/Picasso96/"
+cp -R "$OS314/prism/PrismRTG" "$R/out/PrismRTG"
 
 # Copperline: a Picasso II (Zorro II); 8 MB Fast RAM would leave no Zorro II
 # space for its 2 MB of video memory, so 4 MB
@@ -106,23 +107,22 @@ volume = "System"
 bootpri = 6
 EOF
 
-# The settings file has no board until AttachSettings gives it one (the
-# monitor driver then finds no modes): boot once to run it
-if [ -n "$COPPERLINE" ]; then
-	say "attaching the Picasso96 settings (one boot)"
-	echo 'SYS:Tools/P96/AttachSettings PicassoII 0 SYS:Devs/Picasso96Settings >SYS:out/attach.txt' >"$R/S/User-Startup"
-	(cd "$OS314/copperline" && timeout 300 "$COPPERLINE" --config wb314-rtg.toml --noaudio \
-		--screenshot-after 25 "$OS314/copperline/attach.png" >"$OS314/copperline/attach.log" 2>&1) || true
-	rm -f "$R/S/User-Startup"
-	grep -q 'Set: PicassoII' "$R/out/attach.txt" 2>/dev/null ||
-		{ say "AttachSettings did not run: see $OS314/copperline/attach.log"; exit 1; }
-else
-	say "no copperline: boot system-rtg once with AttachSettings (see docs/DEVELOPMENT.md)"
-fi
+say "running PrismRTG-Install on the Amiga (one boot)"
+printf 'CD SYS:out/PrismRTG\nPrismRTG-Install >SYS:out/install.txt\nCD SYS:\n' >"$R/S/User-Startup"
+(cd "$OS314/copperline" && timeout 300 "$COPPERLINE" --config wb314-rtg.toml --noaudio \
+	--screenshot-after 25 "$OS314/copperline/install.png" >"$OS314/copperline/install.log" 2>&1) || true
+grep -q '^Done' "$R/out/install.txt" 2>/dev/null ||
+	{ say "PrismRTG-Install did not finish: see $R/out/install.txt"; exit 1; }
+rm -rf "$R/out/PrismRTG"
+# PrismRTG 0.3.6's AutoMode picks 1280x720 in 24-bit (2.7 MB) on a board
+# with 2 MB, and Workbench stays on the chipset: leave its block out and
+# choose the mode here instead
+printf 'C:CardInfo >SYS:out/cardinfo.txt\n' >"$R/S/User-Startup"
 
-# Workbench on PicassoII:1024x768 8bit (mode ID 0x50031000, as ScreenMode
-# saves it): an IFF PREF file with PRHD and an SCRM chunk
+# Workbench on the card at 1024x768, 8 bits (mode ID 0x50031000 as PrismRTG
+# numbers it): an IFF PREF file with PRHD and an SCRM chunk
 mkdir -p "$R/Prefs/Env-Archive/Sys"
-printf 'FORM\000\000\0006PREFPRHD\000\000\000\006\000\000\000\000\000\000SCRM\000\000\000\034\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\120\003\020\000\377\377\377\377\000\002\000\001' \
-	>"$R/Prefs/Env-Archive/Sys/ScreenMode.prefs"
+rm -f "$R/Prefs/Env-Archive/Sys/ScreenMode.prefs"
+printf 'FORM\000\000\0006PREFPRHD\000\000\000\006\000\000\000\000\000\000SCRM\000\000\000\034\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\120\003\020\000\004\000\003\000\000\010\000\001' \
+	>"$R/Prefs/Env-Archive/Sys/screenmode.prefs"
 say "done"

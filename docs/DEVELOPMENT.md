@@ -93,15 +93,16 @@ The FS-UAE tests and their variables are listed in AMIGA.md
 ("Tests"). Those named `run_fsuae_ks314_*` and `tests/amiga/ks314.sh`
 need the installed Workbench below and skip without it.
 
-### AmigaOS 3.1.4 and Picasso96: `tests/amiga/setup-os314.sh`
+### AmigaOS 3.1.4 and PrismRTG: `tests/amiga/setup-os314.sh`
 
 You need your own copies of the A1200 Kickstart 3.1.4 (46.143), the six
-Workbench 3.1.4 disks and, for RTG, iComp's `Picasso96.lha` (3.6). They
-are copyrighted: they live outside the tree (default `/root/amiga-os314`,
-`OS314=` to change) and never go into git or a package.
+Workbench 3.1.4 disks and, for RTG, `PrismRTG.lha` (0.3.6) plus iComp's
+`Picasso96.lha` (3.6) for its Picasso II board driver. The ROM, the disks
+and Picasso96 are copyrighted: they live outside the tree (default
+`/root/amiga-os314`, `OS314=` to change) and never go into git or a package.
 
 ```
-tests/amiga/setup-os314.sh kick.a1200.46.143 ADFDIR [Picasso96.lha]
+tests/amiga/setup-os314.sh kick.a1200.46.143 ADFDIR [PrismRTG.lha Picasso96.lha]
 ```
 
 It unpacks each disk with `xdftool` and installs what Install3.1.4 would on
@@ -112,33 +113,41 @@ and Locale, and `Update/Startup-HardDrive` as `S:Startup-Sequence`. Then:
 | Folder | Contents |
 |---|---|
 | `system/` | Workbench 3.1.4 (`KS314_SYS` of the FS-UAE tests) |
-| `system-rtg/` | the same plus Picasso96 for a Picasso II, booting to Workbench on `PicassoII:1024x768 8bit` |
+| `system-rtg/` | the same plus PrismRTG, booting to Workbench on the Picasso II at 1024x768, 256 colours |
 | `copperline/wb314.toml`, `wb314-rtg.toml` | Copperline configurations (A1200, the folder as `System:`) |
 
-The Picasso96 part, done by hand as `InstallPicasso96` would:
-`Picasso96API.library`; `rtg.library`, `emulation.library`,
-`PicassoII.card` and `CirrusGD542X.chip` in `LIBS:Picasso96/`; the monitor
-driver as `DEVS:Monitors/PicassoII` with tool types `BoardType=PicassoII`,
-`SettingsFile=SYS:Devs/Picasso96Settings`, `IgnoreMask=Yes`;
-`Picasso96Settings.31` as the settings; `Picasso96Mode`, `P96Prefs`;
-`CheckBoards` and `AttachSettings` in `SYS:Tools/P96/`.
+The RTG system is PrismRTG, our own. It drives the board through the
+board's existing `.card` driver, so from Picasso96 only `PicassoII.card` and
+`CirrusGD542X.chip` go into `LIBS:Picasso96/`: no `rtg.library`, no
+Picasso96 monitor, settings or API library. The script then boots the
+system once with `PrismRTG-Install` in `S:User-Startup`, so Prism's own
+installer puts in `DEVS:Monitors/PrismRTG`, `C:CardInfo`, `C:AutoMode`,
+`SYS:Prefs/PrismRTG`, `SYS:Prefs/Screens` and the `.buffer` drivers (its
+report: `SYS:out/install.txt`). Every boot after that writes `C:CardInfo`'s
+report to `SYS:out/cardinfo.txt`: the driver, the 10 resolutions, the
+pixel formats, the Workbench screen and Prism's log.
 
 Things found on the way:
 
 * **Zorro II space.** With 8 MB Fast RAM the 8 MB Zorro II area is full and
   Kickstart's expansion diagnostic says "Picasso II VRAM Disabled": the
   RTG configuration uses 4 MB Fast RAM.
-* **Attach the settings.** The settings file comes with no board, and the
-  monitor driver then adds no modes (ScreenMode shows only PAL). The script
-  boots the RTG system once with `AttachSettings PicassoII 0
-  SYS:Devs/Picasso96Settings` in `S:User-Startup` (output in
-  `SYS:out/attach.txt`, "Set: PicassoII"). Without Copperline, do that
-  boot yourself.
-* **The screen mode** is written as ScreenMode saves it
-  (`ENVARC:Sys/ScreenMode.prefs`, mode ID 0x50031000). It is interlaced at
-  31 kHz, and Copperline's native screenshots show one field: 1024x384.
-* `CheckBoards` (in `SYS:Tools/P96`) shows the board: PicassoII, GD542X,
-  registers at 0xEB0000, memory at 0x600000, 2 MB.
+* **AutoMode (PrismRTG 0.3.6) picks a mode that does not fit.** At the
+  first boot it saves 1280x720 in 24-bit (`$50041303`, 2.76 MB) on a board
+  with 2 MB (2,064,384 bytes), and Workbench stays on the chipset screen,
+  boot after boot. The script leaves the `C:AutoMode CONFIRM` block out of
+  `S:User-Startup` and writes the mode itself:
+  `ENVARC:Sys/screenmode.prefs`, mode `$50031000`, 1024x768, depth 8.
+  AutoMode should only offer modes that fit the board's memory.
+* **Better than Picasso96 here:** Picasso96's 1024x768 mode was interlaced
+  at 31 kHz (Copperline's capture showed one 1024x384 field); PrismRTG's is
+  not (1024x768 captures).
+* Prism's mode list comes from standard timings ("the driver left the list
+  to the host"), so it offers modes a Picasso II cannot show in every
+  depth, such as 1600x1200 in 16 bits. A Picasso II board driver of our
+  own, written clean-room from the documented board-driver interface and
+  the Cirrus GD542x data sheet (never from Picasso96's code), would remove
+  the last Picasso96 file and could give Prism the board's real limits.
 
 ### Copperline
 
