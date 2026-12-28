@@ -85,9 +85,9 @@ otherwise; tests under `tests`.
 | 8305 | Happy Eyeballs v2 | happy.c, resolv.c | t_ip6_unit, t_ip_tap | full | |
 | 4330, 5905 | SNTP / NTP client mode | ntp.c | t_ntp_tun, t_netsvc_unit | partial | step only (AmigaOS cannot slew) |
 | 8439 | ChaCha20 (RNG) | random.c | t_random_unit | full | |
-| 9293 (793), 896, 5961 | TCP, Nagle, blind attacks | tcp_*.c | t_tcp_unit, t_tcp_loop, t_tcp_edge_unit | full | challenge ACKs incl. SYN-RECEIVED and ACK > SND.NXT |
+| 9293 (793), 896, 5961 | TCP, Nagle, blind attacks | tcp_*.c | t_tcp_unit, t_tcp_loop, t_tcp_edge_unit | full | challenge ACKs incl. SYN-RECEIVED, ACK > SND.NXT and old ACKs beyond the bytes ACKed (ISS) |
 | 7323 | Timestamps, window scaling | tcp_input.c, tcp_main.c | t_tcp_unit, t_tcp_edge_unit | full | offsets per 4-tuple |
-| 6298 | RTO | tcp_input.c, tcp_timer.c | t_tcp_wire | full | |
+| 6298 | RTO | tcp_input.c, tcp_timer.c | t_tcp_wire, t_tcp_edge_unit | full | samples clamped to 120 s; RTO never 0 |
 | 5681, 6582 | Congestion control, NewReno | tcp_recovery.c | t_tcp_wire, t_tcp_edge_unit | full | |
 | 2018, 2883, 6675 | SACK, D-SACK, SACK recovery | tcp_recovery.c | t_tcp_wire | full | |
 | 5682 | F-RTO | tcp_recovery.c | t_tcp_wire | full | |
@@ -105,6 +105,70 @@ otherwise; tests under `tests`.
 | 8781, 9872, 6877 | PREF64 discovery, CLAT | — | — | not done | see open items |
 
 ## Review log
+
+### 2026-12-28 (branch p30-upstream, for 0.40)
+
+**Reviewed up to:** Linux v7.4 (released) and commits to 2026-12-12 on
+the paths in `tools/upstreams.tsv` (now also tcp_ipv6.c, tcp_cong.c,
+syncookies.c, ip_fragment.c, exthdrs.c, icmp.c of IPv4 and IPv6, udp.c);
+RFCs up to 10107 (10104-10106 not yet published); RFC errata submitted
+from 2026-11-01 for the RFCs in the table; IANA TCP, DHCP, DHCPv6,
+ICMPv6 and special-address registries (updates to 2026-12-18); Kernel
+Newbies' Linux 7.4 page.
+
+**Taken in:**
+
+| Change | Upstream | Commit |
+|---|---|---|
+| RTT samples clamped to 120 s (send and receive estimators), none from a TSecr older than 120 s, RTO never 0 | Linux fa472d53d9b7, f22d5042faa6, 3d7d0b7b0471, 1b91d9c09aa7, 5d2a5ad03677 | 40fb6fc |
+| ACK sequence rounding uses the peer's window scale | Linux 16b0459c5be9 | 9339d8e |
+| Old ACKs only as far back as the bytes ACKed; ACK of the ISS gets a challenge ACK | Linux 3d501dd326fb, a25df726c715 (RFC 5961 5.2) | 1dc3c59 |
+| ICMP errors (not "fragmentation needed") end a pending passive open | Linux ad7facefcdf1 (RFC 5461 4.1) | 7c2b504 |
+
+Tests: `t_tcp_edge_unit` (cases `test_rtt_clamps`,
+`test_acceptable_seq_wscale`, `test_ack_of_iss`, `test_synack_icmp`; 10
+checks fail on the old code).
+
+**Already in (checked, nothing to do):** 6bde47e9c04a (MTU probing set
+up before the first MSS sync: `tcp_mtup_init()` precedes `tcp_sync_mss()`
+in both setup paths); 9f2264b0730a (SYN-ACK backoff shift: Riptide caps
+the shift at 7 and compares a u32 counter); 19727ac1afda
+(`tcp_cong_avoid_ai()` with w 0: already treated as 1); bef93023805f
+(Fast Open blackhole time: the sysctl is capped at 86400 s and the
+doubling at 64, no wrap in u32 seconds); 71fd3a0dd8ec (prefix route of
+an address with infinite lifetime: Riptide keeps "infinite" as 0 =
+forever, never multiplies it); 6d6bdc1b943c (MLD QRV: 3 bits from the
+query, stored in a u8); 7382c17cf306 (unreadable urgent byte: Riptide's
+buffers are contiguous, the read cannot fail). From before the last review's
+boundary dates, not recorded then: 1c46780dec48 (no coalescing after a
+FIN: the out-of-order queue already refuses it, the reader's queue holds
+payload only); c1df9c0c0536 (MTU probe size overflow: reordering is
+capped at 300, no route metric sets it).
+
+**Not relevant (one line each, do not re-check):**
+
+* Linux tcp_collapse() series (0a3f65cdf433 ... 16f67342f619),
+  TCPRcvCollapseSkipped, drop reasons, MEMCG accounting: skb memory
+  internals.
+* Linux GTSM/IP_MINTTL fixes (9fdd3fac63fb, 817b41f5ebaf, d988860c9329):
+  Riptide has no IP_MINTTL/IPV6_MINHOPCOUNT.
+* Linux a5da643d2a8a (IP_PMTUDISC_INTERFACE vs ICMP): Riptide has no
+  per-socket PMTU discovery modes.
+* Linux 7e11cfaed2bd, 5fa1d7b4f529, f46dd14ffd96, 431f957cb67c,
+  e50436deae92, lookup/refcount fixes: SMP races, listener backlog,
+  zerocopy, CA module refcounts.
+* Linux a315bda185d4 (passive TFO and the blackhole check): Riptide's
+  Fast Open is client only.
+* Linux 3c6e29760c13 (PSP overhead), MPTCP, BPF, AccECN syncookie init,
+  devmem, RPL/SRv6/CALIPSO/Home Address, UDP GSO, IPv6 forwarding and
+  VRF, nexthop objects, route serials, IGMP source-filter RCU: not in a
+  host stack this size.
+* Linux 7.4 TCP ROCCET congestion control: for cellular links; CUBIC and
+  LEDBAT cover Amiga and Mac links.
+* RFC 10103 (SCITT), 10107 (text in RFCs); IANA TCP experiment ID 0x4349
+  (TCP-CID, experimental); RFC 9776 errata 9297 and 9382 (editorial).
+
+**Open items:** unchanged from 2026-12-02 (table below).
 
 ### 2026-12-02 (branch p29-upstream)
 
