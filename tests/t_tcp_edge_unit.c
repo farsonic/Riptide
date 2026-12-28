@@ -24,7 +24,10 @@
  *     SND.NXT carry SND.NXT: the rounding allowed is the peer's scale,
  *     not ours (Linux 16b0459c5be9);
  *   - an old ACK is acceptable only as far back as data was ACKed: one
- *     of our ISS gets a challenge ACK (Linux 3d501dd326fb, a25df726c715).
+ *     of our ISS gets a challenge ACK (Linux 3d501dd326fb, a25df726c715);
+ *   - an ICMP error for a SYN-ACK ends that passive open, soft errors
+ *     too, but "fragmentation needed" does not (RFC 5461 4.1; Linux
+ *     ad7facefcdf1).
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include "t_tcp_common.h"
@@ -601,6 +604,81 @@ static void test_ack_of_iss(void)
 	close_fd(fd);
 }
 
+/* SYN from rport to the listener on lport; returns our SYN-ACK's ISN */
+static u32 synack_for(u16 rport, u16 lport)
+{
+	struct seg s;
+	u32 isn = 0;
+
+	inject(rport, lport, F_SYN, PEER_ISN, 0, 0, 0, 0, 0);
+	advance(1);
+	while (take(&s))
+		if ((s.flags & (F_SYN | F_ACK)) == (F_SYN | F_ACK) && s.dport == rport)
+			isn = s.seq;
+	return isn;
+}
+
+static void icmp_for(u8 type, u8 code, u32 info, u16 lport, u16 rport, u32 seq)
+{
+	u8 q[28];
+	struct rt_iphdr *ip = (struct rt_iphdr *)q;
+
+	memset(q, 0, sizeof(q));
+	ip->ver_ihl = 0x45;
+	ip->protocol = RT_IPPROTO_TCP;
+	ip->ttl = 64;
+	ip->saddr = rt_htonl(ME);
+	ip->daddr = rt_htonl(PEER);
+	rt_put_be16(q + 20, lport);
+	rt_put_be16(q + 22, rport);
+	rt_put_be32(q + 24, seq);
+	rt_lock();
+	rt_tcp_icmp_error(type, code, info, ip, sizeof(q));
+	rt_unlock();
+}
+
+static void test_synack_icmp(void)
+{
+	static const struct { u8 type, code; u32 info; int ends; } c[] = {
+		{ RT_ICMP_UNREACH, RT_ICMP_UNREACH_HOST, 0, 1 },
+		{ RT_ICMP_TIMXCEED, 0, 0, 1 },
+		{ RT_ICMP_UNREACH, RT_ICMP_UNREACH_NEEDFRAG, 1280, 0 },
+	};
+	struct rt_sockaddr_in a = t_sa(ME, 9110);
+	struct seg s;
+	u32 i, isn;
+	int lfd, fd, again;
+
+	lfd = rt_api_socket(&ctx, RT_AF_INET, RT_SOCK_STREAM, 0);
+	CHECK(lfd >= 0);
+	t_set_nbio(&ctx, lfd, 1);
+	CHECK(rt_api_bind(&ctx, lfd, &a, sizeof(a)) == 0);
+	CHECK(rt_api_listen(&ctx, lfd, 4) == 0);
+	drain();
+	for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+		u16 rport = (u16)(40010 + i);
+
+		isn = synack_for(rport, 9110);
+		CHECK(isn != 0);
+		icmp_for(c[i].type, c[i].code, c[i].info, 9110, rport, isn);
+		advance(1500);
+		again = 0;
+		while (take(&s))
+			again += (s.flags & F_SYN) && s.dport == rport;
+		CHECKV(again == !c[i].ends, "case %u: %d SYN-ACKs again", i, again);
+		inject(rport, 9110, F_ACK, PEER_ISN + 1, isn + 1, 0, 0, 0, 0);
+		advance(1);
+		drain();
+		fd = rt_api_accept(&ctx, lfd, NULL, NULL);
+		CHECKV((fd >= 0) == !c[i].ends, "case %u: accept %d", i, fd);
+		if (fd >= 0)
+			close_fd(fd);
+	}
+	rt_api_close(&ctx, lfd);
+	advance(1);
+	drain();
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -629,6 +707,7 @@ int main(void)
 	test_rtt_clamps();
 	test_acceptable_seq_wscale();
 	test_ack_of_iss();
+	test_synack_icmp();
 
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;

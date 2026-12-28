@@ -2111,14 +2111,18 @@ void rt_tcp_icmp_error(u8 type, u8 code, u32 info, const struct rt_iphdr *inner,
 	case RT_ICMP_SOURCEQUENCH:
 	case RT_ICMP_REDIRECT:
 		return;
+	/* req_abort: a pending passive open (SYN-ACK sent) ends on every
+	 * error but "fragmentation needed", as an own connection attempt
+	 * does on soft errors too (RFC 5461 4.1; Linux ad7facefcdf1) */
 	case RT_ICMP_PARAMPROB:
 		err = RT_ENOPROTOOPT;
 		fatal = 1;
+		req_abort = 1;
 		break;
 	case RT_ICMP_UNREACH:
 		if (code >= 16)
 			return;
-		req_abort = icmp_unreach_fatal[code];
+		req_abort = 1;
 		if (code == RT_ICMP_UNREACH_NEEDFRAG) {
 			if (info == 0)
 				return;
@@ -2131,6 +2135,7 @@ void rt_tcp_icmp_error(u8 type, u8 code, u32 info, const struct rt_iphdr *inner,
 		break;
 	case RT_ICMP_TIMXCEED:
 		err = RT_EHOSTUNREACH;
+		req_abort = 1;
 		break;
 	default:
 		return;
@@ -2176,7 +2181,7 @@ void rt_tcp_icmp6_error(u8 type, u8 code, u32 info, const struct rt_ip6hdr *inne
 			err = RT_EHOSTUNREACH;
 			break;
 		}
-		req_abort = fatal;
+		req_abort = 1;
 		break;
 	case RT_ICMP6_PARAM_PROB:
 		err = RT_ENOPROTOOPT;
@@ -2185,6 +2190,7 @@ void rt_tcp_icmp6_error(u8 type, u8 code, u32 info, const struct rt_ip6hdr *inne
 		break;
 	case RT_ICMP6_TIME_EXCEEDED:
 		err = RT_EHOSTUNREACH;
+		req_abort = 1;
 		break;
 	default:
 		return;
