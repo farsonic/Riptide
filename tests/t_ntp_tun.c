@@ -30,7 +30,7 @@ static int failures, checks;
 #define LINUX_IP 0x0a4f0101u
 #define BEHIND   3600
 
-static int nfd, dfd;
+static int nfd, dfd, dfd4 = -1;   /* dfd4: a name server at 10.79.1.4 */
 static volatile int stop, ntp_queries, dns_queries;
 
 static void ntp_stamp(u8 *p, const struct timeval *t)
@@ -67,12 +67,13 @@ static void ntp_reply(void)
 }
 
 /* time.test A 10.79.1.1, everything else NXDOMAIN */
-static void dns_reply(void)
+/* answers always leave from 10.79.1.1: for a query to .4 a spoof */
+static void dns_reply(int fd)
 {
 	struct sockaddr_in from;
 	socklen_t fl = sizeof(from);
 	u8 q[512];
-	ssize_t n = recvfrom(dfd, q, sizeof(q), 0, (struct sockaddr *)&from, &fl);
+	ssize_t n = recvfrom(fd, q, sizeof(q), 0, (struct sockaddr *)&from, &fl);
 	u32 p = 12;
 
 	if (n < 17)
@@ -106,13 +107,15 @@ static void dns_reply(void)
 static void *server_main(void *arg)
 {
 	while (!stop) {
-		struct pollfd pf[2] = { { nfd, POLLIN, 0 }, { dfd, POLLIN, 0 } };
-		if (poll(pf, 2, 100) <= 0)
+		struct pollfd pf[3] = { { nfd, POLLIN, 0 }, { dfd, POLLIN, 0 }, { dfd4, POLLIN, 0 } };
+		if (poll(pf, dfd4 >= 0 ? 3 : 2, 100) <= 0)
 			continue;
 		if (pf[0].revents & POLLIN)
 			ntp_reply();
 		if (pf[1].revents & POLLIN)
-			dns_reply();
+			dns_reply(dfd);
+		if (dfd4 >= 0 && (pf[2].revents & POLLIN))
+			dns_reply(dfd4);
 	}
 	return NULL;
 }
@@ -125,18 +128,23 @@ static int test_hook(u32 sec, u32 usec)
 	return 0;
 }
 
-static int udp_bind(u16 port)
+static int udp_bind_ip(u32 ip, u16 port)
 {
 	struct sockaddr_in sa;
 	int fd = socket(AF_INET, SOCK_DGRAM, 0);
 
 	memset(&sa, 0, sizeof(sa));
 	sa.sin_family = AF_INET;
-	sa.sin_addr.s_addr = rt_htonl(LINUX_IP);
+	sa.sin_addr.s_addr = rt_htonl(ip);
 	sa.sin_port = rt_htons(port);
 	if (fd < 0 || bind(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0)
 		return -1;
 	return fd;
+}
+
+static int udp_bind(u16 port)
+{
+	return udp_bind_ip(LINUX_IP, port);
 }
 
 static int cmd(const char *line, char *out, u32 len)
@@ -221,6 +229,24 @@ int main(void)
 	}
 	printf("%s\n", out);
 	CHECK(strstr(out, "last try: no valid answer") != NULL);
+
+	/* the name server is 10.79.1.4, the answer comes from .1 (anyone can
+	 * send from port 53): ignored, so no NTP query and no step */
+	snprintf(sh, sizeof(sh), "ip addr add 10.79.1.4/29 dev %s", name);
+	dfd4 = system(sh) == 0 ? udp_bind_ip(0x0a4f0104u, 53) : -1;
+	CHECK(dfd4 >= 0);
+	CHECK(cmd("nameserver del 10.79.1.1", out, sizeof(out)) == 0);
+	CHECK(cmd("nameserver 10.79.1.4", out, sizeof(out)) == 0);
+	CHECK(cmd("ntp step 0", out, sizeof(out)) == 0);
+	CHECK(cmd("ntp time.test", out, sizeof(out)) == 0);
+	{
+		int q0 = dns_queries, n0 = ntp_queries;
+		CHECK(cmd("ntp sync", out, sizeof(out)) == 0);
+		for (i = 0; i < 50 && dns_queries == q0; i++)
+			usleep(100000);
+		usleep(2000000);           /* a taken answer is followed at once */
+		CHECK(dns_queries > q0 && ntp_queries == n0 && hook_calls == 1);
+	}
 	cmd("ntp off", out, sizeof(out));
 
 	stop = 1;

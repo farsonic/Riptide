@@ -53,6 +53,7 @@ static struct {
 	u16 dns_type;
 	int dns_server;
 	u16 dns_id;
+	rt_in6_addr dns_addr;     /* the name server asked */
 	int naddr, addr_i;
 	rt_in6_addr addr[NTP_ADDRS];
 	char addr_name[NTP_ADDRS][64];
@@ -261,6 +262,7 @@ static void dns_send(void)
 		rt_timer_after(&ntp_timer, 0);
 		return;
 	}
+	ntp.dns_addr = sv[ntp.dns_server];
 	ntp.state = NS_DNS;
 	rt_timer_after(&ntp_timer, NTP_TIMEOUT_MS);
 }
@@ -327,6 +329,12 @@ static void sync_start(void)
 
 	if (!ntp.enabled || ntp.state != NS_IDLE)
 		return;
+	/* a fresh socket, so a fresh port, for each sync: the NTP servers
+	 * asked last time know the old one, and the DNS query goes from it */
+	if (ntp_so) {
+		sock_kernel_close(ntp_so);
+		ntp_so = NULL;
+	}
 	if (ntp_socket() < 0) {
 		sync_done(0, "no socket");
 		return;
@@ -500,7 +508,10 @@ static void ntp_rx(void *arg)
 		r = ntp_so->ops->recv(ntp_so, &v, 1, RT_MSG_DONTWAIT, &from, &mf);
 		if (r < 0)
 			break;
-		if (ntp.state == NS_DNS && from.sin6_port == rt_htons(DNS_PORT_))
+		/* only from the server asked: anyone can send from port 53
+		 * (RFC 5452 9.1), and the answer picks the clock's source */
+		if (ntp.state == NS_DNS && from.sin6_port == rt_htons(DNS_PORT_) &&
+		    rt_in6_eq(&from.sin6_addr, &ntp.dns_addr))
 			dns_answer(ntp_buf, (u32)r);
 		else if (ntp.state == NS_QUERY && from.sin6_port == rt_htons(NTP_PORT))
 			ntp_answer(ntp_buf, (u32)r, &from.sin6_addr);
