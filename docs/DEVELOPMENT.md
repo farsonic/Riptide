@@ -72,8 +72,11 @@ Releases are built with gcc (faster code; see AMIGA.md, "Building").
    the Changes section of the Aminet readme: ASCII after the markup is
    removed, lines of at most 78 columns, or `mkpackage.sh` stops.
 3. `LHA=jlha tools/mkpackage.sh build/amiga-gcc build X` makes
-   `build/riptide-X.lha`, `build/riptide-X.readme` and
-   `build/aminet/riptide.{lha,readme}`.
+   `build/riptide-X.lha`, `build/riptide-X.readme`,
+   `build/aminet/riptide.{lha,readme}` and `build/riptide-X.hdf`: an 8 MB
+   hard disk image (RDB, FFS partition `RIPTIDE`, volume `Riptide`) with
+   the package, for emulators, PiStorm/Emu68 and CF/SD cards. Since 0.3x
+   the package no longer fits an 880 KB floppy, so there is no ADF.
 4. The release on GitHub: `gh release create vX build/riptide-X.lha
    --notes-file dist/RELEASE-NOTES-vX.md`. Cloud sessions cannot push tags
    or create releases; the maintainer does that step.

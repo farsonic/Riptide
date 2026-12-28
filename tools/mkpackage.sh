@@ -25,6 +25,9 @@
 #   OUTDIR/riptide-VERSION.readme  the Aminet readme next to the archive
 #   OUTDIR/riptide-VERSION.adf     an 880 KB FFS floppy image with the package
 #                                  (needs amitools' xdftool), for emulators
+#   OUTDIR/riptide-VERSION.hdf     an 8 MB hard disk image (RDB, one FFS
+#                                  partition RIPTIDE, volume Riptide) with
+#                                  the package (amitools' rdbtool, xdftool)
 #
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
@@ -189,4 +192,18 @@ if command -v xdftool >/dev/null 2>&1; then
 	fi
 else
 	echo "mkpackage: xdftool (amitools) not found; no ADF" >&2
+fi
+
+# ---- HDF ----
+# the package is too big for a floppy: a hard disk image for emulators,
+# PiStorm/Emu68 and CF/SD cards; Kickstart's own FFS mounts it (no
+# filesystem in the RDB), not bootable
+if command -v rdbtool >/dev/null 2>&1 && command -v xdftool >/dev/null 2>&1; then
+	hdf=$OUT/$name.hdf
+	rm -f "$hdf"
+	rdbtool "$hdf" create size=8Mi + init + add name=RIPTIDE dostype=ffs >/dev/null
+	xdftool "$hdf" open part=RIPTIDE + format "Riptide" ffs + write "$stage/Riptide.info" + write "$pkg" >/dev/null
+	echo "mkpackage: $hdf"
+else
+	echo "mkpackage: rdbtool/xdftool (amitools) not found; no HDF" >&2
 fi
