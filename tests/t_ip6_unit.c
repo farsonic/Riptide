@@ -1292,6 +1292,24 @@ static struct rt_buf *frag(u32 id, u32 off, int more, const u8 *data, u32 len, c
 	return mkpkt(&peer_ll, dst, RT_IPPROTO_FRAGMENT, 64, q, 8 + len);
 }
 
+/* a fragment behind a 24-byte Destination Options header (PadN) */
+static struct rt_buf *frag_dst(u32 id, u32 off, int more, const u8 *data, u32 len, const rt_in6_addr *dst)
+{
+	u8 q[24 + 8 + 1500];
+
+	memset(q, 0, 24);
+	q[0] = RT_IPPROTO_FRAGMENT;
+	q[1] = 2;                                  /* (2 + 1) * 8 bytes */
+	q[2] = 1;                                  /* PadN, 20 bytes */
+	q[3] = 20;
+	q[24] = RT_IPPROTO_ICMPV6;
+	q[25] = 0;
+	rt_put_be16(q + 26, (u16)(off | (more ? 1 : 0)));
+	rt_put_be32(q + 28, id);
+	memcpy(q + 32, data, len);
+	return mkpkt(&peer_ll, dst, RT_IPPROTO_DSTOPTS, 64, q, 32 + len);
+}
+
 static void test_reassembly(void)
 {
 	u8 msg[1000];
@@ -1316,6 +1334,26 @@ static void test_reassembly(void)
 	b = take(&eth0_cap, RT_ICMP6_ECHO_REPLY, &m, &len);
 	CHECK(b && len == sizeof(msg) && !memcmp(m + 8, msg + 8, sizeof(msg) - 8));
 	rt_buf_free(b);
+	/* the fragments' unfragmentable parts differ (only the last has a
+	 * Destination Options header): the datagram is the first fragment's
+	 * headers plus the data; its header walk must use that layout, not the
+	 * last fragment's offsets (which once pointed past the buffer) */
+	deliver(&eth0, frag(7, 0, 1, msg, 400, &gl0), peer_mac);
+	deliver(&eth0, frag_dst(7, 400, 0, msg + 400, 600, &gl0), peer_mac);
+	b = take(&eth0_cap, RT_ICMP6_ECHO_REPLY, &m, &len);
+	CHECK(b && len == sizeof(msg) && !memcmp(m + 8, msg + 8, sizeof(msg) - 8));
+	rt_buf_free(b);
+	flush(&eth0_cap);
+	/* ... and with a last fragment so short that those offsets lay past
+	 * the end of the reassembled datagram: nothing read beyond it */
+	{
+		u8 tiny[16];
+		memset(tiny, 0, sizeof(tiny));
+		tiny[0] = RT_ICMP6_ECHO_REQUEST;
+		deliver(&eth0, frag(8, 0, 1, tiny, 8, &gl0), peer_mac);
+		deliver(&eth0, frag_dst(8, 8, 0, tiny + 8, 8, &gl0), peer_mac);
+		flush(&eth0_cap);
+	}
 	/* overlap (RFC 5722): the whole datagram goes */
 	{
 		u32 fails = rt_ip6stat.ReasmFails;

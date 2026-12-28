@@ -153,7 +153,9 @@ void ip6frag_init(void);
  * the reassembled packet without fragment header (data at the IPv6
  * header, nxt fixed up) or NULL. *nxt_off is set to the offset of the
  * next header byte that described the fragment header. */
-struct rt_buf *ip6frag_reass(struct rt_buf *b, u32 fhoff, u32 prev_nxt_off);
+/* fhoff, prev_nxt_off: in, this fragment's; out (when a datagram is
+ * returned), the reassembled datagram's fragmentable part and next-header byte */
+struct rt_buf *ip6frag_reass(struct rt_buf *b, u32 *fhoff, u32 *prev_nxt_off);
 int  ip6frag_output(struct rt_buf *b, u32 unfrag_len, struct rt_netif *nif,
                     const rt_in6_addr *nexthop, u32 mtu);
 

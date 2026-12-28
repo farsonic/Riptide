@@ -430,12 +430,13 @@ static void ip6_deliver(struct rt_buf *b, int tentative)
 				break;
 			}
 			b->flags &= (u16)~RT_BUFF_CSUM_PART;
-			b = ip6frag_reass(b, off, prev);
+			b = ip6frag_reass(b, &off, &prev);
 			if (!b)
 				return;
 			ip6 = (const struct rt_ip6hdr *)b->data;
 			nxt = b->data[prev];
-			continue;               /* the fragment header is gone */
+			continue;               /* the fragment header is gone; off and
+			                           prev are the datagram's own */
 		case RT_IPPROTO_NONE:
 			goto drop;
 		default:
@@ -452,6 +453,8 @@ upper:
 		    (b->data[off] != RT_ND_NEIGHBOR_SOLICIT && b->data[off] != RT_ND_NEIGHBOR_ADVERT))
 			goto drop;
 	}
+	if (off > b->len)
+		goto truncated;
 	if (b->flags & RT_BUFF_CSUM_PART)    /* subtract the headers' sum */
 		b->csum = rt_csum_add(b->csum, rt_csum_fold(rt_csum_partial(b->data, off, 0)));
 	rt_buf_pull(b, off);

@@ -111,7 +111,7 @@ static struct f6q *fq6_find(const struct rt_ip6hdr *ip6, u32 id)
 	return q;
 }
 
-static struct rt_buf *fq6_assemble(struct f6q *q)
+static struct rt_buf *fq6_assemble(struct f6q *q, u32 *fhoff, u32 *prev_nxt_off)
 {
 	struct rt_buf *first = q->frags.head, *f, *b;
 	struct rt_ip6hdr *ip6;
@@ -139,12 +139,17 @@ static struct rt_buf *fq6_assemble(struct f6q *q)
 	ip6 = (struct rt_ip6hdr *)b->data;
 	ip6->plen = rt_htons((u16)(len - RT_IP6_HLEN));
 	rt_ip6stat.ReasmOKs++;
+	/* the datagram has the first fragment's unfragmentable part: the
+	   header walk goes on from there, not from the last fragment's */
+	*fhoff = q->unfrag;
+	*prev_nxt_off = q->prev_nxt;
 	fq6_destroy(q);
 	return b;
 }
 
-struct rt_buf *ip6frag_reass(struct rt_buf *b, u32 fhoff, u32 prev_nxt_off)
+struct rt_buf *ip6frag_reass(struct rt_buf *b, u32 *fhoffp, u32 *prev_nxt_offp)
 {
+	u32 fhoff = *fhoffp, prev_nxt_off = *prev_nxt_offp;
 	const struct rt_ip6hdr *ip6 = (const struct rt_ip6hdr *)b->data;
 	const u8 *fh = b->data + fhoff;
 	u16 fo = rt_get_be16(fh + 2);
@@ -225,7 +230,7 @@ struct rt_buf *ip6frag_reass(struct rt_buf *b, u32 fhoff, u32 prev_nxt_off)
 	q->mem += b->size;
 	frag6_mem += b->size;
 	if (q->first_in && q->last_in && q->meat == q->total)
-		return fq6_assemble(q);
+		return fq6_assemble(q, fhoffp, prev_nxt_offp);
 	return NULL;
 kill:
 	rt_buf_free(b);
