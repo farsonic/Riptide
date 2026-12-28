@@ -410,6 +410,43 @@ static void test_synrecv_rst(void)
 		close_fd(fd);
 	drain();
 
+	/* in SYN-RECEIVED, 100 duplicate SYNs and 100 out-of-window ACKs in
+	 * the same moment: one SYN-ACK and one ACK, not 100 of each (Linux
+	 * rate limits a request sock like a connection) */
+	inject(40003, 9105, F_SYN, PEER_ISN, 0, 0, 0, 0, 0);
+	advance(1);
+	memset(&synack, 0, sizeof(synack));
+	while (take(&s))
+		if ((s.flags & (F_SYN | F_ACK)) == (F_SYN | F_ACK))
+			synack = s;
+	{
+		int i, synacks = 0;
+		for (i = 0; i < 100; i++)
+			inject(40003, 9105, F_SYN, PEER_ISN, 0, 0, 0, 0, 0);
+		for (i = 0; i < 100; i++)
+			inject(40003, 9105, F_ACK, PEER_ISN + 1 + 200000, synack.seq + 1, 0, 0, 0, 0);
+		acks = 0;
+		while (take(&s)) {
+			if ((s.flags & (F_SYN | F_ACK)) == (F_SYN | F_ACK))
+				synacks++;
+			else if (s.flags == F_ACK)
+				acks++;
+		}
+		CHECKV(synacks == 1 && acks == 0, "SYN-ACKs %d, ACKs %d", synacks, acks);
+		/* later, a retransmitted SYN is answered again */
+		advance(1000);
+		drain();
+		inject(40003, 9105, F_SYN, PEER_ISN, 0, 0, 0, 0, 0);
+		synacks = 0;
+		while (take(&s))
+			if ((s.flags & (F_SYN | F_ACK)) == (F_SYN | F_ACK))
+				synacks++;
+		CHECK(synacks == 1);
+	}
+	inject(40003, 9105, F_RST, PEER_ISN + 1, 0, 0, 0, 0, 0);
+	advance(1);
+	drain();
+
 	/* an exact RST ends the attempt without an answer */
 	inject(40002, 9105, F_SYN, PEER_ISN, 0, 0, 0, 0, 0);
 	advance(1);

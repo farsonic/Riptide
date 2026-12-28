@@ -426,6 +426,22 @@ static int tcp_in_window(u32 seq, u32 end_seq, u32 s_win, u32 e_win)
 }
 
 /* Linux tcp_check_req(). Returns 1: send RST (b kept), 0: b consumed. */
+/* Linux tcp_oow_rate_limited() for a request sock (4fb17a609167):
+ * duplicate SYNs and out-of-window segments get at most one answer per
+ * TCP_INVALID_RATELIMIT, so an ACK loop or a reflector cannot run */
+static int tcp_req_oow_rate_limited(struct tcp_request_sock *req, const struct rt_buf *b)
+{
+	const struct tcp_skb_cb *cb = TCP_SKB_CB(b);
+	u32 now = tcp_jiffies();
+
+	if (cb->seq != cb->end_seq && !(cb->tcp_flags & TCPHDR_SYN))
+		return 0;
+	if (req->last_oow_ack_time && (u32)(now - req->last_oow_ack_time) < TCP_INVALID_RATELIMIT)
+		return 1;
+	req->last_oow_ack_time = now ? now : 1;
+	return 0;
+}
+
 static int tcp_check_req(struct tcp_sock *lp, struct tcp_request_sock *req, struct rt_buf *b)
 {
 	struct tcp_skb_cb *cb = TCP_SKB_CB(b);
@@ -448,7 +464,8 @@ static int tcp_check_req(struct tcp_sock *lp, struct tcp_request_sock *req, stru
 	}
 	/* retransmitted SYN: resend the SYN-ACK */
 	if (cb->seq == req->rcv_isn && (flg & ~TCPHDR_FIN) == TCPHDR_SYN && !paws_reject) {
-		tcp_send_synack_req(req, tcp_jiffies() + req->ts_off);
+		if (!tcp_req_oow_rate_limited(req, b))
+			tcp_send_synack_req(req, tcp_jiffies() + req->ts_off);
 		rt_buf_free(b);
 		return 0;
 	}
@@ -456,7 +473,7 @@ static int tcp_check_req(struct tcp_sock *lp, struct tcp_request_sock *req, stru
 		return 1;
 	if (paws_reject || !tcp_in_window(cb->seq, cb->end_seq, req->rcv_isn + 1,
 	                                  req->rcv_isn + 1 + req->rcv_wnd)) {
-		if (!(flg & TCPHDR_RST))
+		if (!(flg & TCPHDR_RST) && !tcp_req_oow_rate_limited(req, b))
 			tcp_req_ack(req);
 		if (paws_reject)
 			rt_tcpstat.PAWSEstab++;
