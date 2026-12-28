@@ -1,7 +1,8 @@
 # Riptide — notes for Claude
 
 TCP/IP stack for AmigaOS 3.x (68020+) and the classic Mac OS. Design and
-conventions: docs/DESIGN.md; user documentation: docs/AMIGA.md, docs/MAC.md.
+conventions: docs/DESIGN.md; user documentation: docs/AMIGA.md, docs/MAC.md. Setting up a machine
+(toolchains, packaging, AmigaOS 3.1.4 + RTG emulators): docs/DEVELOPMENT.md.
 Host tests: `make -s build/host/tests/<name>` (tests/t_*.c), all of them
 with `make check`.
 

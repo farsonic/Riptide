@@ -89,6 +89,9 @@ startup; see "CPU support" in `docs/AMIGA.md`.
 
 The Amiga build needs vbcc, vasm and vlink in `$VBCC` (default `/opt/vbcc`)
 and the NDK 3.2 headers from Aminet in `/opt/ndk3.2`. See `docs/AMIGA.md`.
+`tools/setup-dev.sh` installs all of it on Ubuntu 24.04; `docs/DEVELOPMENT.md`
+describes the whole development setup, packaging, and the AmigaOS 3.1.4 and
+RTG emulator systems (`tests/amiga/setup-os314.sh`).
 
 ## Status
 
