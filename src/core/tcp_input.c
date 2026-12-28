@@ -907,8 +907,11 @@ static int tcp_clean_rtx_queue(struct tcp_sock *tp, u32 prior_fack, u32 prior_sn
 			flag |= FLAG_DATA_ACKED;
 			tp->bytes_acked += b->len;
 		} else {
+			/* the SYN itself is not counted, its data (Fast
+			 * Open) is */
 			flag |= FLAG_SYN_ACKED;
 			tp->retrans_stamp = 0;
+			tp->bytes_acked += b->len;
 		}
 		rt_bufq_unlink(&tp->wq, b);
 		tcp_wmem_free_skb(tp, b);
@@ -970,8 +973,13 @@ static int tcp_ack(struct tcp_sock *tp, struct rt_buf *b, int flag)
 	sack.reord = tp->snd_nxt;
 
 	if (rt_seq_before(ack, prior_snd_una)) {
-		/* RFC 5961 5.2 blind data injection mitigation */
-		if (rt_seq_before(ack, prior_snd_una - tp->max_window)) {
+		/* RFC 5961 5.2 blind data injection mitigation: old ACKs
+		 * only as far back as bytes were sent and ACKed; never one
+		 * of the ISS, which no valid ACK carries (Linux 3d501dd326fb,
+		 * a25df726c715) */
+		u32 max_window = tp->bytes_acked < tp->max_window ? (u32)tp->bytes_acked : tp->max_window;
+
+		if (rt_seq_before(ack, prior_snd_una - max_window)) {
 			if (!(flag & FLAG_NO_CHALLENGE_ACK))
 				tcp_send_challenge_ack(tp);
 			return -1;

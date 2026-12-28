@@ -22,7 +22,9 @@
  *     1b91d9c09aa7, 5d2a5ad03677);
  *   - ACKs sent while the peer's scaled window ends just short of
  *     SND.NXT carry SND.NXT: the rounding allowed is the peer's scale,
- *     not ours (Linux 16b0459c5be9).
+ *     not ours (Linux 16b0459c5be9);
+ *   - an old ACK is acceptable only as far back as data was ACKed: one
+ *     of our ISS gets a challenge ACK (Linux 3d501dd326fb, a25df726c715).
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include "t_tcp_common.h"
@@ -447,7 +449,7 @@ static void test_rtt_clamps(void)
 	struct seg syn, s;
 	struct tcp_sock *tp;
 	u32 rtt, now_ts = 0, pseq = PEER_ISN + 1;
-	s32 rto_min = sysctl_tcp_rto_min_ms;
+	s32 rto_min = sysctl_tcp_rto_min_ms, probing;
 	int fd;
 
 	/* a 600 s sample: srtt_us (8 x RTT) would wrap; clamped to 120 s */
@@ -476,7 +478,12 @@ static void test_rtt_clamps(void)
 	if (!tp || !tp->rx_opt.tstamp_ok)
 		return;
 	memset(data, 'r', sizeof(data));
+	/* the earlier tests' unanswered FINs time out meanwhile: not an MTU
+	 * black hole for PEER, which would shrink the later tests' MSS */
+	probing = sysctl_tcp_mtu_probing;
+	sysctl_tcp_mtu_probing = 0;
 	advance(200000);
+	sysctl_tcp_mtu_probing = probing;
 	drain();
 	rtt = tp->rcv_rtt_est.rtt_us;
 	inject(9106, syn.sport, F_ACK | F_PSH, pseq, syn.seq + 1, sizeof(data), 1, 2000, syn.tsval + 1);
@@ -552,6 +559,48 @@ static void test_acceptable_seq_wscale(void)
 	close_fd(fd);
 }
 
+static void test_ack_of_iss(void)
+{
+	static u8 data[1400];
+	struct seg syn;
+	struct tcp_sock *tp;
+	u32 una, ch;
+	int fd;
+
+	fd = open_conn(9109, 0, &syn);
+	tp = lookup(syn.sport, 9109);
+	CHECK(tp != NULL);
+	if (!tp)
+		return;
+	una = syn.seq + 1;
+	/* right after the handshake: SEG.ACK == ISS */
+	ch = rt_tcpstat.TCPChallengeACK;
+	inject(9109, syn.sport, F_ACK, PEER_ISN + 1, syn.seq, 0, 0, 0, 0);
+	advance(1);
+	CHECKV(rt_tcpstat.TCPChallengeACK == ch + 1, "ACK of the ISS: %u challenge ACKs",
+	       rt_tcpstat.TCPChallengeACK - ch);
+	drain();
+	/* 1400 bytes ACKed: an old ACK of snd_una - 1400 is a plain old
+	 * duplicate, one further back (the ISS again) is not */
+	memset(data, 'i', sizeof(data));
+	CHECK(rt_api_send(&ctx, fd, data, sizeof(data), 0) == (int)sizeof(data));
+	advance(1);
+	drain();
+	inject(9109, syn.sport, F_ACK, PEER_ISN + 1, una + sizeof(data), 0, 0, 0, 0);
+	advance(1);
+	CHECK(tp->snd_una == una + sizeof(data));
+	advance(1000);
+	drain();
+	ch = rt_tcpstat.TCPChallengeACK;
+	inject(9109, syn.sport, F_ACK, PEER_ISN + 1, una, 0, 0, 0, 0);
+	advance(1);
+	CHECK(rt_tcpstat.TCPChallengeACK == ch);
+	inject(9109, syn.sport, F_ACK, PEER_ISN + 1, syn.seq, 0, 0, 0, 0);
+	advance(1);
+	CHECK(rt_tcpstat.TCPChallengeACK == ch + 1);
+	close_fd(fd);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -579,6 +628,7 @@ int main(void)
 	test_ts_offset();
 	test_rtt_clamps();
 	test_acceptable_seq_wscale();
+	test_ack_of_iss();
 
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
