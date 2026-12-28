@@ -252,6 +252,22 @@ static void test_receive(void)
 	}
 	CHECK(eth0.stats.noproto == np0 + 3);
 	CHECK(nrec == 0);
+	/* an ARP request for us behind 360 nested priority tags (each one
+	 * once recursed): dropped at the first stacked tag, not answered */
+	{
+		struct rt_buf *a = arp_req(A(192, 168, 1, 2), A(192, 168, 1, 1), 1, 0);
+		struct rt_buf *b = rt_buf_alloc(64, 1500);
+		u8 *p = rt_buf_put(b, 360 * 4);
+		for (i = 0; i < 360; i++)
+			rt_put_be32(p + i * 4, RT_ETH_P_8021Q);    /* TCI 0, type 8100 */
+		memcpy(rt_buf_put(b, a->len), a->data, a->len);
+		rt_buf_free(a);
+		np0 = eth0.stats.noproto;
+		nrec = 0;
+		rt_netif_input(&eth0, b, RT_ETH_P_8021Q, peer, RT_BUFF_BCAST);
+		CHECK(eth0.stats.noproto == np0 + 1);
+		CHECK(nrec == 0);
+	}
 }
 
 static void test_mtu_mcast_ctl(void)

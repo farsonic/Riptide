@@ -103,13 +103,21 @@ void rt_vlan_input(struct rt_netif *parent, struct rt_buf *b, const u8 *srchw, u
 	if (b->flags & RT_BUFF_CSUM_PART)
 		b->csum = rt_csum_add(b->csum, rt_csum_fold(rt_csum_partial(b->data, VLAN_HLEN, 0)));
 	rt_buf_pull(b, VLAN_HLEN);
+	if (inner == RT_ETH_P_8021Q || inner == 0x88a8) {
+		/* a stacked tag, also behind a priority tag: each one would
+		 * recurse once, hundreds fit in a frame (and the stack of an
+		 * Amiga process is small) */
+		parent->stats.noproto++;
+		rt_buf_free(b);
+		return;
+	}
 	if (vid == 0) {
 		/* priority tagged (802.1p only): belongs to the parent */
 		rt_netif_deliver(parent, b, inner, srchw, flags);
 		return;
 	}
 	child = rt_vlan_find(parent, vid);
-	if (!child || inner == RT_ETH_P_8021Q || inner == 0x88a8) {
+	if (!child) {
 		parent->stats.noproto++;
 		rt_buf_free(b);
 		return;
