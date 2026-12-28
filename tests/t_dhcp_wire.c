@@ -49,6 +49,8 @@ static volatile int n_discover, n_request, n_request_unicast, n_release, n_arp;
 static volatile u32 t_discover[4];
 static volatile int saw_hostname, saw_bcast_flag;
 static volatile int stop_server;
+static volatile int nak_now;           /* send a NAK with the last ACK's xid */
+static volatile u32 last_ack_xid;
 
 /* events from the DHCP callback (stack thread) */
 static volatile int ev_bound, ev_renewed, ev_lost;
@@ -177,6 +179,7 @@ static void handle_dhcp(const u8 *ip, u32 len)
 			mode = 0;
 		} else {
 			send_reply(5, xid, m + 28, ciaddr ? ciaddr : CLI_IP);
+			last_ack_xid = xid;
 		}
 	} else if (type == 7) {
 		n_release++;
@@ -189,7 +192,11 @@ static void *server_main(void *arg)
 	while (!stop_server) {
 		struct pollfd p = { wfd, POLLIN, 0 };
 		ssize_t n;
-		if (poll(&p, 1, 100) <= 0)
+		if (nak_now) {
+			send_reply(6, last_ack_xid, cli_mac, 0);
+			nak_now = 0;
+		}
+		if (poll(&p, 1, 20) <= 0)
 			continue;
 		n = recv(wfd, f, sizeof(f), 0);
 		if (n < 14)
@@ -273,6 +280,11 @@ int main(void)
 	CHECK(!strcmp(rt_domainname, "dhcp.lan"));
 	rt_unlock();
 	CHECK(has_default_route(SRV_IP));
+	/* a NAK while BOUND (anyone on the link saw the xid in the broadcast
+	 * ACK): discarded (RFC 2131 4.4 lists no NAK in BOUND) */
+	nak_now = 1;
+	usleep(300000);
+	CHECK(ev_lost == 0 && nif->addr == rt_htonl(CLI_IP));
 
 	/* 3: renew at T1 via unicast */
 	t0 = rt_now_ms();

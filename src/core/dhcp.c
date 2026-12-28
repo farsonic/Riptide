@@ -752,7 +752,9 @@ static void dhcp_input(const u8 *m, u32 len, u32 from)
 		bind_lease(c, yiaddr, o);
 		break;
 	case DHCPNAK:
-		if (c->state == ST_REQUESTING || HAS_LEASE(c->state)) {
+		/* only in answer to a REQUEST of ours: in BOUND (RFC 2131 4.4)
+		 * the xid is old, and was in the broadcast ACK for all to see */
+		if (c->state == ST_REQUESTING || (HAS_LEASE(c->state) && c->state != ST_BOUND)) {
 			rt_log(RT_LOG_WARN, "dhcp: %s: NAK", c->nif->name);
 			lost(c);
 		}
