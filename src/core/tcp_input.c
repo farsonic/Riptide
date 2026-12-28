@@ -189,9 +189,14 @@ static int tcp_sequence(const struct tcp_sock *tp, u32 seq, u32 end_seq)
 }
 
 /* ---- RTT estimation (RFC 6298, Linux tcp_rtt_estimator) ---- */
+/* The largest RTT sample taken: the largest RTO. srtt_us holds 8 times
+ * the RTT and mdev_us 4 times its deviation, in u32; a larger sample
+ * could only wrap them, not raise the RTO (Linux fa472d53d9b7). */
+#define TCP_RTT_MAX_US (TCP_RTO_MAX * 1000u)
+
 void tcp_rtt_estimator(struct tcp_sock *tp, s32 mrtt_us)
 {
-	s32 m = mrtt_us;
+	s32 m = mrtt_us > (s32)TCP_RTT_MAX_US ? (s32)TCP_RTT_MAX_US : mrtt_us;
 	u32 srtt = tp->srtt_us;
 
 	if (srtt != 0) {
@@ -234,7 +239,9 @@ void tcp_set_rto(struct tcp_sock *tp)
 
 	if (rto > TCP_RTO_MAX)
 		rto = TCP_RTO_MAX;
-	tp->icsk_rto = rto;
+	/* never 0, which the backoff could not double (net.inet.tcp.rto_min
+	 * 0 and a first sample of 0; Linux 5d2a5ad03677) */
+	tp->icsk_rto = rto ? rto : 1;
 }
 
 void tcp_update_rtt_min(struct tcp_sock *tp, u32 rtt_us, int flag)
@@ -244,11 +251,13 @@ void tcp_update_rtt_min(struct tcp_sock *tp, u32 rtt_us, int flag)
 	minmax_running_min(&tp->rtt_min, 300000u, tcp_jiffies(), rtt_us ? rtt_us : 1);
 }
 
+/* An RTT sample from TSecr; one above TCP_RTT_MAX_US is the age of an
+ * old echoed timestamp, not an RTT: none (Linux 1b91d9c09aa7). */
 static s32 tcp_rtt_tsopt_us(const struct tcp_sock *tp)
 {
 	u32 delta = tcp_jiffies() - tp->rx_opt.rcv_tsecr;
 
-	if (delta < 0x7fffffffu / 1000u) {
+	if (delta <= TCP_RTT_MAX_US / 1000u) {
 		if (!delta)
 			delta = 1;
 		return (s32)(delta * 1000u);
@@ -277,7 +286,11 @@ int tcp_ack_update_rtt(struct tcp_sock *tp, int flag, s32 seq_rtt_us, s32 sack_r
 void tcp_rcv_rtt_update(struct tcp_sock *tp, u32 sample, int win_dep)
 {
 	u32 new_sample = tp->rcv_rtt_est.rtt_us;
-	s32 m = (s32)sample;
+	s32 m;
+
+	/* keep sample << 3 within range: a slow sender can take minutes
+	 * to fill a window (Linux f22d5042faa6) */
+	m = (s32)(sample > TCP_RTT_MAX_US ? TCP_RTT_MAX_US : sample);
 
 	if (new_sample != 0) {
 		if (!win_dep) {
@@ -296,13 +309,16 @@ void tcp_rcv_rtt_update(struct tcp_sock *tp, u32 sample, int win_dep)
 
 static void tcp_rcv_rtt_measure(struct tcp_sock *tp)
 {
+	u64 delta;
 	u32 delta_us;
 
 	if (tp->rcv_rtt_est.time == 0)
 		goto new_measure;
 	if (rt_seq_before(tp->rcv_nxt, tp->rcv_rtt_est.seq))
 		return;
-	delta_us = (u32)(tcp_clock_us - tp->rcv_rtt_est.time);
+	/* clamped before it is cut to 32 bits (Linux 3d7d0b7b0471) */
+	delta = tcp_clock_us - tp->rcv_rtt_est.time;
+	delta_us = delta > TCP_RTT_MAX_US ? TCP_RTT_MAX_US : (u32)delta;
 	if (!delta_us)
 		delta_us = 1;
 	tcp_rcv_rtt_update(tp, delta_us, 1);

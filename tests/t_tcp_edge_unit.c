@@ -15,7 +15,11 @@
  *     challenge ACK and leaves the connection attempt alone; the exact
  *     one ends it (RFC 9293 3.10.7.4; Linux a28c4fcbf774);
  *   - the timestamp offset differs per connection, not per host pair
- *     (Linux 165573e41f2f).
+ *     (Linux 165573e41f2f);
+ *   - RTT samples are clamped to 120 s before they can wrap the
+ *     estimators, a TSecr older than that gives no sample, and the RTO
+ *     is never 0 (Linux fa472d53d9b7, f22d5042faa6, 3d7d0b7b0471,
+ *     1b91d9c09aa7, 5d2a5ad03677).
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include "t_tcp_common.h"
@@ -424,6 +428,61 @@ static void test_ts_offset(void)
 	CHECK(a != b);
 }
 
+static void test_rtt_clamps(void)
+{
+	static struct tcp_sock t;
+	static u8 data[1400];
+	struct seg syn, s;
+	struct tcp_sock *tp;
+	u32 rtt, now_ts = 0, pseq = PEER_ISN + 1;
+	s32 rto_min = sysctl_tcp_rto_min_ms;
+	int fd;
+
+	/* a 600 s sample: srtt_us (8 x RTT) would wrap; clamped to 120 s */
+	memset(&t, 0, sizeof(t));
+	tcp_rtt_estimator(&t, 600000000);
+	CHECKV(t.srtt_us >> 3 == 120000000u, "srtt %u us", t.srtt_us >> 3);
+	tcp_set_rto(&t);
+	CHECK(t.icsk_rto == TCP_RTO_MAX);
+	/* receive side: a 540 s window-fill time is not a small minimum */
+	memset(&t, 0, sizeof(t));
+	tcp_rcv_rtt_update(&t, 10000000, 1);
+	tcp_rcv_rtt_update(&t, 540000000, 1);
+	CHECKV(t.rcv_rtt_est.rtt_us == 80000000u, "rcv rtt %u", t.rcv_rtt_est.rtt_us);
+	/* rto_min 0 and a first sample of 0: the RTO stays above 0 */
+	sysctl_tcp_rto_min_ms = 0;
+	memset(&t, 0, sizeof(t));
+	tcp_rtt_estimator(&t, 0);
+	tcp_set_rto(&t);
+	CHECKV(t.icsk_rto >= 1, "rto %u", t.icsk_rto);
+	sysctl_tcp_rto_min_ms = rto_min;
+
+	/* a TSecr 200 s old gives no receive RTT sample, a fresh one does */
+	fd = open_conn(9106, 1, &syn);
+	tp = lookup(syn.sport, 9106);
+	CHECK(tp && tp->rx_opt.tstamp_ok);
+	if (!tp || !tp->rx_opt.tstamp_ok)
+		return;
+	memset(data, 'r', sizeof(data));
+	advance(200000);
+	drain();
+	rtt = tp->rcv_rtt_est.rtt_us;
+	inject(9106, syn.sport, F_ACK | F_PSH, pseq, syn.seq + 1, sizeof(data), 1, 2000, syn.tsval + 1);
+	pseq += sizeof(data);
+	advance(1);
+	CHECK(tp->rcv_nxt == pseq);
+	CHECKV(tp->rcv_rtt_est.rtt_us == rtt, "rcv rtt %u -> %u from an old TSecr", rtt, tp->rcv_rtt_est.rtt_us);
+	advance(300);
+	while (take(&s))
+		if (s.ts)
+			now_ts = s.tsval;
+	CHECK(now_ts != 0);
+	inject(9106, syn.sport, F_ACK | F_PSH, pseq, syn.seq + 1, sizeof(data), 1, 2100, now_ts);
+	advance(1);
+	CHECK(tp->rcv_rtt_est.rtt_us != rtt);
+	close_fd(fd);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -449,6 +508,7 @@ int main(void)
 	test_old_ack_ts_recent();
 	test_synrecv_rst();
 	test_ts_offset();
+	test_rtt_clamps();
 
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
