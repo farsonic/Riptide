@@ -133,6 +133,21 @@ static void test_commands(void)
 	CHECK(cmd("mdns status", out, sizeof(out)) == 0 && !strcmp(out, "mDNS: off"));
 	CHECK(cmd("mdns on", out, sizeof(out)) == 0);
 	CHECK(cmd("mdns sideways", out, sizeof(out)) < 0);
+	/* a host name starting with a dot has no first label: the default */
+	{
+		char keep[sizeof(rt_hostname)];
+		rt_strlcpy(keep, rt_hostname, sizeof(keep));
+		rt_strlcpy(rt_hostname, ".x", sizeof(rt_hostname));
+		CHECK(cmd("mdns off", out, sizeof(out)) == 0 && cmd("mdns on", out, sizeof(out)) == 0);
+		rt_host_advance_clock(1500);           /* the tick picks the name up */
+		rt_lock();
+		rt_timers_run(rt_now_ms());
+		rt_unlock();
+		CHECK(cmd("mdns status", out, sizeof(out)) == 0 && strstr(out, "amiga.local") != NULL);
+		rt_strlcpy(rt_hostname, keep, sizeof(rt_hostname));
+		cmd("mdns off", out, sizeof(out));
+		cmd("mdns on", out, sizeof(out));
+	}
 }
 
 /* ---- mDNS answer parser ---- */

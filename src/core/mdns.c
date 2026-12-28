@@ -435,10 +435,12 @@ static void set_name(void)
 	rt_snprintf(md.fqdn, sizeof(md.fqdn), "%s.local", md.name);
 }
 
-/* rt_hostname's first label, "amiga" when there is none */
+/* rt_hostname's first label, "amiga" when there is none (also for a
+ * name that starts with a dot, such as one a DHCP server sent: an empty
+ * label made every probe and answer malformed) */
 static void base_name(char *out, u32 len)
 {
-	const char *h = rt_hostname[0] ? rt_hostname : "amiga";
+	const char *h = rt_hostname[0] && rt_hostname[0] != '.' ? rt_hostname : "amiga";
 	u32 l = 0;
 
 	while (h[l] && h[l] != '.' && l + 1 < len && l < 56)
