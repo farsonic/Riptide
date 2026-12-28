@@ -243,12 +243,14 @@ void rt_icmp_input(struct rt_buf *b, const struct rt_iphdr *ip);
  * consumed. Returns number of sockets that took a copy. */
 int  rt_raw_input(const struct rt_buf *b, const struct rt_iphdr *ip);
 int  rt_raw_active(void);                 /* any raw socket open? */
+int  rt_raw_sent_by(u8 proto, int v6);    /* one of this protocol? */
 
 /* ICMP errors delivered to transports. 'inner' points at the IP header
  * quoted in the ICMP message, 'inner_len' bytes are available (at least
  * header + 8). 'info' carries the next-hop MTU for
  * fragmentation-needed (type 3 code 4), otherwise 0. */
 void rt_tcp_icmp_error(u8 type, u8 code, u32 info, const struct rt_iphdr *inner, u32 inner_len);
+int  rt_udp_sent_by(const rt_in6_addr *src, const rt_in6_addr *dst, u16 sport, u16 dport);
 void rt_udp_icmp_error(u8 type, u8 code, u32 info, const struct rt_iphdr *inner, u32 inner_len);
 
 /* ---- ICMP ---- */

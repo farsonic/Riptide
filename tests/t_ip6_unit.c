@@ -23,6 +23,7 @@
 #include "rt/rt_host.h"
 #include "../src/core/ip6_internal.h"
 #include "../src/core/resolv_internal.h"
+#include "../src/core/sock_internal.h"
 
 static int failures, checks;
 #define CHECK(c) do { checks++; if (!(c)) { failures++; \
@@ -1614,21 +1615,38 @@ static void test_fragmentation_pmtu(void)
 		rt_buf_free(f);
 	}
 	CHECK(ok && nfrag == (int)((sizeof(data) + ((rt_ip6_link_mtu(&eth0) - 48) & ~7u) - 1) / ((rt_ip6_link_mtu(&eth0) - 48) & ~7u)) && total == sizeof(data));
-	/* packet too big from a router: the path MTU drops (not below 1280) */
+	/* packet too big from a router about a datagram of one of our UDP
+	 * sockets: the path MTU drops (not below 1280); about one no socket
+	 * of ours sent, it does not */
 	{
 		u8 ptb[8 + 1232];
 		struct rt_nexthop6 nh;
 		struct rt_ip6hdr inner;
+		static struct sock_upcall up;
+		struct rt_socket *so = NULL;
+		struct rt_sockaddr_in6 sin;
 		memset(ptb, 0, sizeof(ptb));
 		ptb[0] = RT_ICMP6_PACKET_TOO_BIG;
 		rt_put_be32(ptb + 4, 1300);
 		memset(&inner, 0, sizeof(inner));
 		inner.vtcfl = rt_htonl(0x60000000u);
-		inner.nxt = RT_IPPROTO_NONE;
+		inner.nxt = RT_IPPROTO_UDP;
 		inner.hlim = 64;
 		inner.src = gl0;
 		inner.dst = dst;
 		memcpy(ptb + 8, &inner, 40);
+		rt_put_be16(ptb + 48, 4243);          /* UDP source port */
+		rt_put_be16(ptb + 50, 53);
+		deliver(&eth0, mkicmp(&rtr_ll, &gl0, 64, ptb, sizeof(ptb)), rtr_mac);
+		rt_lock();
+		CHECK(rt_ip6_route(&dst, NULL, &nh) == 0 && nh.mtu > 1300);
+		CHECK(sock_kernel_create_af(RT_AF_INET6, RT_SOCK_DGRAM, RT_IPPROTO_UDP, &up, &so) == 0 && so);
+		memset(&sin, 0, sizeof(sin));
+		sin.sin6_len = sizeof(sin);
+		sin.sin6_family = RT_AF_INET6;
+		sin.sin6_port = rt_htons(4243);
+		CHECK(so && so->ops->bind(so, &sin) == 0);
+		rt_unlock();
 		deliver(&eth0, mkicmp(&rtr_ll, &gl0, 64, ptb, sizeof(ptb)), rtr_mac);
 		rt_lock();
 		CHECK(rt_ip6_route(&dst, NULL, &nh) == 0 && nh.mtu == 1300);
@@ -1643,6 +1661,10 @@ static void test_fragmentation_pmtu(void)
 		memcpy(ptb + 8, &inner, 40);
 		rt_put_be32(ptb + 4, 1280);
 		deliver(&eth0, mkicmp(&rtr_ll, &gl0, 64, ptb, sizeof(ptb)), rtr_mac);
+		rt_lock();
+		if (so)
+			sock_kernel_close(so);
+		rt_unlock();
 	}
 	b = rt_buf_alloc(RT_BUF_HEADROOM, 1300);
 	memcpy(rt_buf_put(b, 1300), data, 1300);

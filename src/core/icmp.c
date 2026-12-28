@@ -235,6 +235,8 @@ static u32 mtu_plateau(u32 len)
 	return 68;
 }
 
+static void pmtu_if_ours(const struct rt_iphdr *inner, u32 ihlen, u32 mtu);
+
 static void icmp_error_input(const u8 *ic, u32 len, u32 from)
 {
 	const struct rt_iphdr *inner;
@@ -260,7 +262,7 @@ static void icmp_error_input(const u8 *ic, u32 len, u32 from)
 			info = rt_get_be16(ic + 6);
 			if (info < 68)
 				info = mtu_plateau(rt_ntohs(inner->tot_len));
-			rt_ip_pmtu_update(inner->daddr, info);
+			pmtu_if_ours(inner, ihlen, info);
 		}
 		break;
 	case RT_ICMP_TIMXCEED:
@@ -287,6 +289,33 @@ static void icmp_error_input(const u8 *ic, u32 len, u32 from)
 	return;
 bad:
 	rt_icmpstat.InErrors++;
+}
+
+/* "fragmentation needed" lowers the path MTU only when one of our
+ * sockets could have sent the quoted datagram, as in Linux (the error
+ * handler of the protocol, after its own socket lookup): otherwise
+ * anyone who knows our address could pin any destination's MTU down
+ * for ten minutes. TCP checks the connection and the sequence number
+ * itself (tcp_mtu_reduced) */
+static void pmtu_if_ours(const struct rt_iphdr *inner, u32 ihlen, u32 mtu)
+{
+	const u8 *th = (const u8 *)inner + ihlen;
+	rt_in6_addr s, d;
+	u16 sport, dport;
+
+	if (inner->protocol == RT_IPPROTO_TCP)
+		return;
+	if (inner->protocol == RT_IPPROTO_UDP) {
+		memcpy(&sport, th, 2);
+		memcpy(&dport, th + 2, 2);
+		rt_in6_set_v4mapped(&s, inner->saddr);
+		rt_in6_set_v4mapped(&d, inner->daddr);
+		if (!rt_udp_sent_by(&s, &d, sport, dport))
+			return;
+	} else if (!rt_raw_sent_by(inner->protocol, 0)) {
+		return;
+	}
+	rt_ip_pmtu_update(inner->daddr, mtu);
 }
 
 void rt_icmp_input(struct rt_buf *b, const struct rt_iphdr *ip)

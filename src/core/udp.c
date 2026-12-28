@@ -1261,6 +1261,25 @@ static void udp_err(const rt_in6_addr *src, const rt_in6_addr *dst, u16 sport, u
 	}
 }
 
+/* could one of our sockets have sent (src:sport -> dst:dport)? Bound to
+ * that port and address, connected to dst:dport or not connected
+ * (Linux __udp4_lib_err() looks the socket up the same way) */
+int rt_udp_sent_by(const rt_in6_addr *src, const rt_in6_addr *dst, u16 sport, u16 dport)
+{
+	const struct udp_pcb *p;
+
+	for (p = udp_pcbs; p; p = p->next) {
+		if (p->lport != sport)
+			continue;
+		if (!rt_inaddr_is_any(&p->laddr) && !rt_in6_eq(&p->laddr, src))
+			continue;
+		if (p->connected && (!rt_in6_eq(&p->faddr, dst) || p->fport != dport))
+			continue;
+		return 1;
+	}
+	return 0;
+}
+
 void rt_udp_icmp_error(u8 type, u8 code, u32 info, const struct rt_iphdr *inner, u32 inner_len)
 {
 	u32 ihl = rt_ip_hlen(inner);

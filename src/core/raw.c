@@ -42,6 +42,18 @@ int rt_raw_active(void)
 	return raw_pcbs != NULL;
 }
 
+/* could a raw socket have sent a packet of this protocol? (an ICMP
+ * "too big" about it may then lower the path MTU) */
+int rt_raw_sent_by(u8 proto, int v6)
+{
+	const struct raw_pcb *p;
+
+	for (p = raw_pcbs; p; p = p->next)
+		if (p->v6 == (v6 ? 1 : 0) && (p->proto == 0 || p->proto == RT_IPPROTO_RAW || p->proto == proto))
+			return 1;
+	return 0;
+}
+
 int rt_raw_input(const struct rt_buf *b, const struct rt_iphdr *ip)
 {
 	struct raw_pcb *p;

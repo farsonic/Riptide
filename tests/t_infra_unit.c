@@ -12,6 +12,7 @@
 #include "rt/riptide.h"
 #include "rt/rt_host.h"
 #include "../src/core/infra.h"
+#include "../src/core/sock_internal.h"
 
 #include "t_infra_stubs.h"
 
@@ -758,11 +759,16 @@ static void test_icmp_udp_input(void)
 	rt_arp_flush(&eth0, 0);
 	flush_caps();
 
-	/* ICMP needfrag about a datagram we sent lowers the path MTU */
+	/* ICMP needfrag about a datagram one of our sockets sent lowers the
+	 * path MTU; about one no socket of ours sent (anyone knows our
+	 * address) it does not */
 	{
 		u8 msg[8 + 20 + 8];
 		struct rt_nexthop nh;
 		struct rt_iphdr *in = (struct rt_iphdr *)(msg + 8);
+		static struct sock_upcall up;
+		struct rt_socket *so = NULL;
+		struct rt_sockaddr_in6 sin;
 
 		memset(msg, 0, sizeof(msg));
 		msg[0] = RT_ICMP_UNREACH;
@@ -773,11 +779,24 @@ static void test_icmp_udp_input(void)
 		in->protocol = 17;
 		in->saddr = ip4(192, 168, 1, 10);
 		in->daddr = ip4(10, 50, 0, 1);
+		rt_put_be16(msg + 28, 4242);          /* UDP source port */
+		rt_put_be16(msg + 30, 53);
 		ck = rt_inet_csum(msg, sizeof(msg));
 		memcpy(msg + 2, &ck, 2);
 		rt_netif_input(&eth0, make_ip(ip4(192, 168, 1, 2), ip4(192, 168, 1, 10), 1, msg, sizeof(msg)),
 		               RT_ETH_P_IP, NULL, 0);
+		CHECK(rt_ip_route(ip4(10, 50, 0, 1), &nh) == 0 && nh.mtu == 1500);
+		CHECK(sock_kernel_create_af(RT_AF_INET6, RT_SOCK_DGRAM, RT_IPPROTO_UDP, &up, &so) == 0 && so);
+		memset(&sin, 0, sizeof(sin));
+		sin.sin6_len = sizeof(sin);
+		sin.sin6_family = RT_AF_INET6;
+		sin.sin6_port = rt_htons(4242);
+		CHECK(so && so->ops->bind(so, &sin) == 0);
+		rt_netif_input(&eth0, make_ip(ip4(192, 168, 1, 2), ip4(192, 168, 1, 10), 1, msg, sizeof(msg)),
+		               RT_ETH_P_IP, NULL, 0);
 		CHECK(rt_ip_route(ip4(10, 50, 0, 1), &nh) == 0 && nh.mtu == 1280);
+		if (so)
+			sock_kernel_close(so);
 	}
 }
 

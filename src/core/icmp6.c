@@ -215,7 +215,6 @@ static void icmp6_error_input(const u8 *m, u32 len)
 		break;
 	case RT_ICMP6_PACKET_TOO_BIG:
 		rt_icmp6stat.InPktTooBigs++;
-		rt_ip6_pmtu_update(&inner->dst, info);
 		break;
 	case RT_ICMP6_TIME_EXCEEDED:
 		rt_icmp6stat.InTimeExcds++;
@@ -229,6 +228,17 @@ static void icmp6_error_input(const u8 *m, u32 len)
 	off = ip6_skip_exthdr(pkt, plen, &nxt);
 	if (off < 0 || (u32)off + 8 > plen)
 		return;
+	/* "too big" lowers the path MTU only when one of our sockets could
+	 * have sent the quoted packet (Linux: the protocol's error handler
+	 * after its socket lookup); TCP checks it itself */
+	if (m[0] == RT_ICMP6_PACKET_TOO_BIG && nxt != RT_IPPROTO_TCP) {
+		u16 sport, dport;
+		memcpy(&sport, pkt + off, 2);
+		memcpy(&dport, pkt + off + 2, 2);
+		if (nxt == RT_IPPROTO_UDP ? rt_udp_sent_by(&inner->src, &inner->dst, sport, dport)
+		                          : rt_raw_sent_by(nxt, 1))
+			rt_ip6_pmtu_update(&inner->dst, info);
+	}
 	if (nxt == RT_IPPROTO_TCP)
 		rt_tcp_icmp6_error(m[0], m[1], info, inner, pkt + off, plen - (u32)off);
 	else if (nxt == RT_IPPROTO_UDP)
