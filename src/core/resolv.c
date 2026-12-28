@@ -1818,6 +1818,18 @@ static int mdns_resolve(struct dns_work *w, const char *name, u16 qtype, u32 *a4
 			r = rt_api_recvfrom(&w->ctx, fd, w->a, w->alen, RT_MSG_DONTWAIT, &from, &fl);
 			if (r < 0 || from.sin_port != rt_htons(5353))
 				continue;
+			{
+				/* RFC 6762 11: only answers from the local link;
+				 * from elsewhere a guessed port and ID would do */
+				rt_in6_addr fa;
+				int onlink;
+				rt_in6_set_v4mapped(&fa, from.sin_addr);
+				rt_lock();
+				onlink = mdns_from_link(&fa);
+				rt_unlock();
+				if (!onlink)
+					continue;
+			}
 			r = mdns_parse_answer(w->a, (u32)r, id, name, qtype, a4, a6, max, ttl);
 			if (r > 0) {
 				result = r;

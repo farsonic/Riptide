@@ -735,6 +735,18 @@ int mdns_on_link(const struct rt_netif *nif, const rt_in6_addr *a)
 	return rt_netif_on_link(nif, v4);
 }
 
+/* the same for a packet whose arrival interface is not known (the .local
+ * resolver's socket): on the link of any interface. Lock held. */
+int mdns_from_link(const rt_in6_addr *a)
+{
+	const struct rt_netif *n;
+
+	for (n = rt_netif_list(); n; n = n->next)
+		if ((n->flags & RT_IFF_UP) && mdns_on_link(n, a))
+			return 1;
+	return 0;
+}
+
 static void answer_query(struct mdns_if *f, const u8 *m, u32 len, const struct rt_dgram_cb *cb)
 {
 	u16 qd = rt_get_be16(m + 4), an = rt_get_be16(m + 6), ns = rt_get_be16(m + 8), i;

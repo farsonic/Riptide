@@ -685,6 +685,21 @@ static void test_ra_other_node(void)
 	flush(&eth0_cap);
 }
 
+/* RFC 6762 11 for the .local resolver: answers count only from the link */
+static void test_mdns_from_link(void)
+{
+	rt_in6_addr v4;
+
+	rt_lock();
+	CHECK(mdns_from_link(&peer_ll) == 1);
+	CHECK(mdns_from_link(P("2001:db8:99::1")) == 0);
+	rt_in6_set_v4mapped(&v4, rt_htonl(0x08080808u));
+	CHECK(mdns_from_link(&v4) == 0);
+	rt_in6_set_v4mapped(&v4, rt_htonl(0xa9fe0101u));
+	CHECK(mdns_from_link(&v4) == 1);
+	rt_unlock();
+}
+
 /* a flood of router advertisements: each from another router with
  * another prefix; addresses, default routers and prefixes stay capped */
 static int count_autoconf(struct rt_netif *n)
@@ -2124,6 +2139,7 @@ int main(void)
 	test_ra_slaac();
 	test_redirect();
 	test_ra_other_node();
+	test_mdns_from_link();
 	test_neighbours();
 	test_dad_conflict();
 	test_gratuitous_na();
