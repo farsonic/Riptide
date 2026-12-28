@@ -633,7 +633,7 @@ int tcp_send_synack_req(struct tcp_request_sock *req, u32 tsval)
 static u32 tcp_acceptable_seq(const struct tcp_sock *tp)
 {
 	if (!rt_seq_before(tcp_wnd_end(tp), tp->snd_nxt) ||
-	    (tp->rx_opt.wscale_ok && (tp->snd_nxt - tcp_wnd_end(tp)) < (1u << tp->rx_opt.rcv_wscale)))
+	    (tp->rx_opt.wscale_ok && (tp->snd_nxt - tcp_wnd_end(tp)) < (1u << tp->rx_opt.snd_wscale)))
 		return tp->snd_nxt;
 	return tcp_wnd_end(tp);
 }

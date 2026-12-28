@@ -19,7 +19,10 @@
  *   - RTT samples are clamped to 120 s before they can wrap the
  *     estimators, a TSecr older than that gives no sample, and the RTO
  *     is never 0 (Linux fa472d53d9b7, f22d5042faa6, 3d7d0b7b0471,
- *     1b91d9c09aa7, 5d2a5ad03677).
+ *     1b91d9c09aa7, 5d2a5ad03677);
+ *   - ACKs sent while the peer's scaled window ends just short of
+ *     SND.NXT carry SND.NXT: the rounding allowed is the peer's scale,
+ *     not ours (Linux 16b0459c5be9).
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include "t_tcp_common.h"
@@ -38,6 +41,8 @@
 static struct rt_netif tun;
 static struct rt_bufq capq;
 static struct rt_sockctx ctx;
+static int syn_wscale = -1;     /* window scale option in injected SYNs */
+static u16 inj_win = 65535;     /* window field of injected segments */
 
 static int fake_output(struct rt_netif *nif, struct rt_buf *b, const u8 *dsthw, u16 et)
 {
@@ -125,7 +130,7 @@ static void inject(u16 sport, u16 dport, u8 flags, u32 seq, u32 ack, u32 len,
                    int ts, u32 tsval, u32 tsecr)
 {
 	struct rt_iphdr ip;
-	u32 opt = ((flags & F_SYN) ? 4 : 0) + (ts ? 12 : 0), o = 20;
+	u32 opt = ((flags & F_SYN) ? (syn_wscale >= 0 ? 8 : 4) : 0) + (ts ? 12 : 0), o = 20;
 	struct rt_buf *b = rt_buf_alloc(RT_BUF_HEADROOM, 20 + opt + len);
 	u8 *th;
 
@@ -139,12 +144,19 @@ static void inject(u16 sport, u16 dport, u8 flags, u32 seq, u32 ack, u32 len,
 	rt_put_be32(th + 8, ack);
 	th[12] = (u8)(((20 + opt) / 4) << 4);
 	th[13] = flags;
-	rt_put_be16(th + 14, 65535);
+	rt_put_be16(th + 14, inj_win);
 	if (flags & F_SYN) {
 		th[o] = 2;
 		th[o + 1] = 4;
 		rt_put_be16(th + o + 2, 1400);
 		o += 4;
+		if (syn_wscale >= 0) {
+			th[o] = 1;
+			th[o + 1] = 3;
+			th[o + 2] = 3;
+			th[o + 3] = (u8)syn_wscale;
+			o += 4;
+		}
 	}
 	if (ts) {
 		th[o] = 1;
@@ -483,6 +495,63 @@ static void test_rtt_clamps(void)
 	close_fd(fd);
 }
 
+static void test_acceptable_seq_wscale(void)
+{
+	static u8 data[24576];
+	struct seg syn, s;
+	struct tcp_sock *tp;
+	u32 una, nxt, p, d, acks = 0, good = 0;
+	int fd;
+
+	/* the peer scales by more than we do: P = ours + 3 */
+	syn_wscale = 3;
+	fd = open_conn(9107, 0, &syn);
+	syn_wscale = -1;
+	tp = lookup(syn.sport, 9107);
+	CHECK(tp && tp->rx_opt.wscale_ok);
+	if (!tp || !tp->rx_opt.wscale_ok)
+		return;
+	p = tp->rx_opt.rcv_wscale + 3u;
+	if (p > 14)
+		p = 14;
+	CHECK(tp->rx_opt.snd_wscale == 3);
+	if (p != 3) {
+		/* reopen with the scale wanted */
+		close_fd(fd);
+		syn_wscale = (int)p;
+		fd = open_conn(9108, 0, &syn);
+		syn_wscale = -1;
+		tp = lookup(syn.sport, 9108);
+		CHECK(tp && tp->rx_opt.snd_wscale == p);
+		if (!tp)
+			return;
+	}
+	una = syn.seq + 1;
+	/* in flight: one and a half scale units; then the peer's window
+	 * shrinks to one unit, ending half a unit before SND.NXT (more than
+	 * our own scale unit) */
+	d = (1u << p) + (1u << (p - 1));
+	memset(data, 'w', sizeof(data));
+	CHECK(rt_api_send(&ctx, fd, data, (int)d, 0) == (int)d);
+	advance(1);
+	drain();
+	nxt = tp->snd_nxt;
+	CHECKV(nxt == una + d, "sent %u of %u", nxt - una, d);
+	inj_win = 1;
+	inject(syn.dport == 9107 ? 9107 : 9108, syn.sport, F_ACK | F_PSH, PEER_ISN + 1, una, 1, 0, 0, 0);
+	inj_win = 65535;
+	CHECK(tcp_wnd_end(tp) == una + (1u << p));
+	advance(300);
+	while (take(&s))
+		if (!s.len && s.ack == PEER_ISN + 2) {
+			acks++;
+			good += s.seq == nxt;
+		}
+	CHECKV(acks >= 1 && good == acks, "%u ACKs, %u at SND.NXT (our ws %u, peer's %u)", acks, good,
+	       tp->rx_opt.rcv_wscale, p);
+	close_fd(fd);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -509,6 +578,7 @@ int main(void)
 	test_synrecv_rst();
 	test_ts_offset();
 	test_rtt_clamps();
+	test_acceptable_seq_wscale();
 
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
