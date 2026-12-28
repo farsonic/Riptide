@@ -75,8 +75,8 @@ Releases are built with gcc (faster code; see AMIGA.md, "Building").
    `build/riptide-X.lha`, `build/riptide-X.readme`,
    `build/aminet/riptide.{lha,readme}` and `build/riptide-X.hdf`: an 8 MB
    hard disk image (RDB, FFS partition `RIPTIDE`, volume `Riptide`) with
-   the package, for emulators, PiStorm/Emu68 and CF/SD cards. Since 0.3x
-   the package no longer fits an 880 KB floppy, so there is no ADF.
+   the package, for emulators, PiStorm/Emu68 and CF/SD cards. At 1.8 MB
+   the package fits no floppy (880 KB or 1.76 MB), so there is no ADF.
 4. The release on GitHub: `gh release create vX build/riptide-X.lha
    --notes-file dist/RELEASE-NOTES-vX.md`. Cloud sessions cannot push tags
    or create releases; the maintainer does that step.
