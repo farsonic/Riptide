@@ -694,6 +694,20 @@ static void test_icmp_udp_input(void)
 	rt_netif_input(&ptp0, make_ip(peer, me, 1, echo, sizeof(echo)), RT_ETH_P_IP, NULL, 0);
 	CHECK(ptp0_cap.q.qlen == 0);
 	echo[10] ^= 1;
+	/* from the wire with our own address (or a broadcast) as source:
+	 * martian, dropped (Linux fib_validate_source), not answered to
+	 * ourselves */
+	{
+		u32 ae = rt_ipstat.InAddrErrors, req = rt_icmpstat.InEchos;
+		rt_netif_input(&ptp0, make_ip(me, me, 1, echo, sizeof(echo)), RT_ETH_P_IP, NULL, 0);
+		rt_netif_input(&eth0, make_ip(ip4(192, 168, 1, 10), ip4(192, 168, 1, 10), 1, echo, sizeof(echo)),
+		               RT_ETH_P_IP, NULL, 0);
+		rt_netif_input(&eth0, make_ip(ip4(192, 168, 1, 255), ip4(192, 168, 1, 10), 1, echo, sizeof(echo)),
+		               RT_ETH_P_IP, NULL, 0);
+		poll_stack();
+		CHECK(rt_ipstat.InAddrErrors == ae + 3 && rt_icmpstat.InEchos == req);
+		CHECK(ptp0_cap.q.qlen == 0 && eth0_cap.q.qlen == 0);
+	}
 	/* broadcast echo: ignored by default (bmcastecho=0) */
 	rt_netif_input(&eth0, make_ip(ip4(192, 168, 1, 5), ip4(192, 168, 1, 255), 1, echo, sizeof(echo)),
 	               RT_ETH_P_IP, NULL, RT_BUFF_BCAST);
