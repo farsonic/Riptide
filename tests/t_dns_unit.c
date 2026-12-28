@@ -660,6 +660,19 @@ static void test_netdb(void)
 	CHECK(!strcmp(rt_strerror(9999), "Unknown error"));
 }
 
+/* res_send() with an answer buffer smaller than a DNS header: refused
+ * before anything is sent (the TCP path wrote past such a buffer) */
+static void test_res_send_small(void)
+{
+	u8 q[64], ans[16];
+	int n = rt_res_mkquery(0, "www.example.org", 1, DNS_TYPE_A, q, sizeof(q));
+
+	CHECK(n > 12);
+	CHECK(rt_res_send(q, n, ans, 1) == -RT_NO_RECOVERY);
+	CHECK(rt_res_send(q, n, ans, 2) == -RT_NO_RECOVERY);
+	CHECK(rt_res_send(q, n, ans, 11) == -RT_NO_RECOVERY);
+}
+
 int main(void)
 {
 	rt_lock();
@@ -674,6 +687,7 @@ int main(void)
 	test_local_resolve();
 	test_config();
 	test_netdb();
+	test_res_send_small();
 	printf("t_dns_unit: %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }

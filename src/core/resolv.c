@@ -2360,7 +2360,9 @@ int rt_res_send(const u8 *msg, int msglen, u8 *answer, int anslen)
 	int r, disallowed;
 	u16 size;
 
-	if (!msg || msglen < 12 || msglen > 0xffff || !answer || anslen <= 0)
+	/* an answer buffer smaller than a header cannot hold one: the TCP
+	 * path once set the TC bit in byte 2 of a 1- or 2-byte buffer */
+	if (!msg || msglen < 12 || msglen > 0xffff || !answer || anslen < 12)
 		return -RT_NO_RECOVERY;
 	rt_lock();
 	disallowed = rt_dns_disallowed;
