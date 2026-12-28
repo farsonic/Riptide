@@ -101,7 +101,7 @@ static int arp_forced_gc(void)
 
 	for (i = 0; i < ARP_HASH; i++)
 		for (e = arp_tab[i]; e; e = e->next)
-			if (e->state != ST_STATIC &&
+			if (e->state != ST_STATIC && e->state != ST_INCOMPLETE &&
 			    (!victim || (s32)((now - e->used_ms) - (now - victim->used_ms)) > 0))
 				victim = e;
 	if (!victim)
@@ -360,13 +360,11 @@ void rt_arp_input(struct rt_netif *nif, struct rt_buf *b)
 	for_us = rt_netif_has_addr(nif, tip);
 	e = sip ? arp_lookup(nif, sip) : NULL;
 
-	if (sip && op == ARPOP_REPLY && !e && memcmp(tha, nif->hwaddr, 6) == 0) {
-		/* Reply to one of our probes (e.g. DHCP conflict detection with
-		 * sender 0.0.0.0): record it so the caller can see it. */
-		e = arp_create(nif, sip);
-	}
-	if (sip && !e && for_us) {
-		/* RFC 826 "merge": a peer that talks to us will be talked to. */
+	if (sip && !e && for_us && op == ARPOP_REQUEST) {
+		/* RFC 826 "merge": a peer that asks for us will be talked to.
+		 * A reply creates nothing (Linux arp_accept=0): only an entry
+		 * we are resolving takes one, else anyone could plant entries
+		 * for neighbours not resolved yet, or fill the table */
 		e = arp_create(nif, sip);
 	}
 	if (e)

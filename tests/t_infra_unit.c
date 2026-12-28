@@ -524,6 +524,30 @@ static void test_arp(void)
 		CHECK(eth0_cap.q.qlen == 1);
 		flush_caps();
 	}
+
+	/* a reply nobody asked for creates nothing (Linux arp_accept=0): it
+	 * could plant an entry for a neighbour not resolved yet */
+	rt_netif_input(&eth0, make_arp(2, peer_mac, ip4(192, 168, 1, 66), eth0_mac, me), RT_ETH_P_ARP, peer_mac, 0);
+	CHECK(rt_arp_get(&eth0, ip4(192, 168, 1, 66), &e) < 0);
+	/* a flood of requests to us from 300 senders fills the table; the
+	 * entry still being resolved is not the one pushed out, nor its
+	 * queued packet */
+	{
+		u32 dst = ip4(192, 168, 1, 50);
+		b = make_ip(me, dst, 253, pl, 4);
+		CHECK(rt_netif_output_ip(&eth0, b, dst) == 0);
+		for (i = 0; i < 300; i++) {
+			rt_host_advance_clock(1);
+			rt_netif_input(&eth0, make_arp(1, peer_mac, ip4(192, 168, 2, 0) + rt_htonl((u32)i), zero, me),
+			               RT_ETH_P_ARP, peer_mac, RT_BUFF_BCAST);
+		}
+		CHECK(rt_arp_get(&eth0, dst, &e) == 0 && e.state == 0);
+		flush_caps();
+		rt_netif_input(&eth0, make_arp(2, peer_mac, dst, eth0_mac, me), RT_ETH_P_ARP, peer_mac, 0);
+		CHECK(eth0_cap.q.qlen == 1);
+		flush_caps();
+		rt_arp_flush(&eth0, 1);
+	}
 }
 
 /* ------------------------------------------------------------------ */
