@@ -575,6 +575,45 @@ static void test_ra_slaac(void)
 	flush(&eth0_cap);
 }
 
+/* RFC 4861 8.1: a redirect that fails validation is discarded whole, its
+ * target link-layer address too (once taken in: anyone on the link
+ * could point the router's entry at their own MAC) */
+static void test_redirect(void)
+{
+	static const u8 evil_mac[6] = { 0xde, 0xad, 0xbe, 0xef, 0, 1 };
+	struct rt_nexthop6 nh;
+	u8 m[64], hw[6], hw0[6];
+	int st0;
+
+	memset(hw0, 0, sizeof(hw0));
+	st0 = nd_state(&eth0, &rtr_ll, hw0);
+	/* from a node that is not our first hop: dst 2001:db8:77::1, target
+	 * the router, the attacker's MAC */
+	memset(m, 0, sizeof(m));
+	m[0] = RT_ND_REDIRECT;
+	memcpy(m + 8, rtr_ll.b, 16);
+	memcpy(m + 24, P("2001:db8:77::1")->b, 16);
+	m[40] = 2;                                 /* target link-layer address */
+	m[41] = 1;
+	memcpy(m + 42, evil_mac, 6);
+	deliver(&eth0, mkicmp(&peer_ll, &ll0, 255, m, 48), peer_mac);
+	memset(hw, 0, sizeof(hw));
+	CHECK(nd_state(&eth0, &rtr_ll, hw) == st0);
+	CHECK(!memcmp(hw, hw0, 6));
+	/* nor a neighbour entry for a new target */
+	memcpy(m + 8, P("fe80::77")->b, 16);
+	deliver(&eth0, mkicmp(&peer_ll, &ll0, 255, m, 48), peer_mac);
+	CHECK(nd_state(&eth0, P("fe80::77"), NULL) == -1);
+	/* the same from the router: taken, route and neighbour */
+	deliver(&eth0, mkicmp(&rtr_ll, &ll0, 255, m, 48), rtr_mac);
+	CHECK(nd_state(&eth0, P("fe80::77"), hw) >= 0 && !memcmp(hw, evil_mac, 6));
+	rt_lock();
+	CHECK(rt_ip6_route(P("2001:db8:77::1"), NULL, &nh) == 0 && rt_in6_eq(&nh.nexthop, P("fe80::77")));
+	rt_route6_delete(P("2001:db8:77::1"), 128, NULL, &eth0, RT_RTF_DYNAMIC);
+	rt_unlock();
+	flush(&eth0_cap);
+}
+
 /* a flood of router advertisements: each from another router with
  * another prefix; addresses, default routers and prefixes stay capped */
 static int count_autoconf(struct rt_netif *n)
@@ -1970,6 +2009,7 @@ int main(void)
 	rt_unlock();
 	test_bringup();
 	test_ra_slaac();
+	test_redirect();
 	test_neighbours();
 	test_dad_conflict();
 	test_gratuitous_na();

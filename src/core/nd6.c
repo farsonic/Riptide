@@ -811,7 +811,8 @@ static void redirect_input(struct rt_netif *nif, const struct rt_ip6hdr *ip6, co
 	memcpy(dst.b, m + 24, 16);
 	if (rt_in6_is_mcast(&dst) || (!rt_in6_is_linklocal(&target) && !rt_in6_eq(&target, &dst)))
 		goto bad;
-	route6_redirect(&dst, &target, nif, &ip6->src);
+	if (!route6_redirect(&dst, &target, nif, &ip6->src))
+		return;                 /* not from our first hop: none of it */
 	if (o.tlla && nif->type == RT_IFT_ETHER)
 		nd_learn(nif, &target, o.tlla);
 	return;

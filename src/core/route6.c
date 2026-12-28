@@ -417,32 +417,34 @@ void rt_ip6_pmtu_update(const rt_in6_addr *dst, u32 mtu)
 	pm->expire_s = rt_ip6_mtu_expires > 0 ? now + (u32)rt_ip6_mtu_expires : 0;
 }
 
-/* RFC 4861 8.3: accept a redirect from our current first hop for dst. */
-void route6_redirect(const rt_in6_addr *dst, const rt_in6_addr *target, struct rt_netif *nif,
+/* RFC 4861 8.3: accept a redirect from our current first hop for dst.
+ * 1 if taken; 0 if not, and then nothing of it may be used. */
+int route6_redirect(const rt_in6_addr *dst, const rt_in6_addr *target, struct rt_netif *nif,
                      const rt_in6_addr *from)
 {
 	struct rt_nexthop6 nh;
 	struct rt_route6 *r;
 
 	if (rt_ip6_forwarding || rt_ip6_route(dst, nif, &nh) < 0 || nh.netif != nif)
-		return;
+		return 0;
 	if (!rt_in6_eq(&nh.nexthop, from))
-		return;
+		return 0;
 	if (rt_in6_eq(target, dst)) {
 		/* the destination is on-link: host route without gateway */
 		rt_route6_delete(dst, 128, NULL, nif, RT_RTF_DYNAMIC);
 		if (rt_route6_add(dst, 128, NULL, nif, RT_RTF_DYNAMIC | RT_RTF_HOST, 0) < 0)
-			return;
+			return 0;
 	} else {
 		if (!rt_in6_is_linklocal(target))
-			return;
+			return 0;
 		rt_route6_delete(dst, 128, NULL, nif, RT_RTF_DYNAMIC);
 		if (rt_route6_add(dst, 128, target, nif, RT_RTF_DYNAMIC | RT_RTF_HOST, 0) < 0)
-			return;
+			return 0;
 	}
 	r = route6_find(dst, 128, NULL, nif);
 	if (r && (r->flags & RT_RTF_DYNAMIC))
 		r->expire_s = rt_ip6_seconds() + (u32)(rt_ip6_mtu_expires > 0 ? rt_ip6_mtu_expires : 600);
+	return 1;
 }
 
 void route6_init(void)

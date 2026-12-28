@@ -130,7 +130,7 @@ void route6_ra_update(const rt_in6_addr *dst, int plen, const rt_in6_addr *gw,
                       struct rt_netif *nif, u32 lifetime_s, s8 pref);
 struct rt_route6 *route6_find(const rt_in6_addr *dst, int plen, const rt_in6_addr *gw,
                               const struct rt_netif *nif);
-void route6_redirect(const rt_in6_addr *dst, const rt_in6_addr *target, struct rt_netif *nif,
+int route6_redirect(const rt_in6_addr *dst, const rt_in6_addr *target, struct rt_netif *nif,
                      const rt_in6_addr *from);
 /* Is dst on a link of ours (connected prefix)? Returns the interface. */
 struct rt_netif *route6_onlink(const rt_in6_addr *dst);
