@@ -1095,6 +1095,27 @@ static void test_exthdr(void)
 	b = take(&eth0_cap, RT_ICMP6_ECHO_REPLY, &m, &len);
 	CHECK(b && len == 16 && !memcmp(m + 4, echo + 4, 12) && rt_in6_eq(&((struct rt_ip6hdr *)b->data)->src, &ll0));
 	rt_buf_free(b);
+	/* an ICMPv6 error behind 17 and 30 Destination Options headers, the
+	 * last with an unknown option that asks for a Parameter Problem: none,
+	 * never an error about an error (RFC 4443 2.4 e.1); the chain is
+	 * followed as far as delivery does (it once gave up at 16) */
+	{
+		u8 q[31 * 8 + 8];
+		int nh, k;
+		for (nh = 17; nh <= 30; nh += 13) {
+			memset(q, 0, sizeof(q));
+			for (k = 0; k < nh; k++) {
+				q[k * 8] = k + 1 < nh ? RT_IPPROTO_DSTOPTS : RT_IPPROTO_ICMPV6;
+				q[k * 8 + 2] = k + 1 < nh ? 1 : 0x80;   /* PadN, or unknown "10" */
+				q[k * 8 + 3] = 4;
+			}
+			q[nh * 8] = RT_ICMP6_DST_UNREACH;
+			flush(&eth0_cap);
+			deliver(&eth0, mkpkt(&peer_ll, &ll0, RT_IPPROTO_DSTOPTS, 64, q, (u32)nh * 8 + 8), peer_mac);
+			CHECK(count_type(&eth0_cap, RT_ICMP6_PARAM_PROB) == 0);
+			advance(2000);              /* past the rate limit */
+		}
+	}
 
 	/* hop-by-hop with an unknown option, action 10: parameter problem code 2 */
 	{

@@ -290,7 +290,7 @@ int ip6_skip_exthdr(const u8 *pkt, u32 len, u8 *nxt)
 			*nxt = n;
 			return (int)off;
 		}
-		if (++hops > 16)
+		if (++hops > 32)        /* as far as ip6_deliver() goes */
 			return -1;
 		n = pkt[off];
 		off += hl;
