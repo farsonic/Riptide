@@ -404,7 +404,10 @@ int rt_arp_add_static(struct rt_netif *nif, u32 ip, const u8 *hw)
 	e = arp_lookup(nif, ip);
 	if (!e && !(e = arp_create(nif, ip)))
 		return -RT_ENOMEM;
-	arp_update(e, hw, 1);
+	if (e->state == ST_STATIC)
+		memcpy(e->hw, hw, 6);      /* arp_update() leaves static entries alone */
+	else
+		arp_update(e, hw, 1);
 	arp_set_state(e, ST_STATIC, 0);
 	return 0;
 }

@@ -490,6 +490,13 @@ static void test_arp(void)
 	rt_netif_input(&eth0, make_arp(2, eth0_mac + 0, ip4(192, 168, 1, 99), eth0_mac, me), RT_ETH_P_ARP, NULL, 0);
 	rt_arp_flush(&eth0, 1);
 	CHECK(find_arp(ip4(192, 168, 1, 99), &e) && memcmp(e.hw, peer_mac, 6) == 0);
+	/* "arp add" again ("ip neigh replace"): the entry takes the new
+	 * address, though ARP packets never change a static entry */
+	{
+		static const u8 other[6] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x41 };
+		CHECK(rt_arp_add_static(&eth0, ip4(192, 168, 1, 99), other) == 0);
+		CHECK(find_arp(ip4(192, 168, 1, 99), &e) && memcmp(e.hw, other, 6) == 0 && e.state == 3);
+	}
 	CHECK(rt_arp_delete(ip4(192, 168, 1, 99)) == 0 && rt_arp_delete(ip4(192, 168, 1, 99)) == -RT_ENOENT);
 
 	/* failed resolution of a locally sourced packet: ICMP host
