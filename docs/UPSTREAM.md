@@ -106,6 +106,82 @@ otherwise; tests under `tests`.
 
 ## Review log
 
+### 2026-12-28, security audit (after 0.40 was packaged)
+
+**Reviewed:** every path that parses what arrives from the network, read
+against Linux and the RFCs, with ASan/UBSan host tests for each finding:
+link layer and IPv4 (ip.c, ip_frag.c, icmp.c, arp.c, igmp.c, vlan.c,
+netif.c, buf.c); IPv6 (ip6.c, ip6_frag.c, icmp6.c, nd6.c, ip6_if.c,
+route6.c); TCP (tcp_input.c, tcp_minisocks.c, tcp_main.c, tcp_output.c,
+tcp_recovery.c, tcp_mtup.c); UDP services and filters (udp.c, dhcp.c,
+dhcp6.c, resolv.c, mdns.c, ntp.c, raw.c, bpf.c, capture.c, random.c).
+
+**Taken in (each with a test that fails without it):**
+
+| Problem | Reach | Commit |
+|---|---|---|
+| IPv6 reassembly walked the datagram with the last fragment's header offsets: past the buffer, a 4 GB length wrap | anyone, two fragments | adcf0f5 |
+| Nested priority tags (VID 0) recursed once per tag: ~360 levels on an Amiga stack | LAN, no VLAN needed | 37727f9 |
+| SNTP's name lookup took an answer from any address with port 53: the clock could be set by anyone | anyone, no spoofing | 08e20a9 |
+| A refused Redirect still taught its target link-layer address (router entry hijacked) | link | 3b205b7 |
+| RA prefix options deleted other routers' routes and ::/0; RDNSS lifetime 0 removed configured servers | link | f4e7101 |
+| ICMPv6 error about an ICMPv6 error behind 17-31 extension headers (RFC 4443 2.4 e.1) | link, multicast | 2387a8c |
+| res_send() with a 1-2 byte answer buffer: heap overflow on the TCP path | application | 0ae83a7 |
+| DNS name decompression followed any number of pointers: quadratic CPU per message | link (mDNS), DNS over TCP | f9c97c9 |
+| ARP replies created entries for any address; forced GC evicted entries being resolved | LAN | f6e1eae |
+| Our own address or a broadcast accepted as IPv4 source from the wire (Linux fib_validate_source) | LAN | 1a40c7f, 301b68d |
+| MTU probing's u16 search_high wrapped for a peer MSS near 65535 (MSS 48) | peer | 10100dd |
+| SYN-RECEIVED answered every duplicate SYN and out-of-window segment (Linux 4fb17a609167) | anyone | 6b34dc6 |
+| Path MTU lowered by "frag needed"/Packet Too Big with no matching socket | anyone | db3d18f |
+| DHCPNAK accepted in BOUND (RFC 2131 4.4) | LAN | b43a5cb |
+| .local resolver took answers from off-link sources (RFC 6762 11) | anyone, guessing port and ID | 830c0e9 |
+| A host name starting with a dot gave mDNS an empty label (malformed probes) | LAN (DHCP option 12) | ddcefaa |
+
+**Checked and sound (one line each, do not re-check):**
+
+* IPv4: header checks, options never parsed on input, reassembly (RFC
+  5722-style overlaps, 65535 bounds, RFC 1858, 64 queues/64 fragments/
+  256 KB), smurf and ICMP error suppression, ICMP rate limits, IGMP
+  parsing, IP ID per RFC 6864/7739 (keyed buckets as Linux ip_idents).
+* IPv6: options and action bits, routing headers refused, RFC 5722/7112/
+  6946 reassembly rules and limits, ND validation (hop limit 255, option
+  lengths, DAD rules, RFC 6980), caps on neighbours, routes, addresses
+  (two-hour rule), redirects and PMTU entries; MLD parsing.
+* TCP: option parsing (MSS, wscale <= 14, SACK blocks, TFO cookie), data
+  offset, out-of-order queue pruning, SACK scoreboard (no splitting, so
+  not the CVE-2019-11477 class), RFC 5961, PAWS, SYN cookies, ISN per
+  RFC 6528 (SipHash), timestamp offsets, ports per RFC 6056 algorithm 4
+  (the 2026-12-02 entry says 3; it is 4), urgent pointer, TIME_WAIT
+  limits, persist and keepalive.
+* UDP services: BPF validator (forward jumps, division by zero, scratch
+  index, packet bounds) reachable only from applications; capture ring
+  bounds; DHCPv4 options 119/121/overload; DNS: ID, source address and
+  port, fresh random port per lookup (RFC 5452), CNAME chain limits,
+  RFC 9715 no fragmented answers; SNTP answer checks (nonce, mode,
+  stratum, KoD after the nonce); ChaCha20 RNG with fast key erasure.
+
+**Not relevant / kept as is:**
+
+* RFC 1337 (RST in TIME_WAIT): Linux's default tcp_rfc1337=0 too; a
+  blind attacker needs the exact sequence number.
+* Linux 79e3602caa6f (no global challenge ACK limit by default):
+  Riptide keeps it, randomised to 500-1500/s behind the per-connection
+  500 ms limit; reading it needs about a thousand connections of one's
+  own to the host.
+
+**Open items (effort):**
+
+| Item | Why | Effort |
+|---|---|---|
+| Mac: seed the RNG with more than Ticks/Microseconds/Time (save a seed file; fold in frame timing before the TCP keys are drawn) | ISN, port and cookie keys are drawn at start from perhaps 30-40 bits | 0.5 day; needs a Mac to check |
+| DHCPv6: compare the Reply's Client ID (RFC 8415 16.10); refuse ::, multicast and ::1 as DNS servers; reject spaces and control bytes in option 24 | spoofed replies on the link | 0.5 day |
+| DHCPv4: ACK in REQUESTING must come from the chosen server identifier | spoofed ACK on the link | 0.5 hour |
+| mDNS: rate limit unicast (QU and legacy) answers | 3-5x amplification on the link | 0.5 day |
+| ARP: 1 s lock time before a request overwrites a REACHABLE entry (Linux locktime) | makes poisoning races harder | 0.5 hour |
+| RA: floors for retransmit timer (10 ms) and reachable time (100 ms); rate limit the "duplicate address" warning | probe bursts, log flooding from the link | 1 hour |
+| DNSSL: a 63-character label is refused (off by one) | correctness | 10 min |
+| MLDv2 report cut at 50 groups, no second report | only with many local joins | 1 hour |
+
 ### 2026-12-28, second pass (after 0.40 was packaged)
 
 **Reviewed up to:** the same releases and RFCs; the commits that the
@@ -244,7 +320,7 @@ memberships by group and interface index, so nothing leaks).
 * Linux AccECN series (2025-2026): see open items; not a fix.
 * Linux 7da62262ec96 (ip_local_port_step_width), d4d8c6e6fd2a (ehash
   secrets at connect): hashing internals; Riptide's port choice is
-  RFC 6056 algorithm 3 with its own secret.
+  RFC 6056 algorithm 4 with its own secret.
 * Linux 24717a02aee4 (NUD_FAILED from NA, routers with
   accept_untracked_na): router behaviour.
 * RFC 10049 Roughtime (experimental), 10030 NTP over PTP: SNTP client
