@@ -11,6 +11,7 @@
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include "cmdlib.h"
+#include "rt/rt_version.h"
 #include "gen/bsdsocket_calls.h"
 
 static int opt_stats, opt_brief, opt_details;
@@ -878,8 +879,10 @@ static int do_addr(int argc, char **argv, int i)
 		cl_printf("Command \"%s\" is unknown, try \"ip address help\".\n", cmd);
 		return CL_ERROR;
 	}
-	if (!replace && f->addr && f->addr != addr) {
-		/* a further address (Linux: secondary, or primary of its own subnet) */
+	if (f->addr && f->addr != addr) {
+		/* a further address (Linux: secondary, or primary of its own
+		 * subnet); "replace" too: it adds the address or updates it,
+		 * and leaves the others, the primary one included, alone */
 		FreeVec(d);
 		r = rt_snprintf(line, sizeof(line), "ifconfig %s alias %s/%d", dev, cl_ip(addr, a), bits < 0 ? 32 : bits);
 		if (brd)
@@ -1262,6 +1265,15 @@ static int do_route(int argc, char **argv, int i)
 			return run(cl_line("route flush dev %s", argv[i + 1]));
 		if (!strcmp(argv[i], "all") || !strcmp(argv[i], "table"))
 			return run("route flush");
+		if (strchr(argv[i], '.') || !strcmp(argv[i], "default")) {
+			/* "ip route flush PREFIX": every route to it, whatever the
+			 * gateway (none there: nothing to do, as on Linux) */
+			int n;
+			for (n = 0; n < 64; n++)
+				if (run_quiet(cl_line("route del %s", argv[i])) != CL_OK)
+					break;
+			return CL_OK;
+		}
 		cl_printf("Error: unsupported flush selector \"%s\".\n", argv[i]);
 		return CL_ERROR;
 	}
@@ -1660,7 +1672,7 @@ static int ip_main(int argc, char **argv)
 			}
 			opt_family = !strcmp(argv[i], "inet6") ? 6 : !strcmp(argv[i], "inet") ? 4 : 0;
 		} else if (cl_match(o, "Version")) {
-			cl_puts("ip utility, Riptide 0.40\n");
+			cl_puts("ip utility, Riptide " RIPTIDE_VERSION_STRING "\n");
 			return CL_OK;
 		} else if (cl_match(o, "help")) {
 			usage();
