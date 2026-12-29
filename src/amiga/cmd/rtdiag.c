@@ -124,6 +124,10 @@ static int rtdiag_main(int argc, char **argv)
 	BPTR lock;
 	int c, i, verbose = 0;
 
+	if (argc > 1 && !strcmp(argv[1], "--help")) {
+		usage();
+		return CL_OK;
+	}
 	while ((c = cl_getopt(argc, argv, "o:t:i:s:vh", &g)) != -1) {
 		switch (c) {
 		case 'v': verbose = 1; break;

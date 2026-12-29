@@ -2037,6 +2037,10 @@ static int ftp_main(int argc, char **argv)
 	const char *outfile = NULL;
 	u32 port = 21, n;
 
+	if (argc > 1 && !strcmp(argv[1], "--help")) {
+		usage();
+		return CL_OK;
+	}
 	memset(&g, 0, sizeof(g));
 	while ((c = cl_getopt(argc, argv, "nvpAidguo:t:P:h46", &g)) != -1) {
 		switch (c) {

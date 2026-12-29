@@ -116,6 +116,10 @@ static int nc_main(int argc, char **argv)
 	char *buf, a[CL_ADDRSTRLEN];
 	const char *tcp_host = NULL;
 
+	if (argc > 1 && !strcmp(argv[1], "--help")) {
+		usage();
+		return CL_OK;
+	}
 	memset(&g, 0, sizeof(g));
 	while ((c = cl_getopt(argc, argv, "ldvuw:p:hn46m:I:T:Lc:FK:", &g)) != -1) {
 		switch (c) {
