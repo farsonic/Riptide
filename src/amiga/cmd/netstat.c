@@ -11,6 +11,7 @@
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include "cmdlib.h"
+#include "rt/rt_version.h"
 #include "gen/bsdsocket_calls.h"
 #include "gen/riptide_calls.h"
 
@@ -21,7 +22,7 @@ static void usage(void)
 {
 	cl_puts("usage: netstat [-veenNcCF] [<Af>] -r         netstat {-V|--version|-h|--help}\n"
 	        "       netstat [-vnNcaeol] [<Socket> ...]\n"
-	        "       netstat { [-veenNac] -i | [-cnNe] -M | -s [-6tuw] | -g [-46] }\n"
+	        "       netstat { [-veenNac] -i | -s [-6tuw] | -g [-46] }\n"
 	        "       netstat -T [-46anlc]\n"
 	        "\n"
 	        "        -r, --route              display routing table\n"
@@ -576,7 +577,8 @@ static int show_stats(void)
 		show_stats6();
 		return CL_OK;
 	}
-	if (all) {
+	/* -w (raw): the IP and ICMP sections, as on Linux */
+	if (all || opt_w) {
 		struct rt_ip_stats *s;
 		struct rt_icmp_stats *c;
 		if (!(d = stat_dump(RT_CTL_IPSTAT, sizeof(*s))))
@@ -762,7 +764,7 @@ static int netstat_main(int argc, char **argv)
 		case '6': opt_family = 6; break;
 		case 'A': opt_family = !strcmp(g.arg, "inet6") ? 6 : !strcmp(g.arg, "inet") ? 4 : 0; break;
 		case 'r': case 'i': case 's': case 'g': case 'T': mode = c; break;
-		case 'V': cl_puts("netstat (Riptide) 0.40\n"); return CL_OK;
+		case 'V': cl_puts("netstat (Riptide) " RIPTIDE_VERSION_STRING "\n"); return CL_OK;
 		case '?': usage(); return CL_ERROR;
 		default: break;
 		}
