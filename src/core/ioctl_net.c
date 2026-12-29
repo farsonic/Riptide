@@ -107,6 +107,8 @@ static int arp_ioctl(u32 req, void *arg)
 			return r;
 		if ((nh.flags & RT_RTF_GATEWAY) || nh.netif->type != RT_IFT_ETHER)
 			return -RT_ENETUNREACH;
+		if (!(fl & RT_ATF_PERM))
+			return rt_arp_add_temp(nh.netif, ip, ar->arp_ha.sa_data);
 		return rt_arp_add_static(nh.netif, ip, ar->arp_ha.sa_data);
 	case RT_SIOCGARP:
 	case RT_SIOCGARP_BSD:

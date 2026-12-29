@@ -1656,7 +1656,7 @@ default via 10.0.2.2 dev eth0 proto dhcp src 10.0.2.15
 | `ip route [show] [cache]` | routes with `proto kernel/static/dhcp/redirect`; `cache` lists path MTU entries |
 | `ip route add\|del\|replace\|change\|append PREFIX\|default [via GW] [dev IF] [metric N] [mtu N]` | also `ip route add unreachable PREFIX` |
 | `ip route get ADDR` | which route a packet would take |
-| `ip route flush dev IF\|cache\|all` | |
+| `ip route flush PREFIX\|dev IF\|cache\|all` | |
 | `ip neigh [show [dev IF]]` | ARP table: `10.0.2.2 dev eth0 lladdr 52:55:0a:00:02:02 REACHABLE` |
 | `ip neigh add\|replace ADDR lladdr MAC [dev IF] [nud permanent]` | entries are always permanent |
 | `ip neigh del ADDR [dev IF]`, `ip neigh flush [dev IF]` | |
@@ -1754,7 +1754,9 @@ Address                  HWtype  HWaddress           Flags Mask            Iface
 1> arp -d 10.0.2.4
 ```
 
-Flags: `C` complete, `M` permanent. Proxy ARP (`pub`) is not supported.
+Flags: `C` complete, `M` permanent. `arp -s` makes a permanent entry; with
+`temp` after the address it ages out like one Riptide learned itself. Proxy
+ARP (`pub`) is not supported.
 
 ### netstat
 

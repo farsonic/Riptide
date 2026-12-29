@@ -343,6 +343,7 @@ void rt_arp_input(struct rt_netif *nif, struct rt_buf *b);
 int  rt_arp_resolve_output(struct rt_netif *nif, struct rt_buf *b, u32 nexthop);
 void rt_arp_flush_if(struct rt_netif *nif);
 int  rt_arp_add_static(struct rt_netif *nif, u32 ip, const u8 *hw);
+int  rt_arp_add_temp(struct rt_netif *nif, u32 ip, const u8 *hw);
 int  rt_arp_delete(u32 ip);
 /* Look up the entry for ip (on nif, or any interface if NULL). 0 or -RT_ENOENT. */
 int  rt_arp_get(const struct rt_netif *nif, u32 ip, struct rt_arp_entry_info *out);

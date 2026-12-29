@@ -412,6 +412,22 @@ int rt_arp_add_static(struct rt_netif *nif, u32 ip, const u8 *hw)
 	return 0;
 }
 
+/* "arp -s HOST MAC temp": an entry that ages out like a learned one */
+int rt_arp_add_temp(struct rt_netif *nif, u32 ip, const u8 *hw)
+{
+	struct arp_entry *e;
+
+	if (!nif || nif->type != RT_IFT_ETHER || !ip || (hw[0] & 1))
+		return -RT_EINVAL;
+	e = arp_lookup(nif, ip);
+	if (!e && !(e = arp_create(nif, ip)))
+		return -RT_ENOMEM;
+	if (e->state == ST_STATIC)
+		arp_set_state(e, ST_STALE, ARP_GC_STALE_MS);   /* no longer permanent */
+	arp_update(e, hw, 1);
+	return 0;
+}
+
 int rt_arp_delete(u32 ip)
 {
 	int i, n = 0;

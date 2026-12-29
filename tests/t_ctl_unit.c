@@ -316,11 +316,25 @@ static void test_ioctls(struct rt_sockctx *ctx, int fd)
 	memset(bsdar, 0, sizeof(bsdar));
 	sin_set((struct rt_sockaddr *)bsdar, ip4(10, 0, 2, 2));
 	memcpy(bsdar + 18, "\x52\x55\x0a\x00\x02\x03", 6);
+	fl = RT_ATF_PERM;
+	memcpy(bsdar + 32, &fl, 4);
 	CHECK(rt_api_ioctl(ctx, fd, RT_SIOCSARP_BSD, bsdar) == 0);
 	memset(bsdar + 16, 0, 20);
 	CHECK(rt_api_ioctl(ctx, fd, RT_SIOCGARP_BSD, bsdar) == 0);
 	memcpy(&fl, bsdar + 32, 4);
 	CHECK(bsdar[23] == 0x03 && (fl & RT_ATF_PERM));
+	/* without ATF_PERM ("arp -s HOST MAC temp"): an ordinary entry that
+	 * ages out, not a permanent one */
+	memset(&ar, 0, sizeof(ar));
+	sin_set(&ar.arp_pa, ip4(192, 168, 1, 52));
+	memcpy(ar.arp_ha.sa_data, "\x52\x55\x0a\x00\x02\x04", 6);
+	CHECK(rt_api_ioctl(ctx, fd, RT_SIOCSARP, &ar) == 0);
+	memset(ar.arp_flags, 0, 4);
+	CHECK(rt_api_ioctl(ctx, fd, RT_SIOCGARP, &ar) == 0);
+	memcpy(&fl, ar.arp_flags, 4);
+	CHECK(!memcmp(ar.arp_ha.sa_data, "\x52\x55\x0a\x00\x02\x04", 6));
+	CHECK(fl == (RT_ATF_INUSE | RT_ATF_COM));
+	CHECK(rt_api_ioctl(ctx, fd, RT_SIOCDARP, &ar) == 0);
 
 	n = fetch("net.riptide.neigh", sizeof(struct rt_ctl_neigh));
 	CHECK(n == 2);
