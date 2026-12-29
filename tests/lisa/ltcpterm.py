@@ -29,7 +29,7 @@ HEAD = '>IHHIHhHH6I'                # magic version op client seq result sock co
 
 OPS = dict(HELLO=1, BYE=2, INFO=3, SOCKET=4, BIND=5, LISTEN=6, ACCEPT=7, CONNECT=8, CONNNAME=9, SEND=10, RECV=11,
            SENDTO=12, RECVFROM=13, SHUTDOWN=14, CLOSE=15, STATE=16, POLL=17, SETOPT=18, GETOPT=19, LOOKUP=20,
-           FOUND=21, PING=22, PINGRES=23, SECURE=24, WAIT=25, MYADDR=26, CONFIG=27)
+           FOUND=21, PING=22, PINGRES=23, SECURE=24, WAIT=25, MYADDR=26, CONFIG=27, FILES=64)
 NW_WAIT, NW_CLOSED = -8650, -8651
 NE = dict(NOPROV=8601, VERS=8602, NOSOCK=8603, BADSOCK=8604, BADADDR=8605, REFUSED=8606, RESET=8607,
           TIMEOUT=8608, UNREACH=8609, NONAME=8610, NODNS=8611, INUSE=8612, NOTCONN=8613, SHUT=8614, NOCAP=8615,
@@ -561,6 +561,58 @@ def tests(prov, args):
     check(a.sock == 1 and b.sock == 1 and ans.result == NE['BADSOCK'], 'each client numbers its own sockets')
     for k in cs[:n]:
         k.x('BYE')
+    files_tests(prov)
+
+
+def files_tests(prov):
+    """FILES (section 16, 28 December 2026): the file service carried by LisaTCP, one owner at a time, while
+    every client keeps the network; on a card without one, neNoCap"""
+    a, b = Client(prov), Client(prov)
+    caps = a.hello(name='lagoon-a', pid=201).a[1]
+    b.hello(name='lagoon-b', pid=202)
+
+    def files(k, seq, kind=0, arg=0, seen=0, data=b''):
+        return k.x('FILES', a=(seq, kind, arg, seen, 0), data=data)
+
+    def say_for(k, seq, kind, arg=0, secs=30, between=None):
+        """the ask, then polls until the say that answers it"""
+        ans, seen, end = files(k, seq, kind, arg), 0, time.time() + secs
+        while time.time() < end:
+            if ans.result == 0 and ans.a[0] and ans.a[2] == seq:
+                return ans
+            if ans.result == 0 and ans.a[0]:
+                seen = ans.a[0]
+            if between:
+                between()
+            prov.pause()
+            ans = files(k, seq, kind, arg, seen)
+        return ans
+
+    if not caps & 0x1000:
+        ans = files(a, 1, 1, 10)
+        check(ans.result == NE['NOCAP'], 'FILES on a card without a file service: %s' % result_name(ans.result))
+    else:
+        others = []
+
+        def meanwhile():
+            if not others:
+                others.append(files(b, 1, 1, 10).result)
+                others.append(b.x('SOCKET', a=(UDP, 0)).result)
+        ans = say_for(a, 1, 1, 10, between=meanwhile)      # HELLO with 10 rows: VIEW, the servers looked for
+        check(ans.result == 0 and ans.a[1] == 1 and ans.count >= 2,
+              'FILES: HELLO answered with VIEW, %d rows (%s)' % (ans.a[3], result_name(ans.result)))
+        sess = ans.a[4]
+        check(others[:1] == [NE['BUSY']], 'FILES: a second program while the first has it: %s' %
+              (result_name(others[0]) if others else 'not asked'))
+        check(others[1:] == [0], 'the second program has the network all the same, while the service works')
+        ans = files(a, 1, 1, 10, ans.a[0])
+        check(ans.result == 0 and ans.count == 0, 'FILES: a say already taken comes without its data again')
+        a.x('BYE')
+        ans = b.until('FILES', a=(1, 1, 10, 0, 0), secs=30)
+        check(ans.result == 0 and ans.a[4] != sess, 'FILES: after BYE the second program has it, a new session')
+        ans = say_for(b, 1, 1, 10)
+        check(ans.result == 0 and ans.a[1] == 1 and ans.a[2] == 1, 'FILES: its HELLO is answered, not the first\'s')
+    b.x('BYE')
 
 
 def main():

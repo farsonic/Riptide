@@ -204,6 +204,19 @@ static void net_begin(void)
 
 /* ---- the turns -------------------------------------------------------------------------- */
 int card_in_poll(void) { return in_poll; }
+/* a LisaTCP block's exchange, in every turn (ltcp_prov.c); in_poll, so that nothing in it waits for a turn */
+static void ltcp_turn(int begin)
+{
+	struct lisacard_ltcp *t = card_ltcp();
+	if (!t)
+		return;
+	in_poll++;
+	if (begin)
+		ltcp_turn_begin(t);
+	else
+		ltcp_turn_end(t);
+	in_poll--;
+}
 static void stack_poll(void)
 {
 	rt_lock();
@@ -229,10 +242,12 @@ static void turn_begin(void)
 	net_begin();
 	in_poll--;
 	stack_poll();
+	ltcp_turn(1);
 }
 static void turn_end(void)
 {
 	u16 flags = 0;
+	ltcp_turn(0);
 	stack_poll();                               /* what this turn's work left for the stack to do */
 	blk->out_len = rt_htons((u16)con_flush(blk->out, LISACARD_OUT));
 	blk->tx_len = rt_htons((u16)net_flush(blk->tx, LISACARD_FRAMES));
@@ -268,6 +283,10 @@ void card_sleep(u32 ms)
 struct lisacard_files *card_files(void)
 {
 	struct lisacard_files *x;
+#ifdef CARD_FILES
+	if (card_ltcp())                            /* the file service carried by LisaTCP (ltcp_prov.c) */
+		return ltcp_files_box();
+#endif
 	if (blk == &scratch || port_block_bytes() < LISACARD_FILES_BYTES ||
 	    rt_ntohs(blk->version) != LISACARD_VERSION_FILES)
 		return NULL;

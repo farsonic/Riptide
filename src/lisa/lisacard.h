@@ -109,6 +109,10 @@ _Static_assert(sizeof(struct lisacard_block) == LISACARD_BYTES, "struct lisacard
 #define LISACARD_VERSION_FILES 2u
 #define LISACARD_FILES_MAGIC   0x4C46494Cu  /* 'LFIL' */
 #define LISACARD_FILES_DATA    4096u        /* bytes in each mailbox */
+/* 28 December 2026: an ask only the host puts in, when the file service is carried by LisaTCP (Riptide's
+   docs/LISATCP.md, section 16) and the program that had it has gone: the service stops what it was doing, forgets
+   its server and answers with any say. The next program to ask starts afresh. */
+#define LISACARD_FILES_GONE    0xFFFFu
 
 struct lisacard_files {
     uint32_t magic;             /* tool: LISACARD_FILES_MAGIC */

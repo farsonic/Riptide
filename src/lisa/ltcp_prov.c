@@ -52,8 +52,13 @@
 #define LP_NAME_MS  30000               /* a connection by name: lookups and attempts */
 #define LP_LOOK_MS  10000
 
+#ifdef CARD_FILES
+#define LP_CAPS_F LTCP_C_FILES
+#else
+#define LP_CAPS_F 0
+#endif
 #define LP_CAPS (LTCP_C_IPV4 | LTCP_C_IPV6 | LTCP_C_TCP | LTCP_C_UDP | LTCP_C_DNS | LTCP_C_BYNAME | LTCP_C_ECHO | \
-                 LTCP_C_LISTEN | LTCP_C_CONFIG)
+                 LTCP_C_LISTEN | LTCP_C_CONFIG | LP_CAPS_F)
 
 struct lp_sock {
 	u8  used, kind, fam;                /* fam: what SOCKET asked for, 0 (either), 4 or 6 */
@@ -93,6 +98,65 @@ static int ctx_ok;
 static struct lp_client cl[LP_CLIENTS];
 static u8 gen[LP_CLIENTS];
 static u16 epoch;                       /* this start's: a client of an earlier one gets neGone */
+
+#ifdef CARD_FILES
+/* 28 December 2026: the file service carried by LisaTCP (docs/LISATCP.md, section 16). The owner asked to "Share
+   Lagoon's card": Lagoon's tool loaded the card's program for itself, and while it did no other program had the
+   network. Now the card that serves every LisaTCP program carries the file service too: Lagoon's file service
+   (lisa_share.c) runs as the card's main loop, its mailboxes are fbox below instead of a tool's block, and one
+   client at a time, the owner, puts its asks in and takes the says out with FILES exchanges. The exchanges are
+   answered inside every turn (card_os.c), so they go on while the file service waits for a server. */
+#define LP_FILES_LEASE_MS 10000         /* an owner that has not asked for this long may be replaced */
+static struct lisacard_files fbox;      /* the file service's mailboxes */
+static u32 f_owner;                     /* the owning client's id, 0 none */
+static u32 f_seen_ms;                   /* the owner's last FILES */
+static u32 f_session;                   /* one more for each new owner */
+static u16 f_tool_seq;                  /* the owner's number for its last ask */
+static u16 f_card_seq;                  /* the number that ask has in the box */
+static u16 f_say_base;                  /* say_seq when the owner came: earlier says are not its */
+static u16 f_gone_seq;                  /* the GONE ask not yet answered, 0 none */
+static int f_pend;                      /* a FILES exchange waits for the turn's end */
+static struct ltcp_msg f_msg;
+
+struct lisacard_files *ltcp_files_box(void)
+{
+	fbox.magic = rt_htonl(LISACARD_FILES_MAGIC);
+	return &fbox;
+}
+
+static void files_put_ask(u16 kind, s32 arg, const u8 *data, u32 len)
+{
+	u16 seq = (u16)(rt_ntohs(fbox.ask_seq) + 1);
+	if (!seq)
+		seq = 1;
+	if (len > LISACARD_FILES_DATA)
+		len = LISACARD_FILES_DATA;
+	if (len)
+		memcpy(fbox.ask_data, data, len);
+	fbox.ask = rt_htons(kind);
+	fbox.ask_arg = rt_htonl((u32)arg);
+	fbox.ask_len = rt_htons((u16)len);
+	fbox.ask_seq = rt_htons(seq);
+	f_card_seq = seq;
+}
+
+/* the owner has gone: what it was doing is stopped and its server forgotten (lisacard.h, LISACARD_FILES_GONE) */
+static void files_release(void)
+{
+	if (!f_owner)
+		return;
+	f_owner = 0;
+	files_put_ask(LISACARD_FILES_GONE, 0, NULL, 0);
+	f_gone_seq = f_card_seq;
+	con_keys_in(NULL, 0, 1);            /* a server that is still being waited for is given up */
+}
+
+/* the file service is working for its owner (or forgetting the last one): it wants turns soon */
+static int files_busy(void)
+{
+	return (f_owner || f_gone_seq) && fbox.say_answer != fbox.ask_seq;
+}
+#endif
 
 /* ---- addresses ---- */
 static int linklocal(const rt_in6_addr *a) { return a->b[0] == 0xfe && (a->b[1] & 0xc0) == 0x80; }
@@ -287,6 +351,10 @@ static void client_free(struct lp_client *c)
 			sock_free(c, &c->s[i], 0);
 	for (i = 0; i < LP_QUERIES; i++)
 		query_free(&c->q[i]);
+#ifdef CARD_FILES
+	if (c->id && c->id == f_owner)
+		files_release();
+#endif
 	c->used = 0;
 	c->id = 0;
 }
@@ -1155,8 +1223,81 @@ static s16 op_poll(struct lp_client *c, u8 *x, struct ltcp_msg *m)
 	return 0;
 }
 
-/* One exchange, answered in place: x is LTCP_HEAD + the data area, room bytes in all. */
-void ltcp_answer(u8 *x, u32 room)
+#ifdef CARD_FILES
+/* FILES (docs/LISATCP.md, section 16.2). The request: a[0] the client's number for its ask (a new number is a new
+   ask, with its data), a[1] the ask, a[2] its argument, a[3] the say_seq the client last took, a[4] 1 to stop what
+   the service is doing. 0 when the client became the owner or the ask was put in the box; the answer itself is
+   made at the turn's end (files_answer), after the service has had the turn to work on it. */
+static s16 op_files(struct lp_client *c, u8 *x, struct ltcp_msg *m)
+{
+	u32 now = rt_now_ms();
+	if (f_owner && f_owner != c->id && now - f_seen_ms > LP_FILES_LEASE_MS)
+		files_release();                /* its program stopped asking without saying BYE */
+	if (f_gone_seq && fbox.say_answer == rt_htons(f_gone_seq))
+		f_gone_seq = 0;                 /* the service has forgotten the last owner */
+	if (f_owner != c->id) {
+		if (f_owner)
+			return LTCP_NE_BUSY;        /* another program has the file service */
+		if (f_gone_seq)
+			return LTCP_NW_WAIT;        /* still ending the last owner's work */
+		f_owner = c->id;
+		f_session++;
+		f_tool_seq = 0;
+		f_card_seq = 0;
+		f_say_base = rt_ntohs(fbox.say_seq);
+	}
+	f_seen_ms = now;
+	if (m->a[4] & 1)
+		con_keys_in(NULL, 0, 1);
+	if (m->a[0] && (u16)m->a[0] != f_tool_seq) {
+		f_tool_seq = (u16)m->a[0];
+		files_put_ask((u16)m->a[1], (s32)m->a[2], x + LTCP_HEAD, m->count);
+	}
+	return 0;
+}
+
+/* the answer to a FILES exchange: a[0] the box's say_seq (0: nothing said to this owner yet), a[1] the say, a[2]
+   the client's number of the ask it answers (0 for one nobody asked for), a[3] its argument, a[4] the session,
+   and the say's data when the client has not had it */
+static void files_answer(u8 *x, struct ltcp_msg *m)
+{
+	u16 seq = rt_ntohs(fbox.say_seq), len = rt_ntohs(fbox.say_len);
+	u32 seen = m->a[3];
+	memset(m->a, 0, sizeof m->a);
+	m->count = 0;
+	if (f_owner == m->client && seq != f_say_base) {
+		m->a[0] = seq;
+		m->a[1] = rt_ntohs(fbox.say);
+		m->a[2] = fbox.say_answer == rt_htons(f_card_seq) && f_card_seq ? f_tool_seq : 0;
+		m->a[3] = rt_ntohl((u32)fbox.say_arg);
+		if (seq != (u16)seen && len) {
+			if (len > LISACARD_FILES_DATA)
+				len = LISACARD_FILES_DATA;
+			memcpy(x + LTCP_HEAD, fbox.say_data, len);
+			m->count = len;
+		}
+	}
+	m->a[4] = f_session;
+	m->magic = LTCP_MAGIC;
+	m->version = LTCP_VERSION;
+	m->result = 0;
+	ltcp_put_msg(x, m);
+}
+
+/* the turn's end: the FILES exchange taken in at its start is answered now; 1 if there was one */
+int ltcp_files_end(u8 *x)
+{
+	if (!f_pend)
+		return 0;
+	f_pend = 0;
+	files_answer(x, &f_msg);
+	return 1;
+}
+#endif
+
+/* One exchange, answered in place: x is LTCP_HEAD + the data area, room bytes in all. 1 when the answer is
+   made at the turn's end instead (FILES, ltcp_files_end). */
+int ltcp_answer(u8 *x, u32 room)
 {
 	struct ltcp_msg m;
 	struct lp_client *c = NULL;
@@ -1165,13 +1306,13 @@ void ltcp_answer(u8 *x, u32 room)
 
 	if (!ctx_ok) {
 		if (rt_ctx_init(&ctx, LP_NFDS, NULL) < 0)
-			return;
+			return 0;
 		ctx_ok = 1;
 		if (!epoch)
 			epoch = (u16)(rt_random32() | 1);
 	}
 	if (room < LTCP_HEAD + LTCP_DATA_MIN)
-		return;
+		return 0;
 	ltcp_get_msg(x, &m);
 	if (m.count > room - LTCP_HEAD)
 		m.count = (u16)(room - LTCP_HEAD);
@@ -1260,6 +1401,16 @@ void ltcp_answer(u8 *x, u32 room)
 	case LTCP_FOUND:    r = op_found(c, x, &m); break;
 	case LTCP_PING:     m.count = 0; r = op_ping(c, &m); break;
 	case LTCP_PINGRES:  m.count = 0; r = op_pingres(c, &m); break;
+#ifdef CARD_FILES
+	case LTCP_FILES:
+		r = op_files(c, x, &m);
+		if (!r) {
+			f_msg = m;
+			f_pend = 1;
+			return 1;
+		}
+		break;
+#endif
 	case LTCP_MYADDR: {
 		struct rt_sockaddr_in6 sa;
 		u32 len = sizeof sa;
@@ -1288,6 +1439,7 @@ answer:
 	m.version = LTCP_VERSION;
 	m.result = r;
 	ltcp_put_msg(x, &m);
+	return 0;
 }
 
 /* Between exchanges: lookups, connections by name and echoes move on, and the event counts with them. */
@@ -1328,23 +1480,38 @@ void ltcp_reset(void)
 	epoch = (u16)(rt_random32() | 1);   /* a client of before is told neGone */
 }
 
-/* The card for a LisaTCP terminal (a version-3 block): each new exchange in the block's extension is
-   answered in the turn it arrives, and the card works between them. */
+/* A turn's start and end while the block is a LisaTCP one (card_os.c): each new exchange in the block's
+   extension is answered in the turn it arrives (FILES at the turn's end), and the card works between them. Since
+   28 December 2026 this is done in every turn, wherever the turn is ended from, so that the exchanges go on while
+   the file service waits for a server. */
+void ltcp_turn_begin(struct lisacard_ltcp *t)
+{
+	if (rt_ntohs(t->req_seq) != rt_ntohs(t->ans_seq) && !ltcp_answer(t->exch, sizeof t->exch))
+		t->ans_seq = t->req_seq;
+	ltcp_poll();
+}
+
+void ltcp_turn_end(struct lisacard_ltcp *t)
+{
+#ifdef CARD_FILES
+	if (ltcp_files_end(t->exch))
+		t->ans_seq = t->req_seq;
+	card_hurry = ltcp_busy() || files_busy();
+#else
+	card_hurry = ltcp_busy();
+#endif
+}
+
+/* The card for a LisaTCP terminal (a version-3 block), from its first turn to its last. Built with Lagoon, the
+   file service is the card's main loop (its mailboxes are fbox); without, the card only takes turns. */
 int ltcp_main(void)
 {
-	struct lisacard_ltcp *t;
-	while (!card_ending) {
-		t = card_ltcp();
-		if (!t)
-			break;
-		if (rt_ntohs(t->req_seq) != rt_ntohs(t->ans_seq)) {
-			ltcp_answer(t->exch, sizeof t->exch);
-			t->ans_seq = t->req_seq;
-		}
-		ltcp_poll();
-		card_hurry = ltcp_busy();
+#ifdef CARD_FILES
+	files_main();
+#else
+	while (!card_ending && card_ltcp())
 		card_turn();
-	}
+#endif
 	ltcp_reset();
 	card_hurry = 0;
 	return 0;

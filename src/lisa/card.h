@@ -63,7 +63,10 @@ struct lisacard_files *card_files(void);    /* this turn's file-service extensio
 struct lisacard_ltcp *card_ltcp(void);      /* this turn's LisaTCP extension, or NULL (not a version-3 terminal) */
 
 /* ---- ltcp_prov.c: LisaTCP's provider (docs/LISATCP.md) ---- */
-void ltcp_answer(u8 *exch, u32 room);       /* one exchange (header and data area, room bytes), answered in place */
+int  ltcp_answer(u8 *exch, u32 room);       /* one exchange (header and data area, room bytes), answered in place;
+                                               1 when its answer waits for the turn's end (FILES) */
+void ltcp_turn_begin(struct lisacard_ltcp *t);  /* a turn's start and end on a LisaTCP block (card_os.c) */
+void ltcp_turn_end(struct lisacard_ltcp *t);
 void ltcp_poll(void);                       /* between exchanges: lookups, connections by name, echoes move on */
 int  ltcp_busy(void);                       /* something under way wants turns soon */
 void ltcp_reset(void);                      /* every client ends */
@@ -72,6 +75,8 @@ int  ltcp_main(void);                       /* the card for a LisaTCP terminal, 
 /* ---- the file service: Lagoon's src/lisa/lisa_share.c, linked in when the card is built with LAGOON= ---- */
 #ifdef CARD_FILES
 int  files_main(void);                      /* the card for a file-service terminal, from its first turn to its last */
+struct lisacard_files *ltcp_files_box(void);    /* the mailboxes when LisaTCP carries the file service */
+int  ltcp_files_end(u8 *exch);              /* the turn's end: a FILES exchange answered; 1 if there was one */
 #endif
 
 /* ---- card_con.c ---- */

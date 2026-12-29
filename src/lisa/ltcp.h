@@ -9,7 +9,7 @@
  *
  * The exchange is a 64-byte header and a data area, big-endian, the same bytes for every provider
  * and every transport. Nothing here touches the stack: these are plain functions on byte arrays.
- * Licence (15 December 2026, the owner's decision; docs/LISATCP.md, section 16): this file and ltcp.c
+ * Licence (15 December 2026, the owner's decision; docs/LISATCP.md, section 17): this file and ltcp.c
  * are MIT, so that any provider or program can take them whatever its own licence; the rest of
  * Riptide, the providers included, stays GPL-2.0-only. The text is in docs/LISATCP-LICENSE.txt.
  * SPDX-License-Identifier: MIT
@@ -47,6 +47,9 @@ enum {
 	LTCP_POLL, LTCP_SETOPT, LTCP_GETOPT, LTCP_LOOKUP, LTCP_FOUND, LTCP_PING, LTCP_PINGRES, LTCP_SECURE,
 	LTCP_WAIT, LTCP_MYADDR, LTCP_CONFIG, LTCP_OPS_END
 };
+/* 28 December 2026: an operation outside section 8.1's list, for a provider that carries a file service
+   (Aurora68's card built with Lagoon; section 16); a provider without one answers neNoCap */
+#define LTCP_FILES    64
 
 /* results (section 7): 0 done, positive errors, negative warnings */
 #define LTCP_NW_WAIT    (-8650)
@@ -97,6 +100,7 @@ enum { LTCP_O_NODELAY = 1, LTCP_O_KEEPAL, LTCP_O_RCVBUF, LTCP_O_SNDBUF, LTCP_O_L
 #define LTCP_C_WAIT   0x0200
 #define LTCP_C_LOCAL  0x0400
 #define LTCP_C_CONFIG 0x0800
+#define LTCP_C_FILES  0x1000          /* FILES: a file service (28 December 2026, section 16) */
 
 /* CONFIG's a0, and how the IPv4 address was set (the status record's last field) */
 #define LTCP_HOW_UNKNOWN 0

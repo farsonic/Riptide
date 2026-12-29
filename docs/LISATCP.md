@@ -21,7 +21,7 @@ and 14.
 Contents: 1 Why; 2 Precedents; 3 The model; 4 Addresses; 5 The interface (Pascal); 6 Sockets, states
 and the event loop; 7 Result codes; 8 The exchange; 9 Transports; 10 The frame interface; 11 The native
 provider: Riptide on the 68000; 12 Secure connections (optional); 13 Versions and capabilities;
-14 Conformance; 15 Status and plan; 16 Open questions.
+14 Conformance; 15 Status and plan; 16 A file service (FILES); 17 Open questions.
 
 ## 1 Why
 
@@ -174,7 +174,7 @@ CONST
   { capabilities (NetStatus.caps) }
   ncIPv4 = 1;  ncIPv6 = 2;  ncTCP = 4;  ncUDP = 8;  ncDNS = 16;  ncByName = 32;
   ncEcho = 64; ncListen = 128; ncTLS = 256; ncWait = 512; ncLocal = 1024;
-  ncConfig = 2048;
+  ncConfig = 2048; ncFiles = 4096;
 
   { how the IPv4 address was set (NetStatus.how), and what NetConfig asks for }
   nhUnknown = 0; nhDHCP = 1; nhHand = 2; nhSerial = 3;
@@ -507,6 +507,9 @@ The provider answers every exchange before the transport returns it (T1, T2) or 
 | 25 | WAIT | a0 milliseconds; a1 the event count last seen | a1 the event count now (answered when it differs or the time is up) |
 | 26 | MYADDR | sock | addr |
 | 27 | CONFIG | a0 0 for DHCP, 1 by hand; data (by hand): address, mask, router, name server, 20 bytes each (family 0: none) | |
+
+Operation 64, FILES, is an addition of 28 December 2026 outside these numbers: a file service that a provider
+may carry (section 16).
 
 **The event count** is a 32-bit number per client. The provider adds one whenever anything that POLL or
 STATE would show changes for one of the client's sockets or queries. POLL, and NetWait through it, need
@@ -934,7 +937,8 @@ A native provider does not offer `ncTLS` in version 1.
   - echo;
   - TLS;
   - WAIT;
-  - `.local` names.
+  - `.local` names;
+  - a file service (`ncFiles`, FILES, section 16).
 
   Without `ncByName` the library itself does NetLookup, then NetConnect to the first address.
 
@@ -1116,7 +1120,77 @@ over a serial line to a machine that routes: a Linux PC with `slattach`, or a US
 - **Speed:** 19,200 bits a second is about 1.9 KB a second at best, enough for telnet, mail and small
   files.
 
-## 16 Open questions
+## 16 A file service (FILES), 28 December 2026
+
+**Why.** Aurora68's Lisa has a Lagoon tool for SMB, AFP and NFS shares. Lagoon's protocols run on the card,
+in the card's program built with Lagoon (docs/LISA.md, "With Lagoon"). Until this day the Lagoon tool loaded
+the card's program for itself, as a terminal with a file-service block of version 2 (lisacard.h's
+`struct lisacard_files`), and while it did the kernel answered every other LisaTCP program with neBusy.
+The owner asked "why can our TCP stack only support one tool at a time?" and then "Share Lagoon's card".
+So the card that serves every LisaTCP program now carries the file service too, and the Lagoon tool is a
+LisaTCP client like the others.
+
+**The capability.** A provider with a file service has `ncFiles` (4096) in its capabilities. Riptide's
+card built with Lagoon has it; the card without Lagoon and the native provider do not, and answer FILES with
+neNoCap.
+
+### 16.1 One owner at a time
+
+- The service's state (the server it is connected to, the folder open) is one, so one client at a time has
+  it: **the owner**. A client becomes the owner with its first FILES when nobody is. Any other client's FILES
+  is answered with neBusy, and its sockets work as before.
+- **The owner goes** with BYE, or when its program ends (the kernel forgets its client), or when it has sent
+  no FILES for ten seconds and another client asks.
+- When the owner goes, the provider puts an ask of its own into the service (lisacard.h's
+  `LISACARD_FILES_GONE`): the service stops what it was doing and forgets its server. Until it has answered,
+  a FILES from a new client is answered with nwWait.
+- Each new owner is a new **session**: a number in every answer. A client that sees the number change knows
+  that another program had the service meanwhile and starts again at its beginning (Lagoon: HELLO).
+
+### 16.2 The exchange
+
+The asks and says are the service's own: for Lagoon, its `src/lisa/lisa_share.h`. FILES carries them.
+
+| | Request | Answer |
+|---|---|---|
+| a0 | the client's number for its ask; a new number is a new ask, 0 none | the service's number for its last say, 0 none yet in this session |
+| a1 | the ask | the say |
+| a2 | the ask's argument | the client's number of the ask the say answers, 0 for one not asked for |
+| a3 | the say number the client last took | the say's argument |
+| a4 | bit 0: stop what the service is doing (as Apple-period) | the session |
+| data | the ask's bytes, taken only with a new ask | the say's bytes, only when a3 of the request was another number |
+
+- The answer to a FILES exchange is made at the end of the card's turn in which it came, after the service
+  has worked on the ask. A client polls with the same ask number until a say answers it; a poll costs one
+  exchange and sends no data.
+- The service keeps only its latest say. Says that nobody asked for ("busy: looking for servers") may be
+  missed by a client that polls slowly; answers are not, because the service says nothing more after an
+  answer until it is asked again.
+
+### 16.3 In the unit
+
+```pascal
+NetFBox = RECORD
+            askSeq, ask: INTEGER; askArg: LONGINT; askLen: INTEGER; stop: BOOLEAN;
+            saySeq: LONGINT; say, sayAns: INTEGER; sayArg: LONGINT; sayLen: INTEGER; session: LONGINT;
+          END;
+PROCEDURE NetFiles (VAR err: INTEGER; VAR box: NetFBox; data: LONGINT);
+```
+
+`data` is the address of 4,096 bytes: the ask's bytes (`askLen` of them) before the call, the say's after it
+(`sayLen`, 0 if they came before). After a call with no error `askLen` and `stop` are cleared.
+
+### 16.4 In Riptide's card
+
+- `ltcp_prov.c`, under `CARD_FILES`: the mailboxes (`struct lisacard_files`, kept in the provider instead of
+  a tool's block), the owner, the lease, the session, GONE, and FILES itself.
+- `card_os.c`: since this change every turn answers the LisaTCP exchange, at its start (FILES: at its end),
+  wherever the turn is ended from. The file service waits for its servers in turns of its own, and the other
+  programs' exchanges are answered in them. With `CARD_FILES` the card's main loop on a LisaTCP block is
+  Lagoon's `files_main()`; without, it only takes turns.
+- `tests/lisa/ltcpterm.py`: FILES checks in `files_tests()`; with a card without the service, neNoCap.
+
+## 17 Open questions
 
 - **The licence of the library** (settled 15 December 2026). Riptide is GPL-2.0-only, and a program
   that links a GPL library is bound by the GPL, which would keep LisaTCP out of programs whose authors

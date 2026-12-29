@@ -3,7 +3,7 @@
  *
  * Backstory (15 December 2026): the first piece of LisaTCP's plan, written with the card's provider
  * (ltcp_prov.c) and checked offset by offset against the document by tests/lisa/t_ltcp.c.
- * Licence (15 December 2026, the owner's decision; docs/LISATCP.md, section 16): this file and ltcp.h
+ * Licence (15 December 2026, the owner's decision; docs/LISATCP.md, section 17): this file and ltcp.h
  * are MIT, so that any provider or program can take them whatever its own licence; the rest of
  * Riptide, the providers included, stays GPL-2.0-only. The text is in docs/LISATCP-LICENSE.txt.
  * SPDX-License-Identifier: MIT

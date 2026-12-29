@@ -82,8 +82,16 @@ The card then also has Lagoon's file service, which the Lisa's Lagoon tool (Auro
 uses for SMB, AFP and NFS shares: Lagoon's portable core and its `src/lisa` are compiled into the
 same image, and the heap is 2.5 MiB in place of 1 MiB. On 15 December 2026, with GCC 13 and
 LisaTCP's provider in it too: 582,088 bytes of code and data, 2,780,392 of bss, 3.21 MiB in
-memory, which leaves the kernel's 4 MiB room for the Mandelbrot's ARM half and others. Without `LAGOON` nothing changes, and a Lagoon tool
-that opens the card is told on its screen that the card has no file service.
+memory, which leaves the kernel's 4 MiB room for the Mandelbrot's ARM half and others. On
+28 December 2026, after the file service moved into LisaTCP: 584,344 bytes of code and data,
+2,788,680 of bss. Without `LAGOON` nothing changes, and a Lagoon tool is told that the network has no
+file service.
+
+Since 28 December 2026 the Lagoon tool does not load the card for itself. The owner asked "why can our
+TCP stack only support one tool at a time?" and then "Share Lagoon's card": while Lagoon had loaded the
+card, the kernel refused every other LisaTCP program. Now the card that serves all of them carries the
+file service too, as LisaTCP's FILES operation, for one program at a time ([LISATCP.md](LISATCP.md),
+section 16).
 
 ## The commands
 
@@ -154,8 +162,10 @@ The heap is a fixed megabyte inside the image; the stack's buffers, sockets and 
 it. `status` shows what is free.
 
 A terminal block of version 2 (`lisacard.h`, "The file service") carries two mailboxes after the
-terminal's bytes, one for the tool's asks and one for the card's says. With such a block,
-`card_os.c` runs Lagoon's `files_main()` in the commands' place: the same turns, the same stack,
+terminal's bytes, one for the tool's asks and one for the card's says (since 28 December 2026 the
+Lagoon tool uses FILES instead, and on a LisaTCP block the mailboxes are the provider's: section 16
+of LISATCP.md; version 2 still works). With such a block, `card_os.c` runs Lagoon's `files_main()` in
+the commands' place: the same turns, the same stack,
 the same blocking style. On the ARM the image maps the longer block itself (`port_arm.c` takes the
 size from the native call's second argument), so the kernel moves only the frames as before; on
 a PC `lisarun` hands the process the longer block.
@@ -241,3 +251,14 @@ passed, also with `SAN=1` and in the build with Lagoon (whose `files_run.sh` pas
 had no IPv6, so IPv6 was tried inside the card (`::1`) only. Not yet run: the provider in the ARM
 image on QEMU or a Pi. A Lisa program using it, Aurora68 Network on the LisaTCP unit through the
 kernel's card, was run in Aurora68's `lisarun` with this card as a process (LISATCP.md, section 15.4).
+
+FILES (28 December 2026): `make -f Makefile.lisa check LAGOON=DIR BUILD=build/lisa-lagoon`. Until this
+day `check` tested `build/lisa/riptide-lisacard` whatever `BUILD` said, so the build with Lagoon had not
+been tested by it; now it tests the card it built. `ltcpterm.py`'s `files_tests()`: HELLO through FILES
+answered with VIEW, a second program refused the service (neBusy) while it keeps the network (a socket
+made meanwhile), a say not sent twice, the handover after BYE with a new session, the second program's
+HELLO answered. Without Lagoon: FILES answered with neNoCap. All passed with both builds, and both ARM
+images built. In Aurora68's `lisarun` (its docs/28-lisa.md, section 97): Lagoon and Aurora68 Radio at
+once on this card as a process, a share of Lagoon's own SMB server on the PC listed, two files copied to
+the Lisa and one back, byte for byte, while the radio played 2.3 MB that matched what the station sent.
+`files_run.sh` (version 2) was not run again: the PC had no Samba.
