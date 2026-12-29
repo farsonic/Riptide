@@ -442,8 +442,9 @@ static void ip_input_body(struct rt_netif *nif, struct rt_buf *b)
 		goto addrerr;
 	/* our own address (or a broadcast) as source from the wire: never a
 	 * real peer, it would be answered to ourselves (Linux drops it in
-	 * fib_validate_source unless accept_local) */
-	if (!(nif->flags & RT_IFF_LOOPBACK) && rt_ip_is_local(saddr))
+	 * fib_validate_source unless accept_local). Our own multicast, looped
+	 * back to the members here, arrives on the interface it left by */
+	if (!(nif->flags & RT_IFF_LOOPBACK) && !(b->flags & RT_BUFF_LOOP) && rt_ip_is_local(saddr))
 		goto addrerr;
 
 	if (daddr == nif->addr && daddr) {
