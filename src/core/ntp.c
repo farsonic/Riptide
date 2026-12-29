@@ -686,7 +686,13 @@ int rt_ntp_command(int argc, char **argv, char *out, u32 outlen)
 		rt_snprintf(out, outlen, "NTP: battclock %s", rt_ntp_battclock ? "on" : "off");
 		return 0;
 	}
-	/* server list */
+	/* server list: "ntp A B", or "ntp server A B" as the help puts it */
+	if (!rt_strcasecmp(a, "server") || !rt_strcasecmp(a, "servers")) {
+		if (argc < 3)
+			goto bad;
+		argc--;
+		argv++;
+	}
 	if (argc - 1 > NTP_NAMES) {
 		rt_snprintf(out, outlen, "ntp: at most %d servers", NTP_NAMES);
 		return -RT_EINVAL;

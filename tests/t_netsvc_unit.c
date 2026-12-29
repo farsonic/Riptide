@@ -122,6 +122,11 @@ static void test_commands(void)
 	CHECK(cmd("ntp a b c d e", out, sizeof(out)) < 0);
 	CHECK(cmd("ntp 192.0.2.1 time.example.org", out, sizeof(out)) == 0 && strstr(out, "2 servers"));
 	CHECK(cmd("ntp status", out, sizeof(out)) == 0 && strstr(out, "not synchronised"));
+	/* "Riptide NTP SERVER a b", as its help puts it: SERVER is a word of
+	 * the command, not a server called "server" */
+	CHECK(cmd("ntp SERVER 192.0.2.2 time.example.net", out, sizeof(out)) == 0 && strstr(out, "2 servers"));
+	CHECK(cmd("ntp servers 192.0.2.3", out, sizeof(out)) == 0 && strstr(out, "1 server,"));
+	CHECK(cmd("ntp server", out, sizeof(out)) < 0);
 	CHECK(cmd("ntp off", out, sizeof(out)) == 0 && !strcmp(out, "NTP: off"));
 	CHECK(cmd("ntp", out, sizeof(out)) == 0 && !strncmp(out, "NTP: off.", 9));
 	CHECK(cmd("ntp STATUS", out, sizeof(out)) == 0 && !strncmp(out, "NTP: off.", 9));   /* Amiga style */
