@@ -94,6 +94,14 @@ static int send_command(ULONG cmd, const char *line)
 		/* PutStr() output is fine for any length */
 		put(out);
 	}
+	/* most answers are one line without a line end: the Shell's prompt
+	 * would follow on the same line */
+	{
+		const char *t = out[0] ? out : m->text;
+		size_t n = strlen(t);
+		if (n && t[n - 1] != '\n')
+			put("\n");
+	}
 	rc = m->result ? 5 : 0;
 out:
 	if (out)
