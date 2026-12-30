@@ -65,12 +65,13 @@ cp "$work/orig.conf" "$dh0/ENV/Riptide/riptide.conf"
 	echo "FailAt 30"
 	echo "DH0:C/tassign ENVARC DH0:Prefs/Env-Archive"
 	echo "DH0:C/tassign ENV DH0:ENV"
-	echo "DH0:C/RiptidePrefs"
+	echo "DH0:C/RiptidePrefs PAGE=Interface"
 	echo "Echo \"rc \$RC\" >DH0:out/zz_done"
 } > "$dh0/S/Startup-Sequence"
 cat > "$work/test.fs-uae" <<CFG
 [fs-uae]
 amiga_model = A1200
+fast_memory = 8192
 hard_drive_0 = $dh0
 hard_drive_0_label = DH0
 sound_card = none

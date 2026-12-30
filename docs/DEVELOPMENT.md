@@ -26,7 +26,7 @@ It installs:
 | vbcc (ibaug.de sources) with the m68k-amigaos target (Aminet `dev/c/vbcc_target_m68k-amiga.lha`) and a Unix config `config/aos68k` | `/opt/vbcc` | the vbcc build, `stackprobe`, the small test helpers |
 | NDK 3.2 (Aminet `dev/misc/NDK3.2.lha`) | `/opt/ndk3.2` | headers for vbcc, layout checks |
 | jlha-utils (writes `.lha`; Ubuntu's `lha` is lhasa and only extracts), lhasa | `/usr/bin` | packaging, unpacking archives |
-| amitools (pip: `xdftool`, `vamos`) | pip | ADF images, `make check`'s vamos tests |
+| amitools 0.10.2 (pip: `xdftool`, `vamos`), with machine68k 0.5.3 and greenlet | pip | ADF images, `make check`'s vamos tests |
 | fs-uae, xvfb, xdotool, imagemagick | `/usr/bin` | the FS-UAE system tests |
 | Copperline (optional, `--copperline`) | `/opt/copperline`, `/usr/local/bin/copperline` | headless Amiga with RTG and scripted input |
 
@@ -88,6 +88,14 @@ Releases are built with gcc (faster code; see AMIGA.md, "Building").
 | vamos (amitools) | none (emulated libraries) | `make -f Makefile.amiga check` |
 | FS-UAE | the built-in AROS ROM, or a Kickstart 3.1.4 (`KICKSTART=`, `KS314_ROM=`) | `tests/amiga/run_fsuae_*.sh` (under xvfb) |
 | Copperline | a Kickstart 3.1.4 | manual and scripted runs with RTG |
+
+* **vamos** has a `bsdsocket.library` of its own, which would answer in
+  place of Riptide's: `tests/amiga/run_vamos.sh` turns it off with
+  `-O bsdsocket.library=mode:off`.
+* **Fast RAM.** The FS-UAE tests give the A1200 8 MB of Fast RAM
+  (`fast_memory = 8192`; `FSUAE_FAST=` in the benchmarks). With Chip RAM
+  only, Riptide's buffers do not fit next to Workbench and it stops with
+  "not enough memory available", as AMIGA.md says it would.
 
 The FS-UAE tests and their variables are listed in AMIGA.md
 ("Tests"). Those named `run_fsuae_ks314_*` and `tests/amiga/ks314.sh`

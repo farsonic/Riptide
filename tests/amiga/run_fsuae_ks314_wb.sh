@@ -56,7 +56,7 @@ PATH=$VBCC/bin:$PATH VBCC=$VBCC "$VBCC/bin/vc" +aos68k -O2 -I"$NDK/Include_H" -o
 # on the 640x256 screen as captured)
 cp "$sys/Prefs/RiptidePrefs" "$sys/Prefs/RiptidePrefsGT"
 ks314_leftout "$sys" Prefs/RiptidePrefs 300 20 DEBUG=SYS:out/rp.log
-ks314_leftout "$sys" Prefs/RiptidePrefsGT 300 80 GADTOOLS DEBUG=SYS:out/gt.log
+ks314_leftout "$sys" Prefs/RiptidePrefsGT 300 80 GADTOOLS PAGE=Interface DEBUG=SYS:out/gt.log
 mkdir -p "$out"
 ks314_hook "$sys" <<'EOF'
 Run >NIL: C:wbprobe SYS:out/probe 2
@@ -277,7 +277,8 @@ want 5 && wb_ok $r
 r=r6-gadtools
 if want 6 && open_editor "$GT_ICON" gt.log $r "GadTools editor"; then
 	shot $r-a-open
-	# the GadTools editor opens on Interface: seven pages on to Names
+	# the GadTools editor opens on Interface (its PAGE tool type; About
+	# without it): seven pages on to Names
 	n=0
 	while [ $n -lt 7 ]; do key p; n=$((n + 1)); done
 	sleep 1

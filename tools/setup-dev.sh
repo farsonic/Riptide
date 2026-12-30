@@ -41,7 +41,10 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -q >/dev/null
 apt-get install -y -q gcc-m68k-linux-gnu binutils-m68k-linux-gnu jlha-utils lhasa \
 	fs-uae xvfb xdotool imagemagick python3-pil curl make gcc >/dev/null
-pip install -q amitools 2>/dev/null || pip install -q --break-system-packages amitools
+# vamos: amitools 0.10.2 runs the self tests; it needs machine68k 0.5.x
+# (0.3.0 has no high RAM) and greenlet
+pkgs="amitools==0.10.2 machine68k==0.5.3 greenlet"
+pip install -q $pkgs 2>/dev/null || pip install -q --break-system-packages $pkgs
 
 mkdir -p "$WORK" "$VBCC/bin" "$VBCC/config" "$VBCC/targets"
 cd "$WORK"

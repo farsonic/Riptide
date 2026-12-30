@@ -42,6 +42,7 @@ SEQ
 cat > "$work/test.fs-uae" <<CFG
 [fs-uae]
 amiga_model = A1200
+fast_memory = 8192
 hard_drive_0 = $dh0
 hard_drive_0_label = DH0
 sound_card = none
