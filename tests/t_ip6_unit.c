@@ -1778,6 +1778,52 @@ static void test_dest_sort(void)
 
 /* an RA with router lifetime 0, one RIO and one PIO (no L, no A flag:
  * nothing configured from it), flags in the header */
+/* RFC 6724 rule 5.5 (RFC 10076): the source from a prefix the next-hop
+ * router advertised, ahead of rule 8's longest match */
+static void test_rule55(void)
+{
+	static const u8 mac_b[6] = { 0x02, 0, 0, 0, 0, 0xfb };
+	rt_in6_addr ra_ll = A("fe80::a"), rb_ll = A("fe80::b"), src;
+	struct rt_nexthop6 nh;
+	u8 m[200];
+	u32 n;
+
+	/* router A (high preference) gives 2001:db8:a::/64, B 2001:db8:b::/64 */
+	n = build_ra(m, 1800, 0, 0x08, "2001:db8:a::", 100000, 90000, 0, 0);
+	deliver(&eth1, mkicmp(&ra_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	n = build_ra(m, 1800, 0, 0, "2001:db8:b::", 100000, 90000, 0, 0);
+	memcpy(m + 18, mac_b, 6);            /* B's own link-layer address */
+	deliver(&eth1, mkicmp(&rb_ll, P("ff02::1"), 255, m, n), mac_b);
+	advance(2500);
+	rt_lock();
+	CHECK(rt_ip6_route(P("2001:db8:b:1::1"), &eth1, &nh) == 0 && rt_in6_eq(&nh.nexthop, &ra_ll));
+	/* rule 8 alone would take B's address (63 bits in common, A's 44);
+	 * the packet goes to A, so A's */
+	CHECK(rt_ip6_select_source(P("2001:db8:b:1::1"), &eth1, &src) == 0 &&
+	      rt_in6_prefix_eq(&src, P("2001:db8:a::"), 64));
+	/* on-link: no next hop, rule 8 decides */
+	CHECK(rt_ip6_select_source(P("2001:db8:b::99"), &eth1, &src) == 0 &&
+	      rt_in6_prefix_eq(&src, P("2001:db8:b::"), 64));
+	rt_unlock();
+	/* A stops being a default router: B is the next hop, B's address */
+	n = build_ra(m, 0, 0, 0x08, "2001:db8:a::", 100000, 90000, 0, 0);
+	deliver(&eth1, mkicmp(&ra_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(rt_ip6_route(P("2001:db8:a:1::1"), &eth1, &nh) == 0 && rt_in6_eq(&nh.nexthop, &rb_ll));
+	CHECK(rt_ip6_select_source(P("2001:db8:a:1::1"), &eth1, &src) == 0 &&
+	      rt_in6_prefix_eq(&src, P("2001:db8:b::"), 64));
+	rt_unlock();
+	/* B advertises A's prefix too: both routers known for it, A's
+	 * address can go through B as well (rule 8 then picks it) */
+	n = build_ra(m, 1800, 0, 0, "2001:db8:a::", 100000, 90000, 0, 0);
+	memcpy(m + 18, mac_b, 6);
+	deliver(&eth1, mkicmp(&rb_ll, P("ff02::1"), 255, m, n), mac_b);
+	rt_lock();
+	CHECK(rt_ip6_select_source(P("2001:db8:a:1::1"), &eth1, &src) == 0 &&
+	      rt_in6_prefix_eq(&src, P("2001:db8:a::"), 64));
+	rt_unlock();
+}
+
 static u32 build_ra_ula(u8 *m, u8 flags, const char *rio, int rio_plen, u32 rio_life,
                         const char *pio, u32 pio_life)
 {
@@ -2159,6 +2205,7 @@ int main(void)
 	test_stable_key();
 	test_fuzz();
 	test_rs_backoff();
+	test_rule55();
 	rt_lock();
 	rt_netif_remove(&eth0);
 	rt_netif_remove(&eth1);

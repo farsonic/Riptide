@@ -38,6 +38,9 @@ struct in6_ifaddr {
 	u8  dad_counter;            /* RFC 7217 DAD_Counter */
 	u8  prefix_route;           /* we installed plen's on-link route */
 	u8  nonce[6];               /* RFC 7527 nonce of our DAD probes */
+	/* SLAAC: the last two routers that advertised the prefix (link-local
+	 * addresses, unspecified = none), for RFC 6724 rule 5.5 */
+	rt_in6_addr router[2];
 };
 
 struct in6_multi {
@@ -89,7 +92,7 @@ void in6_dad_duplicate(struct in6_ifaddr *ia);
 int  in6_dad_own_nonce(const struct rt_netif *nif, const u8 *nonce);
 /* Router advertisement prefix information (RFC 4862 5.5.3). */
 void in6_slaac_prefix(struct rt_netif *nif, const rt_in6_addr *prefix, int plen,
-                      u32 valid_s, u32 pref_s);
+                      u32 valid_s, u32 pref_s, const rt_in6_addr *router);
 /* MLD input (query / reports of others). */
 void mld6_input(struct rt_netif *nif, const struct rt_ip6hdr *ip6, const u8 *m, u32 len);
 /* RFC 7559 router solicitation backoff: the time to wait after an RS

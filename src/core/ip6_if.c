@@ -965,6 +965,7 @@ static int autoconf_full(const struct ip6_if *ifp)
 
 static void temp_create(struct ip6_if *ifp, const struct in6_ifaddr *pub)
 {
+	struct in6_ifaddr *ia;
 	rt_in6_addr a;
 	u32 valid = TEMP_VALID_S, pref = TEMP_PREFERRED_S - rt_random32() % 600u;
 	u32 pv = secs_left(pub->valid_until), pp = secs_left(pub->pref_until);
@@ -987,7 +988,9 @@ static void temp_create(struct ip6_if *ifp, const struct in6_ifaddr *pub)
 	}
 	if (i == 4)
 		return;
-	ifa_create(ifp, &a, pub->plen, RT_IN6_IFF_AUTOCONF | RT_IN6_IFF_TEMPORARY, valid, pref);
+	ia = ifa_create(ifp, &a, pub->plen, RT_IN6_IFF_AUTOCONF | RT_IN6_IFF_TEMPORARY, valid, pref);
+	if (ia)
+		memcpy(ia->router, pub->router, sizeof(ia->router));
 }
 
 static int temp_exists(const struct ip6_if *ifp, const struct in6_ifaddr *pub)
@@ -1001,8 +1004,17 @@ static int temp_exists(const struct ip6_if *ifp, const struct in6_ifaddr *pub)
 	return 0;
 }
 
+/* RFC 6724 rule 5.5: remember who advertised the prefix (the last two) */
+static void note_router(struct in6_ifaddr *ia, const rt_in6_addr *r)
+{
+	if (!r || rt_in6_eq(&ia->router[0], r))
+		return;
+	ia->router[1] = ia->router[0];          /* the newest first */
+	ia->router[0] = *r;
+}
+
 void in6_slaac_prefix(struct rt_netif *nif, const rt_in6_addr *prefix, int plen,
-                      u32 valid_s, u32 pref_s)
+                      u32 valid_s, u32 pref_s, const rt_in6_addr *router)
 {
 	struct ip6_if *ifp = ip6_ifp(nif);
 	struct in6_ifaddr *ia, *pub = NULL;
@@ -1016,6 +1028,7 @@ void in6_slaac_prefix(struct rt_netif *nif, const rt_in6_addr *prefix, int plen,
 		    !rt_in6_prefix_eq(&ia->addr, prefix, plen))
 			continue;
 		found = 1;
+		note_router(ia, router);
 		if (ia->flags & RT_IN6_IFF_TEMPORARY) {
 			/* RFC 8981 3.4: never extend beyond the public lifetimes */
 			u32 tl = secs_left(ia->valid_until);
@@ -1052,6 +1065,8 @@ void in6_slaac_prefix(struct rt_netif *nif, const rt_in6_addr *prefix, int plen,
 		rt_in6_mask(&a, prefix, 64);
 		memcpy(a.b + 8, iid, 8);
 		pub = ifa_create(ifp, &a, plen, RT_IN6_IFF_AUTOCONF, valid_s, pref_s);
+		if (pub)
+			note_router(pub, router);
 	}
 	if (pub && rt_ip6_use_tempaddr > 0 && !temp_exists(ifp, pub))
 		temp_create(ifp, pub);
@@ -1435,9 +1450,15 @@ int rt_in6_label(const rt_in6_addr *a)
 	return policy_of(a)->label;
 }
 
-/* Is SA better than SB for D (RFC 6724 5, rules 1, 2, 3, 5, 6, 7, 8)? */
+static int from_router(const struct in6_ifaddr *a, const rt_in6_addr *gw)
+{
+	return gw && (rt_in6_eq(&a->router[0], gw) || rt_in6_eq(&a->router[1], gw));
+}
+
+/* Is SA better than SB for D (RFC 6724 5, rules 1, 2, 3, 5, 5.5, 6, 7,
+ * 8)? gw: the next-hop router, NULL when D is on-link */
 static int src_better(const struct in6_ifaddr *a, const struct in6_ifaddr *b,
-                      const rt_in6_addr *d, const struct rt_netif *oif)
+                      const rt_in6_addr *d, const struct rt_netif *oif, const rt_in6_addr *gw)
 {
 	int sa, sb, sd, la, lb, ld, ca, cb;
 
@@ -1455,6 +1476,10 @@ static int src_better(const struct in6_ifaddr *a, const struct in6_ifaddr *b,
 		return !(a->flags & RT_IN6_IFF_DEPRECATED);
 	if (oif && (a->ifp->nif == oif) != (b->ifp->nif == oif))
 		return a->ifp->nif == oif;
+	/* rule 5.5 (a MUST in RFC 10076): a prefix the next hop advertised,
+	 * so the router that gets the packet is one that knows the source */
+	if (from_router(a, gw) != from_router(b, gw))
+		return from_router(a, gw);
 	ld = rt_in6_label(d);
 	la = rt_in6_label(&a->addr);
 	lb = rt_in6_label(&b->addr);
@@ -1477,12 +1502,16 @@ int rt_ip6_select_source(const rt_in6_addr *dst, const struct rt_netif *oif, rt_
 {
 	const struct in6_ifaddr *best = NULL;
 	struct rt_netif *n;
+	struct rt_nexthop6 nh;
+	const rt_in6_addr *gw = NULL;
 	int zone = rt_in6_is_linklocal(dst) || rt_in6_is_mc_linklocal(dst);
 
 	if (rt_in6_is_loopback(dst) || (oif && oif->type == RT_IFT_LOOP && rt_in6_is_loopback(dst))) {
 		*src = rt_in6addr_loopback;
 		return 0;
 	}
+	if (!zone && !rt_in6_is_mcast(dst) && rt_ip6_route(dst, oif, &nh) == 0 && !rt_in6_eq(&nh.nexthop, dst))
+		gw = &nh.nexthop;
 	for (n = rt_netif_list(); n; n = n->next) {
 		const struct ip6_if *ifp = ip6_ifp(n);
 		const struct in6_ifaddr *ia;
@@ -1495,7 +1524,7 @@ int rt_ip6_select_source(const rt_in6_addr *dst, const struct rt_netif *oif, rt_
 				continue;
 			if (rt_in6_is_loopback(&ia->addr))
 				continue;       /* ::1 only talks to ::1 */
-			if (!best || src_better(ia, best, dst, oif))
+			if (!best || src_better(ia, best, dst, oif, gw))
 				best = ia;
 		}
 	}

@@ -757,7 +757,7 @@ static void ra_input(struct rt_netif *nif, const struct rt_ip6hdr *ip6, const u8
 			if (opt[3] & 0x80)
 				route6_ra_update(&pfx, plen, NULL, nif, valid, 0);
 			if (opt[3] & 0x40)
-				in6_slaac_prefix(nif, &pfx, plen, valid, prefl);
+				in6_slaac_prefix(nif, &pfx, plen, valid, prefl, &ip6->src);
 		} else if (opt[0] == ND_OPT_ROUTE && ol >= 8 && ol <= 24) {
 			int plen = opt[2];
 			s8 rp;
