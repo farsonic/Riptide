@@ -2705,6 +2705,43 @@ the path, so install them too. Memory: the capture ring (512 KB) and the
 debug ring (64 KB, 256 KB with `-v`); on a machine with Chip RAM only use
 `-s 64`.
 
+### rtupdate: install a newer release, checked
+
+```
+rtupdate FILE=RAM:riptide-0.43.lha          ; check, unpack and run the installer
+rtupdate FILE=RAM:riptide-0.43.lha CHECKONLY ; only check it
+rtupdate CHECK                              ; where to download
+```
+
+`rtupdate FILE=ARCHIVE [SUMS=FILE] [SIG=FILE] [TO=DIR] [CHECKONLY] [NOINSTALL] [NOSIG]`.
+Download three files from the release page into one drawer: the `.lha`,
+`SHA256SUMS` and `SHA256SUMS.sig`. Then rtupdate:
+
+1. checks `SHA256SUMS.sig`, an [Ed25519](https://www.rfc-editor.org/rfc/rfc8032)
+   signature made with my release key, which never goes near GitHub. Its
+   public half is built into Riptide. If someone swaps both the archive and
+   its checksum file, the signature fails;
+2. checks the archive's SHA-256 against `SHA256SUMS`. That catches a
+   broken download;
+3. unpacks it with its own LHA reader into `TO` (default
+   `T:Riptide-update`). No `lha` command is needed, and names that would
+   leave that drawer (`..`, `DH0:`, a leading `/`) are cleaned up first;
+4. runs its `Install_Riptide` at the Novice level, the upgrade path, which
+   keeps your `riptide.conf`. Then it tells you to restart Riptide
+   (`Riptide QUIT`, then `Run Riptide`) or reboot.
+
+If anything doesn't match, it stops before writing a file and says why.
+`CHECKONLY` stops after step 2, `NOINSTALL` after step 3. `NOSIG` installs
+on the checksum alone. A build without a release key needs it: there's
+nothing to check the signature with, and rtupdate warns you. The
+signature check is the slow part, all 64-bit sums: about 25 seconds on
+an A1200's 14 MHz 68020 (measured in FS-UAE). A 68060 should need a few
+seconds.
+
+`rtupdate CHECK` would ask GitHub whether there's something newer, but
+that needs HTTPS through AmiSSL, which isn't in yet; for now it prints the
+release page.
+
 ## Interfaces for tools
 
 ### Tables: `RiptideSysCtl()` and `net.riptide.*`

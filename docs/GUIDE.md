@@ -1,7 +1,7 @@
 ---
 title: The Riptide Guide
 subtitle: A TCP/IP stack for the Amiga, and how to drive it
-version: 0.42
+version: 0.43
 author: Francois Prowse
 ---
 
@@ -49,6 +49,7 @@ in when you want to know what a button does or how to set something up.
 | `nc`, `ftp`, `speedtest` | Talk to other machines, move files, see how fast you are. |
 | `sysctl`, `hostname` | Fine tuning and naming. |
 | `rtdiag`, `rtcheck` | Gather a bug report; check the stack is alive. |
+| `rtupdate` | Check a new release is really mine, then install it. |
 | Docs and SDK | The full reference (`AMIGA.md`) and everything a programmer needs. |
 
 If you want the full technical reference, every keyword and every option,
@@ -58,7 +59,7 @@ that's `AMIGA.md` in the Docs drawer. This guide is the friendly version.
 
 ## The easy way
 
-Unpack `riptide-0.42.lha` somewhere (RAM: is fine), open the `Riptide`
+Unpack `riptide-0.43.lha` somewhere (RAM: is fine), open the `Riptide`
 drawer and double-click **Install_Riptide**. It's a normal Amiga Installer
 script.
 
@@ -100,6 +101,21 @@ something has crept in after it, and the programs are replaced. Only the
 Expert level offers to replace your settings, and even then the old file
 is kept as `riptide.conf.bak`.
 
+Or let `rtupdate` do it. Download the `.lha`, `SHA256SUMS` and
+`SHA256SUMS.sig` from the release page into one drawer, then:
+
+```
+1> rtupdate FILE=RAM:riptide-0.43.lha
+```
+
+It checks the signature (made with a key of mine that never goes near
+GitHub, so a swapped download won't pass), checks the checksum, unpacks
+the archive itself and runs the installer for you. Nothing is written
+until everything matches. Give a stock A1200 about 25 seconds for the
+signature; it's maths-heavy, and that's the slow bit. When it's done,
+restart Riptide or reboot. One day `rtupdate CHECK` will ask GitHub for
+you; that needs AmiSSL, so for now it just tells you where to look.
+
 ## Uninstalling
 
 Run the installer again and choose to remove Riptide. It takes out the
@@ -108,7 +124,7 @@ if you say so.
 
 ## The hard disk image
 
-There's also `riptide-0.42.hdf`, a small hard disk image with everything
+There's also `riptide-0.43.hdf`, a small hard disk image with everything
 on it. It's handy for emulators and for PiStorm or Emu68 setups: mount it,
 and the installer and programs are right there.
 
@@ -648,6 +664,13 @@ for a short while so a broken name doesn't keep you waiting. From a Shell:
 1> Riptide DNS            ; what the resolver is doing
 1> Riptide DNS FLUSH      ; forget everything it has cached
 ```
+
+On an IPv6-only network with NAT64, the router can announce its NAT64
+prefix ([RFC 8781](https://www.rfc-editor.org/rfc/rfc8781)). Riptide then
+asks DNS servers inside that prefix last, because they only reach the
+IPv4 Internet through the translator
+([RFC 10001](https://www.rfc-editor.org/rfc/rfc10001)). Most home networks
+don't have this; `Riptide DNS` shows the prefix when there is one.
 
 ## .local names
 

@@ -60,11 +60,11 @@ otherwise; tests under `tests`.
 | 6891 | EDNS(0) | resolv.c | t_dns_unit, t_dns_tun | full | |
 | 7766 | DNS over TCP | resolv.c | t_dns_tun | full | |
 | 9715 | No fragmented DNS over UDP | resolv.c | t_dns_tun | full | |
-| 10001 | DNS transport, mixed IPv4/IPv6 | resolv.c (`servers_order`) | t_ip6_unit | partial | servers in RFC 6724 order; skipping IPv4-embedded servers needs PREF64 |
-| 2131, 2132 | DHCP | dhcp.c | t_dhcp_wire, t_dhcp_tap | partial | no ARP probe / DECLINE of the offered address (RFC 5227), no option overload; INIT-REBOOT only after link changes |
+| 10001 | DNS transport, mixed IPv4/IPv6 | resolv.c (`servers_order`) | t_ip6_unit, t_dns_unit | full | servers in RFC 6724 order; ones inside the PREF64 prefix last (4.3), not dropped |
+| 2131, 2132 | DHCP | dhcp.c | t_dhcp_wire, t_dhcp_tap | partial | no option overload; the lease is kept across restarts (INIT-REBOOT) |
 | 3442, 3397, 3396, 4702 | DHCP classless routes, search list, long options, client FQDN | dhcp.c | t_dhcp_ll | full | |
 | 3927 | IPv4 link-local | ipv4ll.c | t_dhcp_ll | full | |
-| 5227 | IPv4 address conflict detection | arp.c, ipv4ll.c | t_infra_unit, t_dhcp_ll | partial | defence and link-local probing; not for DHCP or static addresses |
+| 5227 | IPv4 address conflict detection | arp.c, ipv4ll.c, dhcp.c | t_infra_unit, t_dhcp_ll, t_dhcp_wire | partial | defence, link-local and DHCP probing (DECLINE on conflict); not for static addresses |
 | 2474, 8622 | DiffServ, LE PHB | qos.c | t_qos_unit, t_ip_tap | full | |
 | 3168 | ECN (TCP) | tcp_input.c, tcp_output.c | t_ecn_unit | full | |
 | 3493, 2133, 3542 | IPv6 socket API | socket_api.c, inet.c, raw.c | t_ip6_loop, t_sock_unit | full | 24-byte RFC 2133 sockaddr accepted |
@@ -78,7 +78,7 @@ otherwise; tests under `tests`.
 | 7217, 8981 | Stable and temporary IIDs | ip6_if.c | t_ip6_unit | full | |
 | 7527, 9131, 7559, 6980 | DAD nonces, gratuitous NA, RS backoff, no fragmented ND | ip6_if.c, nd6.c, icmp6.c | t_ip6_unit | full | |
 | 3810, 9777 | MLDv2 (with MLDv1 fallback) | ip6_if.c | t_ip6_unit | partial | EXCLUDE{} only; fallback timer per RFC 9777 9.12 |
-| 6724, 10076 | Address selection | ip6_if.c, inet.c | t_ip6_unit | partial | rules 4 (home addresses), 5.5 (next hop's prefixes, MUST in RFC 10076) and 7 not done; known-local ULAs as RFC 10076 3.3, display requirement n/a |
+| 6724, 10076 | Address selection | ip6_if.c, inet.c | t_ip6_unit | partial | rules 4 (home addresses) and 7 not done; 5.5 by the two newest routers per prefix; known-local ULAs as RFC 10076 3.3, display requirement n/a |
 | 10075 | SNAC router flag | nd6.c | t_ip6_unit | full (host) | only to ignore those RAs for RFC 10076 |
 | 8415, 9915, 3646 | DHCPv6 | dhcp6.c | t_ip6_unit, t_ip6_gvisor | partial | stateless only (Information-request, DNS, domain list, refresh, INF_MAX_RT); no IA_NA/IA_PD |
 | 6762 | mDNS | mdns.c, resolv.c | t_ip6_unit | partial | own name and .local lookups; no DNS-SD, no NSEC |
@@ -102,9 +102,43 @@ otherwise; tests under `tests`.
 | IEEE 802.1Q | VLANs | vlan.c | t_vlan_unit, t_vlan_wire | full | |
 | 6535 | Bump-in-the-Host | branch p27-bih | — | not in main | |
 | 9768 | AccECN | — | — | not done | see open items |
-| 8781, 9872, 6877 | PREF64 discovery, CLAT | — | — | not done | see open items |
+| 8781 | PREF64 in router advertisements | nd6.c, ip6_if.c | t_ip6_unit | full (host) | used for DNS server order; RFC 9872 and CLAT (RFC 6877) not done |
+| 10055 | UDP ECN socket options | inet.c, socket_api.c | t_udp_recvctl | full | IP_RECVTOS, IPV6_RECVTCLASS, IPV6_RECVPKTINFO, IP_RECVDSTADDR in recvmsg() |
+| 8032, 180-4 | Ed25519, SHA-2 (rtupdate) | src/apps/update | t_update, run_fsuae_rtupdate.sh | verify only | release signatures; nothing secret on the Amiga |
 
 ## Review log
+
+### 2026-12-30 (main, for 0.43)
+
+**Reviewed up to:** the open items of the 2026-12-28 entries; RFC index
+10107 and Linux v7.4 (`tools/check-upstreams.sh`: nothing newer). The
+per-file Linux logs were not checked again: git.kernel.org can't be
+reached from the build machine, so they stay at their recorded dates.
+
+**Taken in:**
+
+| Change | Source | Commit |
+|---|---|---|
+| Data ending beyond the offered window dropped while unread data waits | Linux 9ca48d616ed7, 1e3bb184e941 | 81cc288 |
+| In SYN-RECEIVED the ACK's TSecr must be one of our SYN-ACK TSvals | Linux 3ba075278c11 | 1002ce7 |
+| ARP probe of the DHCP address before use, DECLINE on conflict; the lease kept across restarts | RFC 5227, RFC 2131 4.4.1 | 90d79a2 |
+| recvmsg() control messages for TOS/traffic class, packet info, destination address | RFC 10055, RFC 3542 6 | 0aab614 |
+| Source selection rule 5.5: prefer addresses from the next hop's prefixes | RFC 6724 5, RFC 10076 (MUST) | 163e174 |
+| PREF64 from router advertisements; DNS servers inside it asked last | RFC 8781, RFC 10001 4.3 | f9c02fc |
+
+**Not relevant:**
+* RFC 9872 (PREF64 by other means): routers here announce it in RAs, and
+  it only matters with CLAT.
+
+**Open items:**
+
+| Item | Why | Effort |
+|---|---|---|
+| CLAT (RFC 6877) | IPv4-only programs on IPv6-only networks; rare for an Amiga | 3-5 days |
+| Stateful DHCPv6 IA_NA (RFC 9915) | networks without SLAAC | 3-5 days |
+| AccECN (RFC 9768) | better ECN feedback; Linux has it off by default for active opens | 5+ days |
+| Careful Resume (RFC 9959) | faster start on repeat connections over long paths | 2-3 days |
+| rtupdate over HTTPS (AmiSSL) | the "check" half of the one-click upgrade (docs/PLANS.md 2) | 3 days |
 
 ### 2026-12-28, security audit (after 0.40 was packaged)
 
