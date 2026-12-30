@@ -39,7 +39,7 @@ static char *lfhelp[RP_NLFIELDS_MAX];
 static const char *lcyl[RP_NLFIELDS_MAX][14];
 static struct rp_lvals lv;
 static int page;
-/* the cards: the Interface page's list and buttons, the Address page's
+/* the cards: the Interface page's list and buttons, the IPv4 page's
  * card cycle; the cycles of names (DYN_*) are made anew when the names
  * change, inside a group of their own (dynbox) */
 enum { DYN_ADDR, DYN_ALIAS, DYN_VLAN, DYN_ROUTE, DYN_NEIGH, DYN_ADDR6, DYN_N };
@@ -431,7 +431,7 @@ static void dyn_set(int d, const struct rp_lnames *nm)
 		lfobj[dynfield[d]] = c;
 }
 
-/* the Interface page's list of cards and the Address page's cycle */
+/* the Interface page's list of cards and the IPv4 page's cycle */
 static void cards_show(void)
 {
 	struct rp_lnames nm;
@@ -525,7 +525,7 @@ static int harvest_card(int loud)
 	return 0;
 }
 
-/* card k on the Interface and Address pages */
+/* card k on the Interface and IPv4 pages */
 static void card_choose(int k)
 {
 	int i;
@@ -661,7 +661,7 @@ static Object *cards_build(void)
 	static const char *const names[2] = { "N_ew card", "Rem_ove card" };
 	static const char *const helps[3] = {
 		"The network cards Riptide uses. Click one to see and change its settings below and on the "
-		"Address page.",
+		"IPv4 page.",
 		"Adds a network card: enter its SANA-II device and unit below.",
 		"Removes the card chosen, with its VLANs and their addresses. When it is the first card, the next one takes its place.",
 	};

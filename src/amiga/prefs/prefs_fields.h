@@ -47,7 +47,7 @@ enum { F_STR, F_NUM, F_CHECK, F_CYCLE };
 #define FL_DHCP   16            /* disabled with a static address */
 #define FL_IF     32            /* a setting of the card rp_ifsel: off is in struct rp_iface */
 
-/* the card the Interface and Address pages show (an index of
+/* the card the Interface and IPv4 pages show (an index of
  * rp_model.ifc[]; the first card when that slot is not used) */
 extern int rp_ifsel;
 /* after rp_validate() failed on a VLAN or extra address (a card or VLAN

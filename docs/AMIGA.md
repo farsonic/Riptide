@@ -960,7 +960,7 @@ the interface has no address at all otherwise, and a 169.254 address
 never takes a route away from anything. `dhcp IF linklocal off` turns it
 off for that interface (it takes effect at once and drops the address),
 `sysctl net.inet.ip.linklocal=0` for every interface whose `dhcp` line
-does not say. RiptidePrefs has a check box for it on the Address page.
+does not say. RiptidePrefs has a check box for it on the IPv4 page.
 
 `ip dhcp` shows the state:
 
@@ -1291,7 +1291,8 @@ RiptidePrefs [FROM=file] [EDIT] [USE] [SAVE] [PUBSCREEN=name]
 It edits `ENV:Riptide/riptide.conf` (`ENVARC:` when `ENV:` has none, or
 the `FROM` file). `GADTOOLS` opens the GadTools editor even with MUI
 installed; both editors open on About Riptide, and `PAGE` opens on another
-page (its name, e.g. `PAGE=Ports`, or its number from 0), `CMD` runs a command of the MUI editor's menus once the
+page (its name, e.g. `PAGE=Ports`, or its number from 0; the old names
+`Address` and `Extra addresses` still work), `CMD` runs a command of the MUI editor's menus once the
 window is open (the numbers are in `src/amiga/prefs/mui_ids.h`, e.g.
 `CMD=105` About), `THEME` picks the MUI editor's colours for this run, and
 `DEBUG` writes a log of what the editor does. Started from Workbench,
@@ -1312,8 +1313,8 @@ under a heading of their own):
 |---|---|---|
 | Status | none: what Riptide is doing now, read once a second while the page is shown (see [below](#the-status-page)). The MUI editor lists it first, after About Riptide; in the GadTools editor it comes last, before About Riptide | none |
 | Interface | up to 4 network cards (see [below](#several-cards)), each with its interface name, device, unit, MTU, TCP window, reads; IPv4 and IPv6 on/off for all cards (two check boxes). MUI editor: the list of cards, **New card** (`e`) and **Remove card** (`o`), and the settings of the card chosen; GadTools editor: the first card. Under the list (GadTools: the page's last line) the chosen card's driver: its kind (SANA-II, netdev or MNI; "in use" when the running stack says so, else from the driver file: a netdev driver carries netdev's command list, `.mni` names an MNI driver), its version (`$VER`, or the copy in memory's ID string), where the file was found, and another version of the same name in memory. The card list names each card's kind | each card's `interface NAME device=...` (`netdev=`, `mni=`) line (other options such as `raw`, `options=`, `ipv4=`, `ipv6=` or `qos=` are kept), `ipv4 on\|off`, `ipv6 on\|off` |
-| Address | per card: DHCP or static; address (`A.B.C.D` or `A.B.C.D/BITS`), netmask, gateway; with DHCP "Link-local if no DHCP" (a 169.254 address while there is no lease, on by default) and how many seconds to wait for a server first (empty: 10); "IPv6 on this card" (Default: as the Interface page's check box, On, Off). MUI editor: the **Card** cycle (`d`) chooses whose address the page shows | `dhcp IF [linklocal off] [wait S]`, or `ifconfig IF ADDR [netmask M] up` and `route add default GW` (first card) or `route add default GW dev IF metric 10*N` (the others); `ipv6 IF on\|off` |
-| Extra addresses | a list of up to 8 more IPv4 addresses on the cards and VLANs (`[IF\|]A.B.C.D/BITS`, or `A.B.C.D` with `netmask M` and/or `broadcast B`; without `IF\|` the first card), with DHCP or a static primary address. MUI editor: a form with Interface (a cycle of the cards and VLANs), IPv4 address, Netmask and Broadcast | `ifconfig IF alias SPEC` |
+| IPv4 (before 0.41: Address) | per card: DHCP or static; address (`A.B.C.D` or `A.B.C.D/BITS`), netmask, gateway; with DHCP "Link-local if no DHCP" (a 169.254 address while there is no lease, on by default) and how many seconds to wait for a server first (empty: 10); "IPv6 on this card" (Default: as the Interface page's check box, On, Off). MUI editor: the **Card** cycle (`d`) chooses whose address the page shows | `dhcp IF [linklocal off] [wait S]`, or `ifconfig IF ADDR [netmask M] up` and `route add default GW` (first card) or `route add default GW dev IF metric 10*N` (the others); `ipv6 IF on\|off` |
+| IPv4 addresses (before 0.41: Extra addresses) | a list of up to 8 more IPv4 addresses on the cards and VLANs (`[IF\|]A.B.C.D/BITS`, or `A.B.C.D` with `netmask M` and/or `broadcast B`; without `IF\|` the first card), with DHCP or a static primary address. MUI editor: a form with Interface (a cycle of the cards and VLANs), IPv4 address, Netmask and Broadcast | `ifconfig IF alias SPEC` |
 | VLANs | a list of up to 8 VLANs on the cards: `[CARD\|]ID [dhcp\|A.B.C.D/BITS\|up] [pcp=0-7\|pcp=priority] [mtu=N] [ipv4=on\|off] [ipv6=on\|off] [qos=on\|off] [tcpwindow=N]`, e.g. `10 dhcp`, `20 10.20.0.2/24 pcp=5 mtu=1400` or `eth1\|30 dhcp` (without `CARD\|`: the first card). MUI editor: a form with Network card (a cycle of the cards), VLAN ID (and the interface's name it gives), Address mode (DHCP, Static address, Up without an IPv4 address, Not started), IPv4 address, Priority (PCP: Default, 0-7 or From traffic priority), MTU, TCP window, IPv4, IPv6 and QoS (Default, On, Off) | `interface IF.ID vlan=ID parent=IF [dhcp\|address=A.B.C.D/BITS\|up] [pcp=...] [mtu=...] ...` |
 | Routes | a list of up to 12 static routes besides the cards' default routes: `DEST [via GW] [dev IF] [metric N] [reject\|prohibit\|unreachable\|blackhole]`, DEST `default`, `A.B.C.D/BITS` or an IPv6 prefix, e.g. `10.0.0.0/8 via 192.168.1.2`, `192.168.7.0/24 dev eth0.10`, `2001:db8:99::/48 via 2001:db8::1`, `172.16.0.0/12 reject`. Lines with other words (`mtu`, `src`, ...) stay under Other lines. MUI editor: a form with Destination, Gateway, Interface (Any, or a card or VLAN), Metric and Type (Normal, Reject, Prohibit, Unreachable, Blackhole); the list reads `10.0.0.0/8 via 192.168.1.2 on eth0, metric 5` | `route add ...` |
 | IPv6 | router advertisements (Default/On/Off: addresses, routes and name servers from the routers, SLAAC), temporary addresses (Default/Off/Create/Prefer, RFC 8981), address identifiers (Default / Stable (RFC 7217) / From the MAC (EUI-64)), duplicate checks (0-9, 0 = none), announce new addresses (Default/On/Off, RFC 9131) | `sysctl net.inet6.ip6.accept_rtadv=`, `use_tempaddr=`, `addr_gen_mode=`, `dad_count=`, `gratuitous_na=` |
@@ -1390,7 +1391,7 @@ the page below it (string gadgets, check boxes for IPv4 and IPv6), a hint line
 * Keyboard: the underlined letter of a field activates it (or toggles a
   check box or cycle gadget; with Shift backwards), `p`/`P` switch pages,
   `s`, `u`, `a`, `c` are the buttons, Esc cancels. On the list pages
-  (Extra addresses, VLANs, Advanced: QoS rules, Other lines) `l` edits
+  (IPv4 addresses, VLANs, Advanced: QoS rules, Other lines) `l` edits
   the line, `d` adds it, `r` replaces and `e` deletes the selected one; an
   extra address, VLAN or QoS rule is checked before it goes into the
   list. Apply removes VLANs that were deleted or changed and creates the
@@ -1547,12 +1548,12 @@ The first four `interface` lines with `device=`, each with its `dhcp`/
 `ifconfig`/`route add default`/`ifconfig IF alias` lines and its VLANs
 (`interface IF.ID vlan=ID parent=IF` with `dhcp`, `address=`, `up`,
 `pcp=`, `mtu=`, `tcpwindow=`, `ipv4=`, `ipv6=` and `qos=`) are on the
-Interface, Address, Extra addresses and VLANs pages; a fifth card, other
+Interface, IPv4, IPv4 addresses and VLANs pages; a fifth card, other
 interfaces (VLAN lines with other options or names among them) and other
 routes appear under Other lines.
 
 * **Interface page (MUI):** the list of cards ("eth1: a2065.device unit
-  0, DHCP"); clicking one shows its settings below, and the Address page
+  0, DHCP"); clicking one shows its settings below, and the IPv4 page
   then shows its address. **New card** adds one with the next free name
   (`eth1`) and puts the cursor in its Device field; **Remove card**
   removes the card chosen with its VLANs and their addresses (the first

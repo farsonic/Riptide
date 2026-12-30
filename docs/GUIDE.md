@@ -173,7 +173,7 @@ The `169.254` fallback is IPv4 link-local addressing ([RFC 3927](https://www.rfc
 lets two machines on a bare cable, or a network whose DHCP server has
 died, still find each other.
 
-If you want a fixed address, set it on the **Address** page of
+If you want a fixed address, set it on the **IPv4** page of
 RiptidePrefs: pick **Static**, then type the address (like
 `192.168.1.50/24`), and the gateway (your router, usually `192.168.1.1`).
 Put your DNS server on the **Names** page.
@@ -208,7 +208,7 @@ editor, with a page list down the left. If not, you get a GadTools window
 with a Page cycle gadget at the top. Both have the same pages and the same
 settings.
 
-![The MUI editor on its Address page](guide-img/prefs-address.png)
+![The MUI editor on its IPv4 page](guide-img/prefs-address.png)
 
 ## The buttons along the bottom
 
@@ -314,7 +314,7 @@ card** buttons. Under the list it shows what kind of driver the card has
 (SANA-II, netdev or MNI) and its version. Handy when you're not sure
 which driver file you've actually got loaded.
 
-## Address
+## IPv4
 
 How each card gets its address.
 
@@ -329,7 +329,7 @@ How each card gets its address.
 With more than one card, the **Card** cycle at the top picks which one
 you're looking at.
 
-## Extra addresses
+## IPv4 addresses
 
 More IPv4 addresses on a card, up to eight. Only useful if you have
 more than one network on the same cable; most people never need it. Useful if you run a server on

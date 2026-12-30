@@ -15,15 +15,15 @@
 const struct rp_page rp_pages[RP_NPAGES] = {
 	{ "Interface", "Interface", "Apply restarts Riptide's network (no reboot)",
 	  "The network cards Riptide uses: each one's SANA-II driver and unit, and how big its packets may be." },
-	{ "Address", "Address", "Apply restarts Riptide's network (no reboot)",
+	{ "IPv4", "IPv4", "Apply restarts Riptide's network (no reboot)",
 	  "How each card gets its IPv4 address: from a DHCP server, or typed in here." },
-	{ "Extra addresses", "Extra addresses", "[IF|]A.B.C.D/BITS or A.B.C.D netmask M (up to 8)",
-	  "More IPv4 addresses on a card or VLAN, for example to reach a second network on the same cable." },
+	{ "IPv4 addresses", "IPv4 addresses", "[IF|]A.B.C.D/BITS or A.B.C.D netmask M (up to 8)",
+	  "IPv4 addresses beside the card's own: more on a card or VLAN, for example to reach a second network on the same cable." },
 	{ "VLANs", "VLANs", "[CARD|]ID dhcp|A.B.C.D/BITS|up [pcp= mtu= ipv4= ipv6= qos=]",
 	  "Tagged networks (802.1Q) on a card. Each VLAN is an interface of its own." },
 	{ "Routes", "Routes", "DEST [via GW] [dev IF] [metric N] [reject] (up to 12)",
 	  "Where packets for other networks go: through which router or card. The cards' own routers are on "
-	  "the Address page." },
+	  "the IPv4 page." },
 	{ "IPv6", "IPv6", "Empty or Default: Riptide's built-in value",
 	  "How the cards get their IPv6 addresses by themselves, and which kind." },
 	{ "IPv6 addresses", "IPv6 addresses", "[IF|]ADDR/PLEN [nodad] (up to 8)",
@@ -1379,7 +1379,7 @@ const char *rp_lform_note(int page)
 	case P_ALIAS: return "Up to 8 extra addresses";
 	case P_VLAN:  return "Up to 8 VLANs";
 	case P_QRULE: return "Up to 16 rules";
-	case P_ROUTE: return "Up to 12 routes; the cards' default routes: Address page";
+	case P_ROUTE: return "Up to 12 routes; the cards' default routes: IPv4 page";
 	case P_HOST:  return "Up to 16 hosts";
 	case P_NEIGH: return "Up to 8 neighbours";
 	case P_ADDR6: return "Up to 8 addresses; the routers' ones come by themselves";

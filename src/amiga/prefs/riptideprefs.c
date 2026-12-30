@@ -60,6 +60,13 @@ static char lc(char c)
 	return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
 }
 
+static int same_name(const char *a, const char *b)
+{
+	while (*a && *b && lc(*a) == lc(*b))
+		a++, b++;
+	return !*a && !*b;
+}
+
 /* PAGE=: a page number, or its title or name (case does not matter) */
 static int page_arg(const char *s)
 {
@@ -72,6 +79,11 @@ static int page_arg(const char *s)
 		unsigned long v = rt_strtoul(s, &e, 10);
 		return !*e && v < RP_NPAGES ? (int)v : -1;
 	}
+	/* the names before 0.41, so icons and scripts keep working */
+	if (same_name("Address", s))
+		s = "IPv4";
+	else if (same_name("Extra addresses", s))
+		s = "IPv4 addresses";
 	for (i = 0; i < RP_NPAGES; i++) {
 		const char *a = rp_pages[i].title, *b = s;
 		while (*a && *b && lc(*a) == lc(*b))
