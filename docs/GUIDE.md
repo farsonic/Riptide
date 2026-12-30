@@ -208,7 +208,7 @@ editor, with a page list down the left. If not, you get a GadTools window
 with a Page cycle gadget at the top. Both have the same pages and the same
 settings.
 
-![The MUI editor on its IPv4 page](guide-img/prefs-address.png)
+![The MUI editor on its IPv4 page](guide-img/prefs-ipv4.png)
 
 ## The buttons along the bottom
 
