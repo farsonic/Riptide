@@ -1206,7 +1206,9 @@ static void menu_check(ULONG id, int on)
 /* the model from a file */
 static int load_text(const char *path)
 {
-	struct rp_conf c;
+	/* on the heap: a struct rp_conf is over 40 KB, and on the editor's
+	 * stack under MUI's calls it overran it and crashed the machine */
+	struct rp_conf *c;
 	char *text;
 	long len = 0;
 
@@ -1217,8 +1219,14 @@ static int load_text(const char *path)
 		rp_message(msg);
 		return -1;
 	}
-	memset(&c, 0, sizeof(c));
-	if (rp_conf_load(&c, text, (size_t)len) < 0) {
+	if (!(c = rp_alloc(sizeof(*c)))) {
+		FreeVec(text);
+		return -1;
+	}
+	memset(c, 0, sizeof(*c));
+	if (rp_conf_load(c, text, (size_t)len) < 0) {
+		rp_conf_free(c);
+		rp_free(c);
 		FreeVec(text);
 		return -1;
 	}
@@ -1236,10 +1244,11 @@ static int load_text(const char *path)
 	/* the stack still has what was last applied, or the file the editor
 	 * started with: Apply and Use work out their commands against that,
 	 * not against the file just opened (whose differences would be lost) */
-	c.applied = rp_cfg.have_applied ? rp_cfg.applied : rp_cfg.orig;
-	c.have_applied = 1;
+	c->applied = rp_cfg.have_applied ? rp_cfg.applied : rp_cfg.orig;
+	c->have_applied = 1;
 	rp_conf_free(&rp_cfg);
-	rp_cfg = c;
+	rp_cfg = *c;
+	rp_free(c);
 	return 0;
 }
 
@@ -1529,12 +1538,16 @@ static int command(ULONG id)
 		rp_message(msg);
 		return 0;
 	case ID_DEFAULTS: {
-		struct rp_conf d;
-		memset(&d, 0, sizeof(d));
-		if (rp_conf_load(&d, "", 0) == 0) {
-			rp_cfg.cur = d.cur;
-			rp_conf_free(&d);
-			refresh_all();
+		/* on the heap, as in load_text() */
+		struct rp_conf *d = rp_alloc(sizeof(*d));
+		if (d) {
+			memset(d, 0, sizeof(*d));
+			if (rp_conf_load(d, "", 0) == 0) {
+				rp_cfg.cur = d->cur;
+				refresh_all();
+			}
+			rp_conf_free(d);
+			rp_free(d);
 		}
 		show_status();
 		return 0;
