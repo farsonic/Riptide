@@ -281,10 +281,21 @@ static int has_form(int p)
  * VLANs too) */
 static const struct rp_lnames *form_names(int p)
 {
+	static struct rp_lnames pol;
 	int d = page_dyn(p);
 
+	/* the rules: no names, but the model, for the zones and apps there */
+	if (p == P_PRULE) {
+		pol.m = &rp_cfg.cur;
+		pol.n = 0;
+		return &pol;
+	}
 	return &dynnm[d >= 0 ? d : DYN_ALIAS];
 }
+
+/* the fields with a pick list, in ID_PICK order, and their buttons */
+static const int pick_field[3] = { LP_SZONE, LP_DZONE, LP_APP };
+static Object *pickbtn[3];
 
 /* which fields of the form apply (the address only with Static), and
  * what the shown-only ones say (the VLAN's name) */
@@ -305,6 +316,11 @@ static void form_disabled(int p)
 					mui_set(lflab[i], MUIA_Disabled, dis);
 			}
 		}
+	/* a pick button goes with its field */
+	if (p == P_PRULE)
+		for (i = 0; i < 3; i++)
+			if (pickbtn[i])
+				mui_set(pickbtn[i], MUIA_Disabled, (ULONG)rp_lform_disabled(pick_field[i], &lv));
 }
 
 /* the form's values into its gadgets */
@@ -994,6 +1010,21 @@ static Object *lform_rows(int p, int from, int to)
 			if (k > i)
 				mui_do(row, OM_ADDMEMBER, (ULONG)lflab[k]);
 			mui_do(row, OM_ADDMEMBER, (ULONG)g);
+			/* a zone or the apps: a button for the list of them */
+			if (p == P_PRULE && (k == LP_SZONE || k == LP_DZONE || k == LP_APP)) {
+				int w = k == LP_SZONE ? 0 : k == LP_DZONE ? 1 : 2;
+				Object *b = mui_newc(qbutton_mcc, MUIA_QButton_Label, (ULONG)"\xbb", MUIA_InputMode,
+				                     MUIV_InputMode_RelVerify, MUIA_CycleChain, 1, MUIA_HorizWeight, 0,
+				                     MUIA_QButton_ID, ID_PICK + w, TAGEND);
+				if (b) {
+					pickbtn[w] = b;
+					mui_set(b, MUIA_ShortHelp, (ULONG)tr(w == 2 ? "Pick apps from the list" :
+					                                     "Pick a zone from the list"));
+					mui_do(b, MUIM_Notify, MUIA_Pressed, FALSE, (ULONG)app, 2, MUIM_Application_ReturnID,
+					       ID_PICK + w);
+					mui_do(row, OM_ADDMEMBER, (ULONG)b);
+				}
+			}
 			fills |= rp_lfields[k].type == LF_NUM || rp_lfields[k].type == LF_STR;
 		}
 		if (!fills && (r = rect()) != NULL)
@@ -1504,19 +1535,130 @@ static const struct {
 	{ "General", LP_NAME, LP_STATE },
 	{ "Source", LP_SZONE, LP_SPORT },
 	{ "Destination", LP_DZONE, LP_DPORT },
-	{ "Service and action", LP_PROTO, LP_LOG },
+	{ "Service and action", LP_APP, LP_LOG },
 };
+
 
 static void rule_forget(int p)
 {
 	int i;
 
+	for (i = 0; i < 3; i++)
+		pickbtn[i] = NULL;
 	for (i = 0; i < rp_nlfields; i++)
 		if (rp_lfields[i].page == p) {
 			lfobj[i] = lflab[i] = NULL;
 			rp_free(lfhelp[i]);
 			lfhelp[i] = NULL;
 		}
+}
+
+/* The pick list of field fi over the rule window dlg: a list of what it
+ * can take; OK, Return or a double-click takes the row into the field's
+ * text, Esc or Cancel leaves it. */
+static void pick_window(Object *dlg, int fi)
+{
+	static char rows[RP_PICKMAX][RP_PICKLEN];
+	static char text[RP_LFTEXT];
+	static char widest[RP_PICKLEN + 2];
+	Object *pw, *root, *list, *lvo, *row, *ok, *cancel, *r;
+	ULONG sigs = 0;
+	int n, i, take = 0;
+
+	n = rp_pick_rows(&rp_cfg.cur, fi, rows, RP_PICKMAX);
+	if (n <= 0 || !lfobj[fi])
+		return;
+	/* as wide as its widest row, a few rows high */
+	widest[0] = 0;
+	for (i = 0; i < n; i++)
+		if (strlen(rows[i]) > strlen(widest))
+			rt_snprintf(widest, sizeof(widest), "%sMM", rows[i]);
+	list = mui_new(MUIC_List, MUIA_Frame, MUIV_Frame_InputList, MUIA_List_ConstructHook,
+	               MUIV_List_ConstructHook_String, MUIA_List_DestructHook, MUIV_List_DestructHook_String, TAGEND);
+	lvo = list ? mui_new(MUIC_Listview, MUIA_Listview_List, (ULONG)list, MUIA_CycleChain, 1, MUIA_FixWidthTxt,
+	                     (ULONG)widest, TAGEND) : NULL;
+	row = mui_new(MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_Group_Spacing, 8, TAGEND);
+	ok = mui_newc(qbutton_mcc, MUIA_QButton_Label, (ULONG)tr("OK"), MUIA_InputMode, MUIV_InputMode_RelVerify,
+	              MUIA_CycleChain, 1, MUIA_QButton_Key, 0x44, MUIA_QButton_ID, ID_PICK_OK, MUIA_HorizWeight, 0, TAGEND);
+	cancel = mui_newc(qbutton_mcc, MUIA_QButton_Label, (ULONG)tr("Cancel"), MUIA_InputMode, MUIV_InputMode_RelVerify,
+	                  MUIA_CycleChain, 1, MUIA_QButton_Key, 0x45, MUIA_QButton_ID, ID_PICK_CANCEL, MUIA_HorizWeight,
+	                  0, TAGEND);
+	root = mui_new(MUIC_Group, MUIA_Group_Spacing, 4, MUIA_InnerLeft, 6, MUIA_InnerRight, 6, MUIA_InnerTop, 4,
+	               MUIA_InnerBottom, 4, TAGEND);
+	r = rect();
+	if (!list || !lvo || !row || !ok || !cancel || !root || !r) {
+		/* what was made and not yet in a group */
+		if (lvo)
+			MUI_DisposeObject(lvo);
+		else if (list)
+			MUI_DisposeObject(list);
+		if (row)
+			MUI_DisposeObject(row);
+		if (ok)
+			MUI_DisposeObject(ok);
+		if (cancel)
+			MUI_DisposeObject(cancel);
+		if (root)
+			MUI_DisposeObject(root);
+		if (r)
+			MUI_DisposeObject(r);
+		return;
+	}
+	for (i = 0; i < n; i++)
+		mui_do(list, MUIM_List_InsertSingle, (ULONG)rows[i], MUIV_List_Insert_Bottom);
+	mui_do(row, OM_ADDMEMBER, (ULONG)r);
+	mui_do(row, OM_ADDMEMBER, (ULONG)ok);
+	mui_do(row, OM_ADDMEMBER, (ULONG)cancel);
+	mui_do(root, OM_ADDMEMBER, (ULONG)lvo);
+	mui_do(root, OM_ADDMEMBER, (ULONG)row);
+	pw = mui_new(MUIC_Window, MUIA_Window_Title, (ULONG)tr(fi == LP_APP ? "Apps" : "Zones"),
+	             MUIA_Window_RootObject, (ULONG)root, MUIA_Window_RefWindow, (ULONG)dlg, MUIA_Window_LeftEdge,
+	             MUIV_Window_LeftEdge_Centered, MUIA_Window_TopEdge, MUIV_Window_TopEdge_Centered,
+	             MUIA_Window_Activate, TRUE, pubname ? MUIA_Window_PublicScreen : TAG_IGNORE, (ULONG)pubname, TAGEND);
+	if (!pw) {
+		MUI_DisposeObject(root);
+		return;
+	}
+	mui_do(app, OM_ADDMEMBER, (ULONG)pw);
+	mui_do(pw, MUIM_Notify, MUIA_Window_CloseRequest, TRUE, (ULONG)app, 2, MUIM_Application_ReturnID,
+	       ID_PICK_CANCEL);
+	mui_do(ok, MUIM_Notify, MUIA_Pressed, FALSE, (ULONG)app, 2, MUIM_Application_ReturnID, ID_PICK_OK);
+	mui_do(cancel, MUIM_Notify, MUIA_Pressed, FALSE, (ULONG)app, 2, MUIM_Application_ReturnID, ID_PICK_CANCEL);
+	mui_do(lvo, MUIM_Notify, MUIA_Listview_DoubleClick, MUIV_EveryTime, (ULONG)app, 2, MUIM_Application_ReturnID,
+	       ID_PICK_OK);
+	mui_set(pw, MUIA_Window_DefaultObject, (ULONG)lvo);
+	mui_set(pw, MUIA_Window_Open, TRUE);
+	mui_set(dlg, MUIA_Window_Sleep, TRUE);
+	/* the keys to the list: the window active, and the list in it */
+	mui_set(pw, MUIA_Window_Activate, TRUE);
+	mui_set(pw, MUIA_Window_ActiveObject, (ULONG)lvo);
+	mui_set(list, MUIA_List_Active, 0);
+	rp_log("pick window: %d rows", n);
+	for (;;) {
+		LONG id = (LONG)mui_do(app, MUIM_Application_NewInput, (ULONG)&sigs);
+		if (id == ID_PICK_OK) {
+			take = 1;
+			break;
+		}
+		if (id == ID_PICK_CANCEL || !mui_get(pw, MUIA_Window_Open))
+			break;
+		if (sigs)
+			sigs = Wait(sigs);
+	}
+	if (take) {
+		LONG a = (LONG)mui_get(list, MUIA_List_Active);
+		if (a >= 0 && a < n) {
+			rt_strlcpy(text, (const char *)mui_get(lfobj[fi], MUIA_String_Contents), sizeof(text));
+			rp_pick_apply(fi, rows[a], text, sizeof(text));
+			mui_set(lfobj[fi], MUIA_String_Contents, (ULONG)text);
+			rp_log("picked %s", rows[a]);
+		}
+	}
+	mui_set(pw, MUIA_Window_Open, FALSE);
+	mui_do(app, OM_REMMEMBER, (ULONG)pw);
+	MUI_DisposeObject(pw);
+	mui_set(dlg, MUIA_Window_Sleep, FALSE);
+	mui_set(dlg, MUIA_Window_ActiveObject, (ULONG)lfobj[fi]);
 }
 
 /* the rule window for entry idx (-1: a new one, below entry below);
@@ -1659,6 +1801,10 @@ static int rule_window(int p, int idx, int below)
 				continue;
 			}
 			break;
+		} else if (id >= (LONG)ID_PICK && id < (LONG)ID_PICK + 3) {
+			pick_window(dlg, pick_field[id - ID_PICK]);
+			form_read(p);
+			form_show(p);
 		} else if (id == ID_RULE_CANCEL || !mui_get(dlg, MUIA_Window_Open)) {
 			break;
 		}

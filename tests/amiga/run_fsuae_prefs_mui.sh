@@ -200,7 +200,7 @@ waitfor() {
 # STAGES="1 2 3": the boots to run (default all)
 want() { case " ${STAGES:-1 2 3} " in *" $1 "*) return 0;; esac; return 1; }
 # the pages' names, as the page list shows them
-pages="status interface address extra vlans routes ipv6 ipv6addrs names hosts time security secrules seczones seclog tcp connecting ports keepalive background memory he qos qosrules neighbours other counters"
+pages="status interface address extra vlans routes ipv6 ipv6addrs names hosts time security secrules seczones secapps seclog tcp connecting ports keepalive background memory he qos qosrules neighbours other counters"
 
 # ---- 1: 640x480, 256 colours, light: the edits of run_fsuae_prefs.sh ----
 if want 1; then
@@ -379,6 +379,17 @@ key Return
 settle a08i-secrules-edited
 key p
 settle a08j-seczones
+# Apps (a form): Games, tcp/27015
+key p
+settle a08j2-secapps
+key n
+typ Games
+key Return t
+typ 'tcp/27015'
+key Return
+settle a08j3-secapps-form
+key d
+settle a08j4-secapps-added
 # Security log: a file
 key p
 settle a08k-seclog
@@ -493,6 +504,7 @@ sysctl net.inet6.ip6.use_tempaddr=1
 sysctl net.inet.tcp.bg_programs=AmiFTP,wget
 policy ipv4 in default deny
 policy logfile RAM:policy.log
+policy app Games tcp/27015
 policy ipv4 out deny name="Telnet" proto=tcp port=23 log=off
 policy ipv4 out allow name="SSH" proto=tcp port=22
 EOF
@@ -544,7 +556,7 @@ DH0:C/RiptidePrefs PAGE=2
 Echo "rc $RC" >DH0:out/zz_3g
 DH0:C/RiptidePrefs PAGE=3
 Echo "rc $RC" >DH0:out/zz_3h
-DH0:C/RiptidePrefs PAGE=22
+DH0:C/RiptidePrefs PAGE=23
 Echo "rc $RC" >DH0:out/zz_3i
 DH0:C/RiptidePrefs PAGE=11
 Echo "rc $RC" >DH0:out/zz_3i2

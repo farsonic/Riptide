@@ -19,6 +19,7 @@
 enum {
 	P_IFACE, P_ADDR, P_ALIAS, P_VLAN, P_ROUTE, P_IP6, P_ADDR6, P_NAMES, P_HOST, P_TIME,
 	P_SEC, P_PRULE, P_ZONE,     /* the security policy: defaults, rules, zones */
+	P_APP,                      /* its apps: named sets of ports */
 	P_PLOG,                     /* and where its log goes */
 	P_TCP,
 	P_CONN, P_PORTS, P_KA, P_BG, P_MEM, P_HE, P_QOS, P_QRULE, P_NEIGH, P_OTHER,
@@ -155,8 +156,9 @@ enum {
 	LP_NAME, LP_FAM, LP_DIR, LP_STATE,                              /* General */
 	LP_SZONE, LP_SADDR, LP_SAPP, LP_SPORT,                          /* Source */
 	LP_DZONE, LP_DADDR, LP_DAPP, LP_DPORT,                          /* Destination */
-	LP_PROTO, LP_ACT, LP_LOG,                                       /* Service and action */
+	LP_APP, LP_PROTO, LP_ACT, LP_LOG,                               /* Service and action */
 	LZ_NAME, LZ_IFS, LZ_LOG,                                        /* Zones */
+	LAP_NAME, LAP_PORTS,                                            /* Apps */
 	RP_NLFIELDS
 };
 extern const struct rp_lfield rp_lfields[];
@@ -173,6 +175,7 @@ struct rp_lvals {
  * rp_lform_names() fills it from a model. */
 #define RP_LNAME_ANY "Any"
 struct rp_lnames {
+	const struct rp_model *m;   /* the model they came from (NULL: none) */
 	int n;
 	char name[RP_NIF + RP_NVLAN + 1][RP_IFNAMELEN];
 };
@@ -193,6 +196,14 @@ void rp_list_row(int page, const char *entry, const struct rp_lnames *nm, char *
 /* a card as the Interface page's list shows it: "eth0: uaenet.device
  * unit 0, DHCP" */
 void rp_iface_row(const struct rp_iface *f, char *buf, int len);
+/* The rule window's pick lists: what a zone field (LP_SZONE, LP_DZONE)
+ * or the Apps field (LP_APP) can take, one row each ("Lab (eth0.20)",
+ * "web (tcp/80,443 udp/443)"): the count, at most max rows. A row picked
+ * replaces a zone field's text and adds to the Apps field's. */
+#define RP_PICKLEN 96
+#define RP_PICKMAX 64
+int  rp_pick_rows(const struct rp_model *m, int field, char (*rows)[RP_PICKLEN], int max);
+void rp_pick_apply(int field, const char *row, char *text, size_t len);
 /* the line under a form: how many entries fit, what needs a restart */
 const char *rp_lform_note(int page);
 /* the label without '_', and its shortcut key in lower case (0: none) */

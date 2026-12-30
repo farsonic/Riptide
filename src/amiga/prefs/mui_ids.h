@@ -26,6 +26,10 @@ enum {
 	/* the rule window's OK and Cancel */
 	ID_RULE_OK = 860,
 	ID_RULE_CANCEL,
+	/* its pick buttons (ID_PICK + 0 source zone, 1 destination zone,
+	 * 2 apps) and the pick window's OK, Cancel and double-click */
+	ID_PICK = 870,
+	ID_PICK_OK = 875, ID_PICK_CANCEL,
 	/* a field of a list page's form changed: ID_LFIELD + field */
 	ID_LFIELD = 900,
 	/* a check box or cycle gadget changed: ID_FIELD + field */

@@ -656,10 +656,49 @@ anything):
 | `address=` | the other end: addresses, prefixes `A/N`, ranges `A-B`, `,` between them |
 | `proto=` | `tcp`, `udp` or `icmp` (`icmpv6` on IPv6) |
 | `port=` | going out the remote port, coming in our own: `80`, `8000-8080`, or a service name (`ftp ssh telnet smtp dns http pop3 ntp imap https submission imaps pop3s irc mdns`); needs `proto=tcp` or `udp` |
+| `app=` | what the traffic is for: one of the apps below, or your own, up to four with `,` between; it gives the protocol and ports, so it takes the place of `proto=` and `port=` |
 | `sport=` | the other side's port coming in, our own going out (as `port=`); `sport=1024-65535` keeps out anything from a privileged port |
 | `log=` | `off`, `denied` (deny and drop are logged) or `all`; without it the zone's `log=`, else `denied` |
 | `name=` | what the listing and the log call it (`"..."` with spaces); `Rule N` without one |
 | `disabled` | kept in the list but skipped |
+
+An app is a name for a set of protocols and ports. Writing `app=mail`
+is shorter than five port numbers, and the listing reads better. These
+are built in:
+
+| app | | app | |
+|---|---|---|---|
+| `web` | tcp/80,443 udp/443 | `http` | tcp/80,8080 |
+| `https` | tcp/443 udp/443 (QUIC) | `dns` | udp/53 tcp/53 |
+| `dns-tls` | tcp/853 | `ntp` | udp/123 |
+| `dhcp` | udp/67-68,546-547 | `mdns` | udp/5353 |
+| `ping` | icmp (and ICMPv6) | `ssh` | tcp/22 |
+| `telnet` | tcp/23 | `ftp` | tcp/21 |
+| `tftp` | udp/69 | `mail` | smtp, pop3 and imap, plain and TLS |
+| `smtp` | tcp/25,465,587 | `pop3` | tcp/110,995 |
+| `imap` | tcp/143,993 | `news` | tcp/119,563 |
+| `irc` | tcp/6667,6697 | `gopher` | tcp/70 |
+| `gemini` | tcp/1965 | `finger` | tcp/79 |
+| `smb` | tcp/445,139 udp/137-138 | `nfs` | tcp/udp 2049 and 111 |
+| `printing` | tcp/515,631,9100 | `vnc` | tcp/5900-5909 |
+| `rsync` | tcp/873 | `git` | tcp/9418 |
+| `syslog` | udp/514 | `snmp` | udp/161-162 |
+
+Your own go in a `policy app` line before the rules that use them, up to
+16, each with up to eight ports or ranges. A name can't be one of the
+built-in ones, and an app a rule uses can't be removed:
+
+```
+policy app Games tcp/27015 udp/27015-27030,3478
+policy ipv4 out allow name="Play" program=Quake* app=Games,ping
+Riptide POLICY APPS                    # yours, then the built-in ones
+Riptide POLICY APP Games               # removes it
+```
+
+In RiptidePrefs they're on the Apps page under Security. The rule
+window's **»** buttons beside Zone and Apps list the zones and apps
+there are: pick one and it goes into the field (apps are added, so you
+can pick several).
 
 The action is `allow`, `deny` or `drop`. Going out, deny fails the
 `connect()` or `sendto()` with `EACCES` and drop with `ETIMEDOUT` (TCP;

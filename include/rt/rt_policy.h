@@ -24,8 +24,11 @@
  *   zone NAME IF[,IF...]
  *   policy ipv4|ipv6 out|in allow|deny|drop [name=TEXT] [program=A,B*]
  *          [zone=NAME] [address=A,P/N,X-Y] [proto=tcp|udp|icmp]
- *          [port=P,X-Y] [log=off|denied|all] [disabled]
+ *          [port=P,X-Y] [app=NAME,...] [log=off|denied|all] [disabled]
  *   policy ipv4|ipv6 out|in default allow|deny|drop [log=off|denied|all]
+ *   policy app NAME tcp[/P,X-Y] udp[/P,X-Y] icmp ...   (a named set of
+ *          protocols and ports, used as app=NAME; built-in ones too)
+ *   policy apps
  *   policy on|off | flush | status | log [clear] | zero
  *   policy test out|in PROGRAM ADDRESS [PORT/]tcp|udp|icmp [IF]
  * SPDX-License-Identifier: GPL-2.0-only
@@ -85,6 +88,7 @@ u32  rt_policy_flush(void);
 /* how many rules and zones (besides Amiga) there are, and whether it is on */
 int  rt_policy_nrules(void);
 int  rt_policy_nzones(void);
+int  rt_policy_napps(void);     /* apps of one's own (policy app) */
 int  rt_policy_on(void);
 /* the zone an interface is in (0 = "Amiga", the default zone) */
 int  rt_policy_zone_of(const struct rt_netif *nif);

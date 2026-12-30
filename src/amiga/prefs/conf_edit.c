@@ -6,6 +6,7 @@
 #include <string.h>
 #include "rt/rt_types.h"
 #include "conf_edit.h"
+#include "rt/rt_policy_apps.h"
 
 #define MAXTOK 24
 #define LINEMAX 512
@@ -762,6 +763,13 @@ static void parse_line(struct rp_conf *c, struct rp_line *l, struct toks *tk)
 		rt_snprintf(e, sizeof(e), "%s %s%s%s", tk->t[1], tk->t[2], tk->n == 4 ? " " : "", tk->n == 4 ? tk->t[3] : "");
 		if (rp_valid_zone(e))
 			list_take(c->l_zone, m->zone[0], RP_NZONE, RP_ZONELEN, l, e);
+	} else if (eq(k, "policy") && tk->n >= 4 && eq(tk->t[1], "app")) {
+		char e[RP_APPLEN];
+		size_t n = 0;
+		for (i = 2; i < tk->n && n < sizeof(e); i++)
+			n += (size_t)rt_snprintf(e + n, sizeof(e) - n, "%s%s", i > 2 ? " " : "", tk->t[i]);
+		if (n < sizeof(e) && rp_valid_app(e))
+			list_take(c->l_app, m->app[0], RP_NAPP, RP_APPLEN, l, e);
 	} else if (eq(k, "policy") && tk->n == 2 && (eq(tk->t[1], "on") || eq(tk->t[1], "off")) && !c->l_polon) {
 		c->l_polon = l;
 		m->pol_on = eq(tk->t[1], "on");
@@ -982,6 +990,7 @@ int rp_conf_load(struct rp_conf *c, const char *text, size_t len)
 	memcpy(c->h_neigh, c->orig.neigh, sizeof(c->h_neigh));
 	memcpy(c->h_addr6, c->orig.addr6, sizeof(c->h_addr6));
 	memcpy(c->h_zone, c->orig.zone, sizeof(c->h_zone));
+	memcpy(c->h_app, c->orig.app, sizeof(c->h_app));
 	memcpy(c->h_pol, c->orig.pol, sizeof(c->h_pol));
 	copy(c->h_ifname, c->orig.ifc[0].ifname, sizeof(c->h_ifname));
 	copy(c->h_vifname, c->orig.ifc[0].ifname, sizeof(c->h_vifname));
@@ -1050,10 +1059,28 @@ static char *list_base(struct rp_model *m, int which, int *n, size_t *len)
 	case RP_LIST_ADDR6: *n = RP_NADDR6; *len = RP_ADDR6LEN; return m->addr6[0];
 	case RP_LIST_ZONE:  *n = RP_NZONE;  *len = RP_ZONELEN;  return m->zone[0];
 	case RP_LIST_POLICY: *n = RP_NPOL;  *len = RP_POLLEN;   return m->pol[0];
+	case RP_LIST_APP:   *n = RP_NAPP;   *len = RP_APPLEN;   return m->app[0];
 	}
 	*n = RP_NQRULE;
 	*len = RP_LONG;
 	return m->qrule[0];
+}
+
+int rp_model_named(const struct rp_model *m, int which, const char *name, size_t nl)
+{
+	int i, cnt;
+	size_t len;
+	const char *b = list_base((struct rp_model *)m, which, &cnt, &len);
+
+	for (i = 0; i < cnt && b[i * len]; i++) {
+		const char *e = b + i * len;
+		size_t k = 0;
+		while (e[k] && e[k] != ' ')
+			k++;
+		if (k == nl && !rt_strncasecmp(e, name, nl))
+			return 1;
+	}
+	return 0;
 }
 
 static int list_changed(const struct rp_model *o, const struct rp_model *n, int which)
@@ -1248,6 +1275,9 @@ static void list_line(const struct rp_conf *c, int which, const char *e, char *b
 	case RP_LIST_POLICY:
 		rt_snprintf(buf, size, "policy %s", e);
 		break;
+	case RP_LIST_APP:
+		rt_snprintf(buf, size, "policy app %s", e);
+		break;
 	default:
 		rt_snprintf(buf, size, "%s rule %s", RP_KW_QOS, e);
 	}
@@ -1411,6 +1441,9 @@ static struct rp_line *pol_last(struct rp_conf *c)
 	for (i = 0; i < RP_NZONE; i++)
 		if (c->l_zone[i])
 			a = c->l_zone[i];
+	for (i = 0; i < RP_NAPP; i++)
+		if (c->l_app[i])
+			a = c->l_app[i];
 	if (c->l_polon)
 		a = c->l_polon;
 	for (i = 0; i < 4; i++)
@@ -1450,6 +1483,49 @@ static void pol_syslog_line(const struct rp_model *n, char *buf, size_t len)
 		rt_snprintf(buf, len, "policy syslog %s", n->pol_slhost);
 }
 
+/* the zones and apps above the first rule, in their order, so every
+ * rule finds the names it uses (a new file's rules can come first) */
+static void pol_names_first(struct rp_conf *c)
+{
+	struct rp_line *l, *first = NULL;
+	int i;
+
+	for (l = c->head; l && !first; l = l->next)
+		for (i = 0; i < RP_NPOL && !first; i++)
+			if (c->l_pol[i] == l)
+				first = l;
+	if (!first)
+		return;
+	for (i = 0; i < RP_NZONE + RP_NAPP; i++) {
+		struct rp_line *m = i < RP_NZONE ? c->l_zone[i] : c->l_app[i - RP_NZONE];
+		int below = 0;
+		if (!m)
+			continue;
+		for (l = first; l; l = l->next)
+			if (l == m)
+				below = 1;
+		if (!below)
+			continue;
+		/* out of the list (kept), then in above the first rule */
+		if (m->prev)
+			m->prev->next = m->next;
+		else
+			c->head = m->next;
+		if (m->next)
+			m->next->prev = m->prev;
+		else
+			c->tail = m->prev;
+		m->prev = m->next = NULL;
+		if (first->prev)
+			line_insert_after(c, first->prev, m);
+		else {
+			m->next = first;
+			first->prev = m;
+			c->head = m;
+		}
+	}
+}
+
 static int sync_policy(struct rp_conf *c)
 {
 	static const char *const fam[2] = { "ipv4", "ipv6" }, *const dir[2] = { "out", "in" };
@@ -1465,6 +1541,17 @@ static int sync_policy(struct rp_conf *c)
 	if (!anchor && c->l_pol[0] && c->l_pol[0]->prev)
 		anchor = c->l_pol[0]->prev;
 	r |= sync_list(c, RP_LIST_ZONE, c->l_zone, c->h_zone[0], n->zone[0], RP_NZONE, RP_ZONELEN, anchor);
+	/* the apps after the zones, before the rules too */
+	anchor = NULL;
+	for (i = 0; i < RP_NZONE; i++)
+		if (c->l_zone[i])
+			anchor = c->l_zone[i];
+	for (i = 0; i < RP_NAPP; i++)
+		if (c->l_app[i])
+			anchor = c->l_app[i];
+	if (!anchor && c->l_pol[0] && c->l_pol[0]->prev)
+		anchor = c->l_pol[0]->prev;
+	r |= sync_list(c, RP_LIST_APP, c->l_app, c->h_app[0], n->app[0], RP_NAPP, RP_APPLEN, anchor);
 	if (o->pol_on != n->pol_on) {
 		rt_snprintf(buf, sizeof(buf), "policy %s", n->pol_on ? "on" : "off");
 		r |= put(c, &c->l_polon, pol_last(c), n->pol_on < 0 ? NULL : buf);
@@ -1489,6 +1576,7 @@ static int sync_policy(struct rp_conf *c)
 	 * order of the file */
 	anchor = c->l_pol[0] ? c->l_pol[0]->prev : pol_last(c);
 	r |= sync_list(c, RP_LIST_POLICY, c->l_pol, c->h_pol[0], n->pol[0], RP_NPOL, RP_POLLEN, anchor);
+	pol_names_first(c);
 	return r;
 }
 
@@ -1679,6 +1767,9 @@ static int is_bound(const struct rp_conf *c, const struct rp_line *l)
 			return 1;
 	for (i = 0; i < RP_NZONE; i++)
 		if (l == c->l_zone[i])
+			return 1;
+	for (i = 0; i < RP_NAPP; i++)
+		if (l == c->l_app[i])
 			return 1;
 	for (i = 0; i < RP_NPOL; i++)
 		if (l == c->l_pol[i])
@@ -2616,7 +2707,8 @@ static int vlan_made(const struct rp_model *o, const struct rp_model *n, const c
 
 static int policy_changed(const struct rp_model *o, const struct rp_model *n)
 {
-	return list_changed(o, n, RP_LIST_ZONE) || list_changed(o, n, RP_LIST_POLICY) || o->pol_on != n->pol_on ||
+	return list_changed(o, n, RP_LIST_ZONE) || list_changed(o, n, RP_LIST_POLICY) ||
+	       list_changed(o, n, RP_LIST_APP) || o->pol_on != n->pol_on ||
 	       memcmp(o->pol_def, n->pol_def, sizeof(o->pol_def)) || memcmp(o->pol_dlog, n->pol_dlog, sizeof(o->pol_dlog));
 }
 
@@ -2729,6 +2821,19 @@ int rp_live_commands(const struct rp_conf *c, void (*fn)(const char *line, void 
 			}
 		for (i = 0; i < RP_NZONE && n->zone[i][0]; i++) {
 			rt_snprintf(buf, sizeof(buf), "zone %s", n->zone[i]);
+			fn(buf, arg);
+		}
+		/* apps: the rules are gone, so the old ones can go too */
+		for (i = 0; i < RP_NAPP && o->app[i][0]; i++)
+			if (!list_has(n, RP_LIST_APP, o->app[i])) {
+				size_t k = 0;
+				while (o->app[i][k] && o->app[i][k] != ' ')
+					k++;
+				rt_snprintf(buf, sizeof(buf), "policy app %.*s", (int)k, o->app[i]);
+				fn(buf, arg);
+			}
+		for (i = 0; i < RP_NAPP && n->app[i][0]; i++) {
+			rt_snprintf(buf, sizeof(buf), "policy app %s", n->app[i]);
 			fn(buf, arg);
 		}
 		for (i = 0; i < 4; i++)
@@ -2970,6 +3075,91 @@ static int pol_if_list(const char *s)
 	return 1;
 }
 
+static int pol_ports(const char *s);
+
+/* an app's name: as a zone's (any case, not "any") */
+static int pol_app_name(const char *s)
+{
+	return pol_zone_name(s) || eq(s, "Amiga");
+}
+
+/* app=: up to 4 names, commas between ("any": none) */
+static int pol_app_names(const char *v)
+{
+	char nm[20];
+	int cnt = 0;
+	size_t k;
+
+	if (eq(v, "any"))
+		return 1;
+	while (*v) {
+		for (k = 0; *v && *v != ','; v++)
+			if (k + 1 < sizeof(nm))
+				nm[k++] = *v;
+			else
+				return 0;
+		nm[k] = 0;
+		if (*v == ',')
+			v++;
+		if (!pol_app_name(nm) || ++cnt > 4)
+			return 0;
+	}
+	return cnt > 0;
+}
+
+/* the rule has KEY= with something other than any */
+static int pol_has_key(char (*w)[RP_POLLEN], int n, const char *key)
+{
+	size_t kl = strlen(key);
+	int i;
+
+	for (i = 3; i < n; i++)
+		if (!rt_strncasecmp(w[i], key, kl) && w[i][kl] == '=' && !eq(w[i] + kl + 1, "any"))
+			return 1;
+	return 0;
+}
+
+int rp_builtin_app(const char *name)
+{
+	int i;
+
+	for (i = 0; i < RT_POL_NBUILTIN; i++)
+		if (eq(rt_pol_builtin_apps[i].name, name))
+			return 1;
+	return 0;
+}
+
+/* "NAME tcp/80,443 udp/53-54 icmp": what "policy app" takes */
+int rp_valid_app(const char *s)
+{
+	char a[RP_APPLEN], t[RP_APPLEN];
+	int ranges = 0, words = 0;
+
+	if (strlen(s) >= RP_APPLEN || !next_word(&s, a, sizeof(a)) || !pol_app_name(a) || rp_builtin_app(a))
+		return 0;
+	while (next_word(&s, t, sizeof(t))) {
+		const char *p = t + 3;
+		words++;
+		if (eq(t, "icmp") || eq(t, "ping")) {
+			ranges++;
+			continue;
+		}
+		if (rt_strncasecmp(t, "tcp", 3) && rt_strncasecmp(t, "udp", 3))
+			return 0;
+		if (!*p) {
+			ranges++;
+			continue;
+		}
+		if (*p != '/' || eq(p + 1, "any") || !pol_ports(p + 1))
+			return 0;
+		for (p++; *p; p++)
+			if (*p == ',')
+				ranges++;
+		ranges++;
+	}
+	return words > 0 && ranges <= RT_POL_APPSVCS;
+}
+
 int rp_valid_zone(const char *s)
 {
 	char a[RP_ZONELEN], b[RP_ZONELEN], l[16], x[4];
@@ -3146,7 +3336,7 @@ static int pol_addrs(int v6, const char *s)
 int rp_valid_policy(const char *s)
 {
 	static char w[24][RP_POLLEN];      /* one caller at a time (the editor, the host tests) */
-	int n = rp_pol_words(s, w, 24), i, v6, proto = 0, ports = 0;
+	int n = rp_pol_words(s, w, 24), i, v6, proto = 0, ports = 0, apps = 0;
 
 	if (n < 3 || strlen(s) >= RP_POLLEN)
 		return 0;
@@ -3190,9 +3380,16 @@ int rp_valid_policy(const char *s)
 		} else if (kl == 3 && !rt_strncasecmp(w[i], "log", 3)) {
 			if (pol_log(v) < 0)
 				return 0;
+		} else if (kl == 3 && !rt_strncasecmp(w[i], "app", 3)) {
+			if (!pol_app_names(v))
+				return 0;
+			apps = !eq(v, "any");
 		} else {
 			return 0;
 		}
 	}
+	/* app= takes the place of proto= and port= */
+	if (apps && (proto || (ports && pol_has_key(w, n, "port"))))
+		return 0;
 	return !(ports && proto == 2);
 }

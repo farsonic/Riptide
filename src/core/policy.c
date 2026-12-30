@@ -15,6 +15,9 @@
 
 #define POL_MAXADDRS 8
 #define POL_MAXPORTS 8
+#define POL_RULEAPPS 4          /* app= names in one rule */
+#define POL_APPSVCS  RT_POL_APPSVCS
+#define POL_MAXAPPS  16         /* apps of one's own, besides the built-in ones */
 #define POL_LOGN     512        /* log entries (about 56 KB, allocated on first use) */
 #define POL_LOGRATE  50         /* new log entries a second at most */
 #define POL_FOLDMS   10000u     /* the same entry again within this: counted, not added */
@@ -22,6 +25,9 @@
 
 struct pol_range { rt_in6_addr lo, hi; };
 struct pol_ports { u16 lo, hi; };
+
+#include "rt/rt_policy_apps.h"
+#define NBUILTIN RT_POL_NBUILTIN
 
 struct pol_rule {
 	char name[32];
@@ -33,7 +39,8 @@ struct pol_rule {
 	u8  proto;                  /* 0 any, RT_IPPROTO_TCP/UDP/ICMP (ICMPv6 for v6) */
 	u8  disabled;
 	s8  zone;                   /* -1 any */
-	u8  naddr, nport, nsport;
+	u8  naddr, nport, nsport, napp;
+	u8  app[POL_RULEAPPS];      /* 1..: built-in app i-1; 0x80|i: apps[i] */
 	struct pol_range addr[POL_MAXADDRS];
 	struct pol_ports port[POL_MAXPORTS];        /* destination ports */
 	struct pol_ports sport[POL_MAXPORTS];       /* source ports */
@@ -74,6 +81,8 @@ static int out_sport;                       /* an outbound rule has sport= */
 static struct pol_default defs[2][2];       /* [v6][dir] */
 static struct pol_zone zones[RT_POL_MAXZONES];
 static int nzones;
+static struct rt_pol_app apps[POL_MAXAPPS];
+static int napps;
 
 static struct pol_log *plog;
 static u32 plog_head, plog_count;           /* next slot, entries kept */
@@ -202,6 +211,39 @@ static int addr_match(const struct pol_rule *r, const rt_in6_addr *a)
 	for (i = 0; i < r->naddr; i++)
 		if (memcmp(a->b, r->addr[i].lo.b, 16) >= 0 && memcmp(a->b, r->addr[i].hi.b, 16) <= 0)
 			return 1;
+	return 0;
+}
+
+static const struct rt_pol_app *app_at(u8 ref)
+{
+	return ref & 0x80 ? &apps[ref & 0x7f] : &rt_pol_builtin_apps[ref - 1];
+}
+
+/* an app by name: its reference, 0 none */
+static u8 app_named(const char *name)
+{
+	int i;
+	for (i = 0; i < NBUILTIN; i++)
+		if (!rt_strcasecmp(rt_pol_builtin_apps[i].name, name))
+			return (u8)(i + 1);
+	for (i = 0; i < napps; i++)
+		if (!rt_strcasecmp(apps[i].name, name))
+			return (u8)(0x80 | i);
+	return 0;
+}
+
+/* one of the rule's apps has this protocol and (service) port */
+static int apps_match(const struct pol_rule *r, u8 proto, u16 port)
+{
+	int i, j;
+	if (proto == RT_IPPROTO_ICMPV6)
+		proto = RT_IPPROTO_ICMP;
+	for (i = 0; i < r->napp; i++) {
+		const struct rt_pol_app *a = app_at(r->app[i]);
+		for (j = 0; j < a->n; j++)
+			if (a->s[j].proto == proto && (!a->s[j].lo || (port >= a->s[j].lo && port <= a->s[j].hi)))
+				return 1;
+	}
 	return 0;
 }
 
@@ -352,6 +394,8 @@ int rt_policy_check(int v6, int dir, const char *prog, u8 proto, const rt_in6_ad
 		if (r->disabled || r->v6 != v6 || r->dir != dir)
 			continue;
 		if (r->proto && r->proto != proto)
+			continue;
+		if (r->napp && !apps_match(r, proto, port))
 			continue;
 		if ((r->nport || r->nsport) && (proto != RT_IPPROTO_TCP && proto != RT_IPPROTO_UDP))
 			continue;
@@ -641,7 +685,8 @@ static const char *const log_names[] = { "off", "denied", "all", "as the zone" }
 
 static const char rule_usage[] =
 	"usage: policy ipv4|ipv6 out|in allow|deny|drop [name=TEXT] [program=A,B*] [zone=NAME] "
-	"[address=A,P/N,X-Y] [proto=tcp|udp|icmp] [sport=P,X-Y] [port=P,X-Y] [log=off|denied|all] [disabled]\n"
+	"[address=A,P/N,X-Y] [proto=tcp|udp|icmp] [sport=P,X-Y] [port=P,X-Y] [app=NAME,...]\n"
+	"       [log=off|denied|all] [disabled]\n"
 	"       policy ipv4|ipv6 out|in default allow|deny|drop [log=off|denied|all]";
 
 /* argv[1] ipv4|ipv6, argv[2] out|in, argv[3] action or "default" */
@@ -741,6 +786,31 @@ static int rule_line(int argc, char **argv, char *out, u32 outlen)
 				rt_snprintf(out, outlen, "policy: bad source port list '%s'", v);
 				return -RT_EINVAL;
 			}
+		} else if (kl == 3 && !rt_strncasecmp(k, "app", 3)) {
+			char nm[16];
+			const char *q = v;
+			r.napp = 0;
+			while (*q && rt_strcasecmp(v, "any")) {
+				u32 n = 0;
+				while (*q && *q != ',' && n + 1 < sizeof(nm))
+					nm[n++] = *q++;
+				nm[n] = 0;
+				if (*q && *q != ',')
+					goto bad;
+				if (*q == ',')
+					q++;
+				if (!n)
+					continue;
+				if (r.napp >= POL_RULEAPPS) {
+					rt_snprintf(out, outlen, "policy: at most %d apps in a rule", POL_RULEAPPS);
+					return -RT_EINVAL;
+				}
+				if (!(r.app[r.napp] = app_named(nm))) {
+					rt_snprintf(out, outlen, "policy: no app '%s' (policy apps lists them)", nm);
+					return -RT_EINVAL;
+				}
+				r.napp++;
+			}
 		} else if (kl == 3 && !rt_strncasecmp(k, "log", 3)) {
 			int l = parse_log(v);
 			if (l < 0)
@@ -749,6 +819,10 @@ static int rule_line(int argc, char **argv, char *out, u32 outlen)
 		} else {
 			goto bad;
 		}
+	}
+	if (r.napp && (r.proto || r.nport)) {
+		rt_snprintf(out, outlen, "policy: app= takes the place of proto= and port=");
+		return -RT_EINVAL;
 	}
 	if ((r.nport || r.nsport) && r.proto != RT_IPPROTO_TCP && r.proto != RT_IPPROTO_UDP && r.proto) {
 		rt_snprintf(out, outlen, "policy: ports only go with proto=tcp or proto=udp");
@@ -861,11 +935,32 @@ static u32 rule_text(char *o, u32 len, u32 n, const struct pol_rule *r)
 		if (r->port[i].hi != r->port[i].lo)
 			n = cat(o, len, n, "-%u", (unsigned)r->port[i].hi);
 	}
+	for (i = 0; i < r->napp && n < len; i++)
+		n = cat(o, len, n, "%s%s", i ? "," : " app=", app_at(r->app[i])->name);
 	if (r->log != RT_POL_LOG_UNSET)
 		n = cat(o, len, n, " log=%s", log_names[r->log]);
 	if (r->disabled)
 		n = cat(o, len, n, " disabled");
 	return n;
+}
+
+/* "tcp/80,443 udp/53 icmp": the app's ranges, one protocol after the other */
+static u32 app_text(char *o, u32 len, u32 k, const struct rt_pol_app *a)
+{
+	int j;
+	u8 last = 0;
+	for (j = 0; j < a->n; j++) {
+		const struct rt_pol_svc *s = &a->s[j];
+		if (s->proto != last || !s->lo)
+			k = cat(o, len, k, " %s", s->proto == RT_IPPROTO_TCP ? "tcp" : s->proto == RT_IPPROTO_UDP ? "udp" :
+			                          "icmp");
+		if (s->lo)
+			k = cat(o, len, k, "%c%u", s->proto == last && j ? ',' : '/', (unsigned)s->lo);
+		if (s->lo && s->hi != s->lo)
+			k = cat(o, len, k, "-%u", (unsigned)s->hi);
+		last = s->lo ? s->proto : 0;
+	}
+	return k;
 }
 
 static void status(char *o, u32 len)
@@ -880,6 +975,11 @@ static void status(char *o, u32 len)
 		k = cat(o, len, k, "zone %s %s%s%s\n", zones[i].name, zones[i].ifs,
 		        zones[i].log != RT_POL_LOG_UNSET ? " log=" : "",
 		        zones[i].log != RT_POL_LOG_UNSET ? log_names[zones[i].log] : "");
+	for (i = 0; i < napps && k < len; i++) {
+		k = cat(o, len, k, "policy app %s", apps[i].name);
+		k = app_text(o, len, k, &apps[i]);
+		k = cat(o, len, k, "\n");
+	}
 	if (lf.path[0] && k < len)
 		k = cat(o, len, k, "log file %s (rotated at %lu KB, %lu kept)%s\n", lf.path,
 		        (unsigned long)(lf.size / 1024u), (unsigned long)lf.keep,
@@ -1353,10 +1453,127 @@ bad:
 	return -RT_EINVAL;
 }
 
+/* "policy app NAME [tcp|udp[/P,X-Y]|icmp]...": define (or, with nothing
+ * after the name, remove) an app of one's own */
+static int app_cmd(int argc, char **argv, char *out, u32 outlen)
+{
+	struct rt_pol_app a;
+	int i, j, x = -1;
+	const char *nm = argv[2];
+
+	for (i = 0; nm[i]; i++)
+		if (!((nm[i] >= 'a' && nm[i] <= 'z') || (nm[i] >= 'A' && nm[i] <= 'Z') || (nm[i] >= '0' && nm[i] <= '9') ||
+		      nm[i] == '-' || nm[i] == '_'))
+			break;
+	if (!nm[0] || nm[i] || i >= (int)sizeof(a.name) || !rt_strcasecmp(nm, "any")) {
+		rt_snprintf(out, outlen, "policy app: '%s' cannot be an app name (letters, digits, - and _)", nm);
+		return -RT_EINVAL;
+	}
+	if ((i = app_named(nm)) && !(i & 0x80)) {
+		rt_snprintf(out, outlen, "policy app: %s is built in; give yours another name", nm);
+		return -RT_EINVAL;
+	}
+	for (i = 0; i < napps; i++)
+		if (!rt_strcasecmp(apps[i].name, nm))
+			x = i;
+	if (argc == 3) {
+		if (x < 0)
+			return 0;
+		for (i = 0; i < nrules; i++)
+			for (j = 0; j < rules[i].napp; j++)
+				if (rules[i].app[j] == (u8)(0x80 | x)) {
+					rt_snprintf(out, outlen, "policy app: rule \"%s\" uses %s", rules[i].name, nm);
+					return -RT_EBUSY;
+				}
+		for (i = 0; i < nrules; i++)
+			for (j = 0; j < rules[i].napp; j++)
+				if ((rules[i].app[j] & 0x80) && (rules[i].app[j] & 0x7f) > x)
+					rules[i].app[j]--;
+		for (i = x; i + 1 < napps; i++)
+			apps[i] = apps[i + 1];
+		napps--;
+		return 0;
+	}
+	memset(&a, 0, sizeof(a));
+	rt_strlcpy(a.name, nm, sizeof(a.name));
+	for (i = 3; i < argc; i++) {
+		const char *t = argv[i], *e;
+		u8 proto;
+		u32 pl;
+		if (!rt_strncasecmp(t, "tcp", 3))
+			proto = RT_IPPROTO_TCP, pl = 3;
+		else if (!rt_strncasecmp(t, "udp", 3))
+			proto = RT_IPPROTO_UDP, pl = 3;
+		else if (!rt_strcasecmp(t, "icmp") || !rt_strcasecmp(t, "ping"))
+			proto = RT_IPPROTO_ICMP, pl = (u32)strlen(t);
+		else
+			goto bad;
+		t += pl;
+		if (!*t) {
+			if (a.n >= POL_APPSVCS)
+				goto many;
+			a.s[a.n].proto = proto;
+			a.n++;
+			continue;
+		}
+		if (*t != '/' || proto == RT_IPPROTO_ICMP)
+			goto bad;
+		t++;
+		while (*t) {
+			struct rt_pol_svc sv;
+			if (a.n >= POL_APPSVCS)
+				goto many;
+			sv.proto = proto;
+			if (parse_port(t, &e, &sv.lo) < 0)
+				goto bad;
+			sv.hi = sv.lo;
+			if (*e == '-' && (parse_port(e + 1, &e, &sv.hi) < 0 || sv.hi < sv.lo))
+				goto bad;
+			if (*e && *e != ',')
+				goto bad;
+			a.s[a.n++] = sv;
+			t = *e ? e + 1 : e;
+		}
+	}
+	if (x < 0) {
+		if (napps >= POL_MAXAPPS) {
+			rt_snprintf(out, outlen, "policy app: at most %d apps of your own", POL_MAXAPPS);
+			return -RT_ENOSPC;
+		}
+		x = napps++;
+	}
+	apps[x] = a;
+	return 0;
+many:
+	rt_snprintf(out, outlen, "policy app: at most %d protocol/port ranges in an app", POL_APPSVCS);
+	return -RT_EINVAL;
+bad:
+	rt_snprintf(out, outlen, "usage: policy app NAME tcp[/P,X-Y] udp[/P,X-Y] icmp ...  (just NAME removes it)");
+	return -RT_EINVAL;
+}
+
+/* "policy apps": yours, then the built-in ones */
+static void apps_list(char *o, u32 len)
+{
+	u32 k = 0;
+	int i;
+	for (i = 0; i < napps && k < len; i++) {
+		k = cat(o, len, k, "%-9s", apps[i].name);
+		k = app_text(o, len, k, &apps[i]);
+		k = cat(o, len, k, "\n");
+	}
+	for (i = 0; i < NBUILTIN && k < len; i++) {
+		k = cat(o, len, k, "%-9s", rt_pol_builtin_apps[i].name);
+		k = app_text(o, len, k, &rt_pol_builtin_apps[i]);
+		k = cat(o, len, k, "  (built in)\n");
+	}
+}
+
 int rt_policy_command(int argc, char **argv, char *out, u32 outlen)
 {
 	static const char usage[] = "usage: policy ipv4|ipv6 out|in ... | on | off | flush | status | "
-	                            "log [N|clear] | zero | test ... | logfile PATH|off [size=KB] [keep=N] | "
+	                            "log [N|clear] | zero | test ... | app NAME ... | apps | "
+	                            "logfile PATH|off [size=KB] [keep=N] | "
 	                            "syslog HOST[:PORT]|off [facility=local0-7]";
 	int i;
 
@@ -1404,6 +1621,12 @@ int rt_policy_command(int argc, char **argv, char *out, u32 outlen)
 	}
 	if (!rt_strcasecmp(argv[1], "test"))
 		return test_cmd(argc, argv, out, outlen);
+	if (!rt_strcasecmp(argv[1], "app") && argc >= 3)
+		return app_cmd(argc, argv, out, outlen);
+	if (!rt_strcasecmp(argv[1], "apps") && argc == 2) {
+		apps_list(out, outlen);
+		return 0;
+	}
 	if (!rt_strcasecmp(argv[1], "logfile") && argc >= 3)
 		return logfile_cmd(argc, argv, out, outlen);
 	if (!rt_strcasecmp(argv[1], "syslog") && argc >= 3)
@@ -1477,6 +1700,11 @@ int rt_policy_nrules(void)
 	return nrules;
 }
 
+int rt_policy_napps(void)
+{
+	return napps;
+}
+
 int rt_policy_nzones(void)
 {
 	return nzones;
@@ -1495,6 +1723,7 @@ void rt_policy_reset(void)
 	nrules = 0;
 	out_sport = 0;
 	nzones = 0;
+	napps = 0;
 	zone_logs = 0;
 	lf.path[0] = 0;
 	sl.on = 0;

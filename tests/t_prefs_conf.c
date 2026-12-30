@@ -723,7 +723,7 @@ static void test_vlan(void)
 }
 
 /* the names the Interface and Parent cycles offer: one card */
-static struct rp_lnames nm_eth0 = { 1, { "eth0" } }, nm_net0 = { 1, { "net0" } };
+static struct rp_lnames nm_eth0 = { NULL, 1, { "eth0" } }, nm_net0 = { NULL, 1, { "net0" } };
 
 /* the forms of the list pages: an entry into fields and back unchanged */
 static int lform_round(int page, const char *entry)
@@ -1523,7 +1523,7 @@ static void test_netpages(void)
 	CHECK(lform_round(P_ROUTE, "default via 192.168.1.1"));
 	{
 		/* with "dev eth0": the names of a Routes form, Any first */
-		static const struct rp_lnames nm_any = { 2, { RP_LNAME_ANY, "eth0" } };
+		static const struct rp_lnames nm_any = { NULL, 2, { RP_LNAME_ANY, "eth0" } };
 		rp_lform_get(P_ROUTE, "10.0.0.0/8 dev eth0 metric 3 blackhole", &nm_any, &v);
 		CHECK(v.cy[LR_IF] == 1 && v.cy[LR_TYPE] == 4);
 		CHECK(rp_lform_put(P_ROUTE, &v, &nm_any, out, sizeof(out), &fi, err, sizeof(err)) == 0 &&
@@ -1660,6 +1660,136 @@ static void test_policy_log(void)
 	      pol_round(P_ZONE, "Lab eth0"));
 	CHECK(pol_round(P_PRULE, "ipv4 in allow proto=icmp log=denied") &&
 	      pol_round(P_PRULE, "ipv4 in allow proto=icmp log=off") && pol_round(P_PRULE, "ipv4 in allow proto=icmp"));
+}
+
+/* apps: "policy app" lines, the Apps page, app= in the rule form */
+static void test_policy_apps(void)
+{
+	static const char conf[] =
+		"interface eth0 device=uaenet.device unit=0\n"
+		"zone Lab eth0.20\n"
+		"policy app Games tcp/27015 udp/27015-27030,3478\n"
+		"policy ipv4 out allow name=\"Play\" app=Games,ping\n"
+		"policy app web tcp/8080\n";
+	static struct rp_conf c;
+	static struct rp_lvals v;
+	static struct rp_lnames nm;
+	char out[RP_POLLEN], err[160], row[200];
+	char *t;
+	int fi;
+
+	roundtrip("policy apps", conf);
+	CHECK(rp_conf_load(&c, conf, strlen(conf)) == 0);
+	CHECK(rp_list_count(&c, RP_LIST_APP) == 1 &&
+	      !strcmp(rp_list_get(&c, RP_LIST_APP, 0), "Games tcp/27015 udp/27015-27030,3478"));
+	/* a built-in name is not an app of one's own: kept as it is */
+	CHECK(rp_other_count(&c) == 1 && !strcmp(rp_other_get(&c, 0), "policy app web tcp/8080"));
+	/* a new app goes after the others, before the rules */
+	CHECK(rp_list_add(&c, RP_LIST_APP, "Radio tcp/8000") == 0);
+	t = text_of(&c);
+	CHECK(strstr(t, "policy app Games tcp/27015 udp/27015-27030,3478\npolicy app Radio tcp/8000\n"
+	                "policy ipv4 out allow name=\"Play\"") != NULL);
+	free(t);
+	/* Apply: the rules go, the apps are made again, then the rules */
+	cmds[0] = 0;
+	rp_conf_commit(&c);
+	CHECK(rp_list_set(&c, RP_LIST_APP, 1, "") == 0);
+	CHECK(rp_live_commands(&c, collect, NULL) == 0);
+	CHECK(strstr(cmds, "policy flush;zone Lab eth0.20;policy app Radio;policy app Games tcp/27015 "
+	                   "udp/27015-27030,3478;policy ipv4 out allow") != NULL ||
+	      (fprintf(stderr, "%s\n", cmds), 0));
+	rp_conf_free(&c);
+	/* the first app of a file with no zones or rules */
+	{
+		static const char bare[] = "interface eth0 device=uaenet.device unit=0\npolicy ipv4 in default deny\n";
+		CHECK(rp_conf_load(&c, bare, strlen(bare)) == 0);
+		CHECK(rp_list_add(&c, RP_LIST_APP, "Games tcp/27015") == 0);
+		CHECK(rp_list_add(&c, RP_LIST_POLICY, "ipv4 out allow app=Games") == 0);
+		t = text_of(&c);
+		CHECK(strstr(t, "policy ipv4 in default deny\npolicy app Games tcp/27015\npolicy ipv4 out allow app=Games\n") ||
+		      (fprintf(stderr, "%s\n", t), 0));
+		free(t);
+		rp_conf_free(&c);
+	}
+	/* validators */
+	CHECK(rp_valid_app("Games tcp/27015 udp/27015-27030 icmp") && rp_valid_app("All-TCP tcp"));
+	CHECK(!rp_valid_app("web tcp/80") && !rp_valid_app("Games") && !rp_valid_app("Games sctp/9") &&
+	      !rp_valid_app("Games tcp/") && !rp_valid_app("Games tcp/any") && !rp_valid_app("a.b tcp") &&
+	      !rp_valid_app("Games tcp/1,2,3,4,5,6,7,8,9"));
+	CHECK(rp_valid_policy("ipv4 out allow app=web,dns") && rp_valid_policy("ipv4 out allow app=web sport=1024-65535"));
+	CHECK(!rp_valid_policy("ipv4 out allow app=web proto=tcp") && !rp_valid_policy("ipv4 out allow app=web port=80") &&
+	      !rp_valid_policy("ipv4 out allow app=a,b,c,d,e") && !rp_valid_policy("ipv4 out allow app=a.b"));
+	/* the forms */
+	CHECK(pol_round(P_APP, "Games tcp/27015 udp/27015-27030,3478"));
+	CHECK(pol_round(P_PRULE, "ipv4 out allow name=\"Browse\" program=AWeb app=web,dns"));
+	rp_lform_get(P_APP, NULL, &nm_eth0, &v);
+	strcpy(v.tx[LAP_NAME], "mail");
+	strcpy(v.tx[LAP_PORTS], "tcp/25");
+	CHECK(rp_lform_put(P_APP, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) < 0 && fi == LAP_NAME &&
+	      strstr(err, "built in"));
+	strcpy(v.tx[LAP_NAME], "Mine");
+	strcpy(v.tx[LAP_PORTS], "tcp/0");
+	CHECK(rp_lform_put(P_APP, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) < 0 && fi == LAP_PORTS);
+	/* the rule form: an app with a protocol or ports; unknown zones and apps */
+	rp_lform_get(P_PRULE, "ipv4 out allow app=web", &nm_eth0, &v);
+	CHECK(rp_lform_disabled(LP_PROTO, &v) && rp_lform_disabled(LP_DPORT, &v) && !rp_lform_disabled(LP_SPORT, &v));
+	v.cy[LP_PROTO] = 1;
+	CHECK(rp_lform_put(P_PRULE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) < 0 && fi == LP_PROTO);
+	v.cy[LP_PROTO] = 0;
+	strcpy(v.tx[LP_DPORT], "80");
+	CHECK(rp_lform_put(P_PRULE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) < 0 && fi == LP_DPORT);
+	CHECK(rp_conf_load(&c, conf, strlen(conf)) == 0);
+	rp_lform_names(&c.cur, P_PRULE, &nm);
+	rp_lform_get(P_PRULE, "ipv4 out allow zone=Lab app=Games,dns", &nm, &v);
+	CHECK(rp_lform_put(P_PRULE, &v, &nm, out, sizeof(out), &fi, err, sizeof(err)) == 0);
+	strcpy(v.tx[LP_APP], "Games,Nope");
+	CHECK(rp_lform_put(P_PRULE, &v, &nm, out, sizeof(out), &fi, err, sizeof(err)) < 0 && fi == LP_APP &&
+	      strstr(err, "no such app"));
+	strcpy(v.tx[LP_APP], "dns");
+	strcpy(v.tx[LP_DZONE], "Nowhere");
+	CHECK(rp_lform_put(P_PRULE, &v, &nm, out, sizeof(out), &fi, err, sizeof(err)) < 0 && fi == LP_DZONE &&
+	      strstr(err, "no such zone"));
+	strcpy(v.tx[LP_DZONE], "Amiga");
+	CHECK(rp_lform_put(P_PRULE, &v, &nm, out, sizeof(out), &fi, err, sizeof(err)) == 0);
+	rp_conf_free(&c);
+	/* the pick lists */
+	{
+		static char rows[RP_PICKMAX][RP_PICKLEN];
+		char txt[RP_LFTEXT];
+		int n;
+		CHECK(rp_conf_load(&c, conf, strlen(conf)) == 0);
+		n = rp_pick_rows(&c.cur, LP_DZONE, rows, RP_PICKMAX);
+		CHECK(n == 3 && !strcmp(rows[0], "Any (every interface)") && !strncmp(rows[1], "Amiga (", 7) &&
+		      !strcmp(rows[2], "Lab (eth0.20)"));
+		n = rp_pick_rows(&c.cur, LP_APP, rows, RP_PICKMAX);
+		CHECK((n == 1 + RT_POL_NBUILTIN && !strcmp(rows[0], "Games (tcp/27015 udp/27015-27030,3478)") &&
+		       !strcmp(rows[1], "web (tcp/80,443 udp/443)")) || (fprintf(stderr, "%s|%s\n", rows[0], rows[1]), 0));
+		CHECK(rp_pick_rows(&c.cur, LP_NAME, rows, RP_PICKMAX) == 0 && rp_pick_rows(&c.cur, LP_APP, rows, 2) == 2);
+		rp_conf_free(&c);
+		strcpy(txt, "Home");
+		rp_pick_apply(LP_DZONE, "Lab (eth0.20)", txt, sizeof(txt));
+		CHECK(!strcmp(txt, "Lab"));
+		rp_pick_apply(LP_DZONE, "Any (every interface)", txt, sizeof(txt));
+		CHECK(!txt[0]);
+		rp_pick_apply(LP_APP, "web (tcp/80,443 udp/443)", txt, sizeof(txt));
+		rp_pick_apply(LP_APP, "dns (udp/53 tcp/53)", txt, sizeof(txt));
+		rp_pick_apply(LP_APP, "web (tcp/80,443 udp/443)", txt, sizeof(txt));   /* there already */
+		CHECK(!strcmp(txt, "web,dns") || (fprintf(stderr, "%s\n", txt), 0));
+		strcpy(txt, "ssh, ");
+		rp_pick_apply(LP_APP, "Games (tcp/27015)", txt, sizeof(txt));
+		CHECK(!strcmp(txt, "ssh,Games"));
+	}
+	/* rows and columns */
+	rp_list_row(P_APP, "Games tcp/27015 udp/3478", &nm_eth0, row, sizeof(row));
+	CHECK(!strcmp(row, "Games: tcp/27015 udp/3478") || (fprintf(stderr, "%s\n", row), 0));
+	rp_list_row(P_PRULE, "ipv4 out allow name=\"Play\" app=Games,ping", &nm_eth0, row, sizeof(row));
+	CHECK(strstr(row, "\"Play\" any program, Games,ping") || (fprintf(stderr, "%s\n", row), 0));
+	{
+		char col[9][RP_PCOLW];
+		memset(col, 0, sizeof(col));
+		rp_pol_cols(0, "ipv4 out allow app=web,dns", col);
+		CHECK(!strcmp(col[6], "web,dns") || (fprintf(stderr, "%s\n", col[6]), 0));
+	}
 }
 
 static void test_policy(void)
@@ -1866,6 +1996,7 @@ int main(void)
 	test_drvkeys();
 	test_policy();
 	test_policy_log();
+	test_policy_apps();
 	printf("t_prefs_conf: %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }

@@ -7,6 +7,7 @@
 #include <string.h>
 #include "rt/rt_types.h"
 #include "prefs_fields.h"
+#include "rt/rt_policy_apps.h"
 #include "../amiga_defaults.h"
 
 #define RP_STR_(x) #x
@@ -43,6 +44,9 @@ const struct rp_page rp_pages[RP_NPAGES] = {
 	{ "Security zones", "Zones", "NAME IF,IF... e.g. Lab eth0.20",
 	  "Interfaces grouped under a name, for rules that are only for one network. Every interface not in "
 	  "a zone is in the zone Amiga." },
+	{ "Security apps", "Apps", "NAME tcp/80,443 udp/53 icmp",
+	  "Your own apps for the rules: a name for a set of protocols and ports, e.g. a game's. "
+	  "web, dns, mail and the other common ones are built in." },
 	{ "Security log", "Security log", "Empty: the log stays in Riptide POLICY LOG",
 	  "Where the security policy's log goes besides memory: a file that starts afresh when it gets big, "
 	  "and a syslog server." },
@@ -88,6 +92,7 @@ int rp_page_list(int page)
 	case P_ADDR6: return RP_LIST_ADDR6;
 	case P_PRULE: return RP_LIST_POLICY;
 	case P_ZONE:  return RP_LIST_ZONE;
+	case P_APP:   return RP_LIST_APP;
 	case P_OTHER: return RP_LIST_OTHER;
 	}
 	return -1;
@@ -786,6 +791,11 @@ int rp_list_entry_valid(int page, const char *s, char *err, int errlen)
 		           (size_t)errlen);
 		return 0;
 	}
+	if (page == P_APP && !rp_valid_app(s)) {
+		rt_strlcpy(err, "App: a name (not a built-in one) and its protocols and ports,\n"
+		           "e.g. Games tcp/27015 udp/27015-27030 icmp", (size_t)errlen);
+		return 0;
+	}
 	if (page == P_ZONE && !rp_valid_zone(s)) {
 		rt_strlcpy(err, "Zone: a name (letters, digits, - and _) and its interfaces\nseparated by commas, "
 		           "e.g. Lab eth0.20,eth0.30", (size_t)errlen);
@@ -810,6 +820,7 @@ const char *rp_list_full_msg(int page)
 	case P_ADDR6: return "At most 8 IPv6 addresses";
 	case P_PRULE: return "RiptidePrefs keeps up to 32 rules";
 	case P_ZONE:  return "At most 8 zones";
+	case P_APP:   return "At most 16 apps of your own";
 	}
 	return "At most 16 QoS rules";
 }
@@ -942,18 +953,21 @@ const struct rp_lfield rp_lfields[] = {
 	  "Inbound: only from the interfaces of this zone (Zones page); Amiga: those in none. Empty: any." },
 	{ P_PRULE, LF_STR, 0, 63, 0, 0, "_Address", NULL,
 	  "Inbound: who may connect: addresses, networks (192.168.1.0/24), ranges (A-B), commas. Empty: any." },
-	{ P_PRULE, LF_STR, 0, 47, 0, 0, "Applica_tion", NULL,
+	{ P_PRULE, LF_STR, 0, 47, 0, 0, "Progra_m", NULL,
 	  "Outbound: the program, without its path: IBrowse, AWeb* (* matches the rest), commas. Empty: any." },
-	{ P_PRULE, LF_STR, LF_SAMEROW, 47, 0, 0, "_Ports", NULL,
+	{ P_PRULE, LF_STR, LF_SAMEROW, 47, 0, 0, "Por_ts", NULL,
 	  "The source ports: 1024-65535, domain... Rarely needed: going out only for programs that bind one." },
 	{ P_PRULE, LF_STR, 0, 15, 0, 0, "Z_one", NULL,
 	  "Outbound: only through the interfaces of this zone (Zones page); Amiga: those in none. Empty: any." },
 	{ P_PRULE, LF_STR, 0, 63, 0, 0, "Add_ress", NULL,
 	  "Outbound: where to: addresses, networks (192.168.1.0/24), ranges (A-B), commas. Empty: any." },
-	{ P_PRULE, LF_STR, 0, 47, 0, 0, "App_lication", NULL,
+	{ P_PRULE, LF_STR, 0, 47, 0, 0, "Ser_ver", NULL,
 	  "Inbound: the program that answers, e.g. ftpd or a web server; commas between. Empty: any." },
 	{ P_PRULE, LF_STR, LF_SAMEROW, 47, 0, 0, "Port_s", NULL,
 	  "The destination ports: 80, 8000-8080, http, ssh... commas between. Empty: any." },
+	{ P_PRULE, LF_STR, 0, 63, 0, 0, "A_pps", NULL,
+	  "What it is for: web, dns, mail or your own (Apps page), commas between. An app gives the protocol "
+	  "and ports. Empty: any." },
 	{ P_PRULE, LF_CYCLE, 0, 0, 0, 0, "Proto_col", cy_pproto,
 	  "TCP, UDP or ICMP (pings). Ports need TCP or UDP." },
 	{ P_PRULE, LF_CYCLE, LF_SAMEROW, 0, 0, 0, "Act_ion", cy_pact,
@@ -967,6 +981,11 @@ const struct rp_lfield rp_lfields[] = {
 	  "Its interfaces, commas between: eth0.20,eth0.30; eth1* takes eth1 and its VLANs." },
 	{ P_ZONE, LF_CYCLE, LF_SAMEROW, 0, 0, 0, "_Log", cy_zlog,
 	  "What its rules and the defaults log when they say nothing themselves: denials, nothing, or everything." },
+
+	{ P_APP, LF_STR, 0, 15, 0, 0, "_Name", NULL,
+	  "The app's name for the rules, e.g. Games: letters, digits, - and _, not one of the built-in names." },
+	{ P_APP, LF_STR, 0, 79, 0, 0, "Pro_tocols and ports", NULL,
+	  "tcp, udp or icmp, ports after a /: tcp/27015 udp/27015-27030,3478. Up to 8 ports or ranges." },
 };
 const int rp_nlfields = (int)(sizeof(rp_lfields) / sizeof(rp_lfields[0]));
 
@@ -1003,6 +1022,7 @@ const char *rp_lfdefault(int k)
 	case LP_SPORT:
 	case LP_DPORT:  return "any port";
 	case LP_LOG:    return "As zone (else Denied)";
+	case LP_APP:    return "any app";
 	case LP_NAME:   return "Rule N";
 	}
 	return NULL;
@@ -1061,6 +1081,7 @@ static void lf_set(struct rp_lvals *v, int fi, const char *t)
 
 void rp_lform_names(const struct rp_model *m, int page, struct rp_lnames *nm)
 {
+	nm->m = m;
 	if (page == P_ROUTE || page == P_NEIGH) {
 		/* "Any" first: no "dev IF" */
 		rt_strlcpy(nm->name[0], RP_LNAME_ANY, RP_IFNAMELEN);
@@ -1165,6 +1186,8 @@ static void pol_get(int page, const char *s, struct rp_lvals *v)
 		else if ((x = lf_kv(w[i], "proto")) != NULL)
 			v->cy[LP_PROTO] = lf_eq(x, "tcp") ? 1 : lf_eq(x, "udp") ? 2 :
 			                  lf_eq(x, "icmp") || lf_eq(x, "icmpv6") || lf_eq(x, "ping") ? 3 : 0;
+		else if ((x = lf_kv(w[i], "app")) != NULL)
+			lf_set(v, LP_APP, lf_eq(x, "any") ? "" : x);
 		else if ((x = lf_kv(w[i], "log")) != NULL)
 			v->cy[LP_LOG] = lf_eq(x, "off") || lf_eq(x, "no") ? 2 : lf_eq(x, "all") || lf_eq(x, "on") ? 3 : 1;
 	}
@@ -1192,6 +1215,19 @@ void rp_lform_get(int page, const char *entry, const struct rp_lnames *nm, struc
 		v->cy[LV_PARENT] = ci;
 	if (page == P_ADDR6)
 		v->cy[L6_IF] = ci;
+	if (page == P_APP) {
+		/* "NAME the rest" */
+		while (*s == ' ')
+			s++;
+		for (i = 0; s[i] && s[i] != ' ' && i + 1 < RP_LFTEXT; i++)
+			v->tx[LAP_NAME][i] = s[i];
+		v->tx[LAP_NAME][i] = 0;
+		s += i;
+		while (*s == ' ')
+			s++;
+		lf_set(v, LAP_PORTS, s);
+		return;
+	}
 	if (page == P_PRULE || page == P_ZONE) {
 		pol_get(page, s, v);
 		rp_lform_update(page, v, nm);
@@ -1283,7 +1319,11 @@ int rp_lform_disabled(int fi, const struct rp_lvals *v)
 {
 	if (fi == LV_ADDR)
 		return v->cy[LV_MODE] != 1;
-	if (fi == LP_SPORT || fi == LP_DPORT)
+	if (fi == LP_PROTO)
+		return v->tx[LP_APP][0] != 0;     /* the app says */
+	if (fi == LP_DPORT)
+		return v->cy[LP_PROTO] == 3 || v->tx[LP_APP][0];
+	if (fi == LP_SPORT)
 		return v->cy[LP_PROTO] == 3;
 	/* this Amiga's side has no zone or address, the other no program */
 	if (fi == LP_SZONE || fi == LP_SADDR || fi == LP_DAPP)
@@ -1335,9 +1375,39 @@ static void lf_add(char *entry, int len, size_t *n, const char *fmt, const char 
 		*n += (size_t)rt_snprintf(entry + *n, (size_t)len - *n, fmt, a, b);
 }
 
+/* the zone or an app of the form the model does not have: the zone's
+ * field (fz) or t (the app's name copied there), NULL when all are */
+static const char *pol_unknown(const struct rp_model *m, const struct rp_lvals *v, int fz, char *t, size_t tl)
+{
+	const char *s = v->tx[LP_APP];
+	char nmb[20];
+
+	lf_trim(v, fz, t, tl);
+	if (t[0] && !lf_eq(t, "any") && !lf_eq(t, "Amiga") && !rp_model_named(m, RP_LIST_ZONE, t, strlen(t)))
+		return "";
+	while (*s) {
+		size_t k = 0;
+		while (*s == ' ' || *s == ',')
+			s++;
+		while (s[k] && s[k] != ',' && s[k] != ' ')
+			k++;
+		if (k && k < sizeof(nmb)) {
+			memcpy(nmb, s, k);
+			nmb[k] = 0;
+			if (!rp_builtin_app(nmb) && !rp_model_named(m, RP_LIST_APP, nmb, k)) {
+				rt_strlcpy(t, nmb, tl);
+				return t;
+			}
+		}
+		s += k;
+	}
+	return NULL;
+}
+
 /* the rule form into an entry: each field checked on its own first, so
  * the message can name it */
-static int pol_put(const struct rp_lvals *v, char *entry, int len, int *fi, char *err, int errlen)
+static int pol_put(const struct rp_lvals *v, const struct rp_lnames *nm, char *entry, int len, int *fi, char *err,
+                   int errlen)
 {
 	char t[RP_LFTEXT], probe[RP_POLLEN];
 	size_t n = 0;
@@ -1368,7 +1438,22 @@ static int pol_put(const struct rp_lvals *v, char *entry, int len, int *fi, char
 	                          : "enter addresses, networks such as 192.168.1.0/24 or ranges A-B, with commas");
 	PROBE(LP_SPORT, "sport", "enter ports, ranges such as 1024-65535 or names such as domain, with commas");
 	PROBE(LP_DPORT, "port", "enter ports, ranges such as 8000-8080 or names such as http, with commas");
+	PROBE(LP_APP, "app", "enter up to 4 app names with commas between them, e.g. web,dns");
 #undef PROBE
+	lf_trim(v, LP_APP, t, sizeof(t));
+	if (t[0] && pr)
+		return lf_bad(LP_PROTO, "an app gives the protocol: set Protocol to Any", fi, err, errlen);
+	lf_trim(v, LP_DPORT, probe, sizeof(probe));
+	if (t[0] && probe[0])
+		return lf_bad(LP_DPORT, "an app gives the ports: leave Ports empty", fi, err, errlen);
+	/* the zone and apps named must be there */
+	if (nm && nm->m) {
+		const char *bad = pol_unknown(nm->m, v, fz, t, sizeof(t));
+		if (bad)
+			return lf_bad(bad == t ? LP_APP : fz, bad == t ? "there is no such app (built in or on the Apps page)"
+			                                               : "there is no such zone on the Zones page",
+			              fi, err, errlen);
+	}
 	lf_trim(v, LP_DPORT, t, sizeof(t));
 	lf_trim(v, LP_SPORT, probe, sizeof(probe));
 	if ((t[0] || probe[0]) && pr == 3)
@@ -1390,6 +1475,9 @@ static int pol_put(const struct rp_lvals *v, char *entry, int len, int *fi, char
 		lf_add(entry, len, &n, " address=%s%s", t, "");
 	if (pr)
 		lf_add(entry, len, &n, " proto=%s%s", pproto_word[pr], "");
+	lf_trim(v, LP_APP, t, sizeof(t));
+	if (t[0])
+		lf_add(entry, len, &n, " app=%s%s", t, "");
 	lf_trim(v, LP_SPORT, t, sizeof(t));
 	if (t[0] && pr != 3)
 		lf_add(entry, len, &n, " sport=%s%s", t, "");
@@ -1603,8 +1691,21 @@ int rp_lform_put(int page, const struct rp_lvals *v, const struct rp_lnames *nm,
 			              errlen);
 		return 0;
 	}
+	if (page == P_APP) {
+		lf_trim(v, LAP_NAME, a, sizeof(a));
+		if (!a[0] || strchr(a, ' ') || (rt_snprintf(entry, (size_t)len, "%s tcp", a), !rp_valid_app(entry)))
+			return lf_bad(LAP_NAME, rp_builtin_app(a) ? "that name is built in: choose another"
+			                                          : "enter a name of letters, digits, - and _, up to 15",
+			              fi, err, errlen);
+		lf_trim(v, LAP_PORTS, b, sizeof(b));
+		rt_snprintf(entry, (size_t)len, "%s %s", a, b);
+		if (!b[0] || !rp_valid_app(entry))
+			return lf_bad(LAP_PORTS, "enter tcp, udp or icmp, ports after a /, e.g. tcp/80,443 udp/53", fi, err,
+			              errlen);
+		return 0;
+	}
 	if (page == P_PRULE)
-		return pol_put(v, entry, len, fi, err, errlen);
+		return pol_put(v, nm, entry, len, fi, err, errlen);
 	return lf_bad(0, "this page has no form", fi, err, errlen);
 }
 
@@ -1667,6 +1768,8 @@ void rp_pol_cols(int i, const char *entry, char (*col)[RP_PCOLW])
 	/* the source port goes with the protocol too: "TCP 1024-65535" */
 	pol_service(sp, v.tx[LP_SPORT][0] ? pr : 0, v.tx[LP_SPORT]);
 	pol_service(dp, pr, v.tx[LP_DPORT]);
+	if (v.tx[LP_APP][0])
+		rt_snprintf(dp, RP_PCOLW, "%s", v.tx[LP_APP]);     /* the app is the service */
 	if (in) {
 		pol_where(col[3], v.tx[LP_SZONE], v.tx[LP_SADDR]);
 		rt_snprintf(col[4], RP_PCOLW, "%s", sp);
@@ -1773,12 +1876,16 @@ void rp_list_row(int page, const char *entry, const struct rp_lnames *nm, char *
 			lf_add(buf, len, &n, ", %s%s", proto[pr], pr && v.tx[LP_DPORT][0] ? " " : "");
 		if (v.tx[LP_DPORT][0])
 			lf_add(buf, len, &n, "port %s%s", v.tx[LP_DPORT], "");
+		if (v.tx[LP_APP][0])
+			lf_add(buf, len, &n, ", %s%s", v.tx[LP_APP], "");
 		if (v.tx[LP_SPORT][0])
 			lf_add(buf, len, &n, ", from port %s%s", v.tx[LP_SPORT], "");
 		if (addr[0])
 			lf_add(buf, len, &n, in ? ", from %s%s" : ", to %s%s", addr, "");
 		if (zone[0])
 			lf_add(buf, len, &n, ", zone %s%s", zone, "");
+	} else if (page == P_APP) {
+		lf_add(buf, len, &n, "%s: %s", v.tx[LAP_NAME], v.tx[LAP_PORTS]);
 	} else if (page == P_ZONE) {
 		lf_add(buf, len, &n, "%s: %s", v.tx[LZ_NAME], v.tx[LZ_IFS]);
 		if (v.cy[LZ_LOG])
@@ -1786,6 +1893,96 @@ void rp_list_row(int page, const char *entry, const struct rp_lnames *nm, char *
 	} else {
 		rt_strlcpy(buf, entry, (size_t)len);
 	}
+}
+
+/* "tcp/80,443 udp/443 icmp": an app's protocols and ports */
+static void app_ports(const struct rt_pol_app *a, char *buf, size_t len)
+{
+	size_t n = 0;
+	int j, last = 0;
+
+	buf[0] = 0;
+	for (j = 0; j < a->n && n + 16 < len; j++) {
+		const struct rt_pol_svc *s = &a->s[j];
+		if (s->proto != last || !s->lo)
+			n += (size_t)rt_snprintf(buf + n, len - n, "%s%s", n ? " " : "",
+			                         s->proto == 6 ? "tcp" : s->proto == 17 ? "udp" : "icmp");
+		if (s->lo)
+			n += (size_t)rt_snprintf(buf + n, len - n, "%c%u", s->proto == last && j ? ',' : '/', (unsigned)s->lo);
+		if (s->lo && s->hi != s->lo)
+			n += (size_t)rt_snprintf(buf + n, len - n, "-%u", (unsigned)s->hi);
+		last = s->lo ? s->proto : 0;
+	}
+}
+
+/* "NAME the rest" of a list entry as "NAME (the rest)" */
+static void pick_entry(char *row, const char *e)
+{
+	size_t k = 0;
+
+	while (e[k] && e[k] != ' ')
+		k++;
+	if (e[k])
+		rt_snprintf(row, RP_PICKLEN, "%.*s (%s)", (int)k, e, e + k + 1);
+	else
+		rt_snprintf(row, RP_PICKLEN, "%s", e);
+}
+
+int rp_pick_rows(const struct rp_model *m, int field, char (*rows)[RP_PICKLEN], int max)
+{
+	int n = 0, i;
+
+	if (field == LP_SZONE || field == LP_DZONE) {
+		if (n < max)
+			rt_strlcpy(rows[n++], "Any (every interface)", RP_PICKLEN);
+		if (n < max)
+			rt_strlcpy(rows[n++], "Amiga (the interfaces in no zone)", RP_PICKLEN);
+		for (i = 0; i < RP_NZONE && m->zone[i][0] && n < max; i++)
+			pick_entry(rows[n++], m->zone[i]);
+		return n;
+	}
+	if (field != LP_APP)
+		return 0;
+	/* yours first, then the built-in ones */
+	for (i = 0; i < RP_NAPP && m->app[i][0] && n < max; i++)
+		pick_entry(rows[n++], m->app[i]);
+	for (i = 0; i < RT_POL_NBUILTIN && n < max; i++) {
+		char ports[RP_PICKLEN - 20];
+		app_ports(&rt_pol_builtin_apps[i], ports, sizeof(ports));
+		rt_snprintf(rows[n++], RP_PICKLEN, "%s (%s)", rt_pol_builtin_apps[i].name, ports);
+	}
+	return n;
+}
+
+void rp_pick_apply(int field, const char *row, char *text, size_t len)
+{
+	char name[20];
+	size_t k = 0, tl, i;
+
+	while (row[k] && row[k] != ' ' && k + 1 < sizeof(name)) {
+		name[k] = row[k];
+		k++;
+	}
+	name[k] = 0;
+	if (field != LP_APP) {
+		rt_strlcpy(text, lf_eq(name, "Any") ? "" : name, len);
+		return;
+	}
+	/* the Apps field: added, unless it is there already */
+	tl = strlen(text);
+	for (i = 0; i <= tl; i++) {
+		size_t s = i;
+		while (i < tl && text[i] != ',')
+			i++;
+		while (s < i && text[s] == ' ')
+			s++;
+		if (i - s == k && !rt_strncasecmp(text + s, name, k))
+			return;
+	}
+	while (tl && (text[tl - 1] == ' ' || text[tl - 1] == ','))
+		text[--tl] = 0;
+	if (tl + k + 2 < len)
+		rt_snprintf(text + tl, len - tl, "%s%s", tl ? "," : "", name);
 }
 
 const char *rp_lform_note(int page)
@@ -1800,6 +1997,7 @@ const char *rp_lform_note(int page)
 	case P_ADDR6: return "Up to 8 addresses; the routers' ones come by themselves";
 	case P_PRULE: return "Up to 32 rules; drag them into order";
 	case P_ZONE:  return "Up to 8 zones; interfaces in none are in the zone Amiga";
+	case P_APP:   return "Up to 16 apps; web, dns, mail and others are built in";
 	}
 	return rp_pages[page].note;
 }

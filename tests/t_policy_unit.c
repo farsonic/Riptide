@@ -603,6 +603,55 @@ static void pings(int n)
 	}
 }
 
+/* apps: built-in and one's own, app= in rules */
+static void test_apps(void)
+{
+	reset();
+	CHECK(cfg("policy app Games tcp/27015 udp/27015-27030,3478") == 0);
+	CHECK(cfg("policy ipv4 out allow name=\"Browse\" app=web,dns") == 0);
+	CHECK(cfg("policy ipv4 out allow name=\"Play\" program=Quake* app=games") == 0);   /* any case */
+	CHECK(cfg("policy ipv4 out allow name=\"Ping\" app=ping") == 0);
+	CHECK(cfg("policy ipv6 out allow name=\"Ping6\" app=ping") == 0);
+	CHECK(cfg("policy ipv4 out default deny") == 0 && cfg("policy ipv6 out default deny") == 0);
+	CHECK(test_is("out AWeb 198.51.100.1 443/tcp", "allow by rule \"Browse\""));
+	CHECK(test_is("out AWeb 198.51.100.1 443/udp", "allow by rule \"Browse\""));   /* QUIC */
+	CHECK(test_is("out AWeb 198.51.100.1 53/udp", "allow by rule \"Browse\""));
+	CHECK(test_is("out AWeb 198.51.100.1 8443/tcp", "deny"));
+	CHECK(test_is("out AWeb 198.51.100.1 80/udp", "deny"));
+	CHECK(test_is("out QuakeWorld 198.51.100.1 27020/udp", "allow by rule \"Play\""));
+	CHECK(test_is("out QuakeWorld 198.51.100.1 3478/udp", "allow by rule \"Play\""));
+	CHECK(test_is("out QuakeWorld 198.51.100.1 27020/tcp", "deny"));
+	CHECK(test_is("out Ping 198.51.100.1 icmp", "allow by rule \"Ping\""));
+	CHECK(test_is("out Ping 2001:db8::1 icmp", "allow by rule \"Ping6\""));
+	/* shown and saved as written; the list */
+	CHECK(cmd("policy") == 0 && strstr(out, "policy app Games tcp/27015 udp/27015-27030,3478\n") &&
+	      strstr(out, "name=\"Browse\" app=web,dns") && strstr(out, "app=Games"));
+	CHECK(cmd("policy apps") == 0 && strstr(out, "Games     tcp/27015 udp/27015-27030,3478\n") &&
+	      strstr(out, "web       tcp/80,443 udp/443  (built in)\n") && strstr(out, "ping      icmp  (built in)\n") &&
+	      strstr(out, "dhcp      udp/67-68,546-547  (built in)\n"));
+	/* the built-in names are taken */
+	CHECK(cfg("policy app Web tcp/8080") < 0 && strstr(out, "Web is built in"));
+	/* in use: not removed; removing one before it keeps the rule on the right one */
+	CHECK(cmd("policy app Games") < 0 && strstr(out, "rule \"Play\" uses Games"));
+	CHECK(cfg("policy app Spare udp/9") == 0 && cfg("policy app Later udp/7") == 0);
+	CHECK(cfg("policy ipv4 out allow name=\"Echo\" app=Later") == 0);
+	CHECK(cmd("policy app Spare") == 0 && cmd("policy") == 0 && strstr(out, "name=\"Echo\" app=Later"));
+	CHECK(test_is("out x 198.51.100.1 7/udp", "allow by rule \"Echo\""));
+	CHECK(cmd("policy app Nope") == 0);         /* not there: nothing to do */
+	/* errors */
+	CHECK(cfg("policy ipv4 out allow app=nothing") < 0 && strstr(out, "no app 'nothing'"));
+	CHECK(cfg("policy ipv4 out allow app=web proto=tcp") < 0 && strstr(out, "takes the place"));
+	CHECK(cfg("policy ipv4 out allow app=web port=80") < 0);
+	CHECK(cfg("policy ipv4 out allow app=web,dns,ntp,ssh,mail") < 0 && strstr(out, "at most 4"));
+	CHECK(cfg("policy app Bad tcp/0") < 0 && cfg("policy app Bad sctp/9") < 0 && cfg("policy app Bad icmp/8") < 0);
+	CHECK(cfg("policy app Bad tcp/1,2,3,4,5,6,7,8,9") < 0 && strstr(out, "at most 8"));
+	CHECK(cfg("policy app any tcp") < 0 && cfg("policy app a,b tcp") < 0 && cfg("policy app a.b tcp") < 0 &&
+	      cfg("policy app Sixteen-letters1 tcp") < 0 && cfg("policy app Fifteen-letter1 tcp") == 0);
+	/* a restart forgets them */
+	reset();
+	CHECK(cmd("policy apps") == 0 && !strstr(out, "Games") && strstr(out, "web       tcp/80,443"));
+}
+
 /* the zones' log=, and the log to a rotated file and to syslog */
 static void test_export(void)
 {
@@ -722,6 +771,7 @@ int main(void)
 	test_zones();
 	test_outbound();
 	test_inbound();
+	test_apps();
 	test_export();
 
 	rt_ctx_destroy(&ctx);

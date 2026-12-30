@@ -187,6 +187,7 @@ struct MUIP_CreateShortHelp { ULONG MethodID; LONG mx; LONG my; };
 #define MUIA_Window_Menustrip        0x8042855eUL
 #define MUIA_Window_PublicScreen     0x804278e4UL
 #define MUIA_Window_ActiveObject     0x80427925UL
+#define MUIA_Window_DefaultObject    0x804294d7UL
 #define MUIA_Window_Window           0x80426a42UL
 #define MUIA_Window_Screen           0x8042df4fUL
 #define MUIA_Window_ScreenTitle      0x804234b0UL
@@ -225,6 +226,7 @@ struct MUIP_CreateShortHelp { ULONG MethodID; LONG mx; LONG my; };
 #define MUIA_Pressed                 0x80423535UL
 #define MUIA_FixHeight               0x8042a92bUL
 #define MUIA_FixHeightTxt            0x804276f2UL
+#define MUIA_FixWidthTxt             0x8042d044UL
 #define MUIA_UserData                0x80420313UL
 #define MUIA_NoNotify                0x804237f9UL
 #define MUIA_String_Contents         0x80428ffdUL

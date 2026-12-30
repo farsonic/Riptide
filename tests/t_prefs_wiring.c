@@ -415,6 +415,9 @@ static const char *lf_text(int k, int s)
 	case L6_ADDR:   return s ? "2001:db8:7::5/64" : "fd00:7::5/48";
 	case LZ_NAME:   return s ? "Lab" : "Home";
 	case LZ_IFS:    return s ? "net1.4094,net2*" : "net0";
+	case LAP_NAME:  return s ? "Games" : "Radio";
+	case LAP_PORTS: return s ? "tcp/27015 udp/27015-27030,3478 icmp" : "tcp/8000";
+	case LP_APP:    return "";      /* both rules give a protocol (an app may not) */
 	case LP_NAME:   return s ? "Lab SSH" : "No scans";
 	/* inbound both times (the direction cycle is 1): the source is
 	 * the other computer, the destination this Amiga's program */
@@ -515,7 +518,7 @@ static void test_vlan_ipv4_off(void)
 static void clear_lists(struct rp_conf *c)
 {
 	int w;
-	for (w = RP_LIST_ALIAS; w <= RP_LIST_POLICY; w++)
+	for (w = RP_LIST_ALIAS; w <= RP_LIST_APP; w++)
 		while (rp_list_count(c, w))
 			rp_list_set(c, w, 0, "");
 }
@@ -523,7 +526,7 @@ static void clear_lists(struct rp_conf *c)
 /* every list form, twice: on the first card and on the second (or Any) */
 static void set_lists(struct rp_conf *c, int s)
 {
-	static const int pages[] = { P_ALIAS, P_VLAN, P_QRULE, P_ROUTE, P_HOST, P_NEIGH, P_ADDR6, P_ZONE, P_PRULE };
+	static const int pages[] = { P_ALIAS, P_VLAN, P_QRULE, P_ROUTE, P_HOST, P_NEIGH, P_ADDR6, P_ZONE, P_APP, P_PRULE };
 	int i;
 
 	clear_lists(c);
@@ -612,6 +615,7 @@ static void check_stack(const struct rp_model *m)
 	/* the security policy: every rule and zone taken, on or off as set */
 	CHECK(rt_policy_nrules() == rp_list_count_m(m, RP_LIST_POLICY));
 	CHECK(rt_policy_nzones() == rp_list_count_m(m, RP_LIST_ZONE));
+	CHECK(rt_policy_napps() == rp_list_count_m(m, RP_LIST_APP));
 	if (m->pol_on >= 0)
 		CHECK(rt_policy_on() == m->pol_on);
 	{

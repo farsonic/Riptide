@@ -144,7 +144,7 @@ MUI_STRUCTS = (
     S('MUI_InputHandlerNode', 'ihn_Node', 'ihn_Object', 'ihn_Flags', 'ihn_Method') +
     [('struct rt_filereq', f, 'struct FileRequester', f) for f in ('fr_File', 'fr_Drawer')]
 )
-MUI_CONSTS = '''MUIA_Application_Title MUIA_Application_Version MUIA_Application_Copyright MUIA_Application_Author
+MUI_CONSTS = '''MUIA_Application_Title MUIA_FixWidthTxt MUIA_Window_DefaultObject MUIA_Application_Version MUIA_Application_Copyright MUIA_Application_Author
 MUIA_Application_Description MUIA_Application_Base MUIA_Application_Window MUIA_Application_Sleep
 MUIA_Application_UseCommodities MUIA_Application_UseRexx MUIA_Window_Title MUIA_Window_ID MUIA_Window_RootObject
 MUIA_Window_Open MUIA_Window_CloseRequest MUIA_Window_Menustrip MUIA_Window_PublicScreen MUIA_Window_ActiveObject
