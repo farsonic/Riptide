@@ -4,7 +4,8 @@
 # through CMD= and checked in the file it writes or the editor's log:
 # Last Saved, Restore (its Amiga-R shortcut), Help Bubbles, Quit, Support
 # Riptide, the coffee button (no OpenURL: a message), Remove card, Open
-# and Save As (the AROS ROM has no asl.library: no requester, no crash).
+# and Save As (the AROS ROM has no asl.library: their message; with
+# KS314=1, Kickstart and Workbench 3.1.4, a real file requester).
 #
 #   MUI_DIR=/path/to/MUI tests/amiga/run_fsuae_prefs_menu.sh [BUILD] [OUTDIR]
 #
@@ -30,6 +31,14 @@ work=$(cd "$work" && pwd)
 dh0=$work/dh0
 rm -rf "$dh0"
 mkdir -p "$dh0/C" "$dh0/S" "$dh0/out" "$dh0/Libs" "$dh0/MUI" "$dh0/ENV/Riptide" "$dh0/Prefs/Env-Archive/Riptide"
+# KS314=1: the real Kickstart 3.1.4 and an installed Workbench 3.1.4
+# (tests/amiga/ks314.sh; not part of Riptide) instead of the AROS ROM and
+# library stubs: Open and Save As get a real ASL file requester
+if [ -n "${KS314:-}" ]; then
+	. "$here/ks314.sh"
+	ks314_init
+	cp -R "$KS314_SYS/." "$dh0/" || { echo "FAIL: cannot copy $KS314_SYS"; exit 1; }
+fi
 cp "$BUILD/RiptidePrefs" "$dh0/C/"
 cp -r "$MUI_DIR/Libs/." "$dh0/Libs/"
 [ -d "$MUI_DIR/Images" ] && cp -r "$MUI_DIR/Images" "$dh0/MUI/"
@@ -90,12 +99,14 @@ mklib() {
 		"$VASM" -quiet -m68020 -Fhunkexe -nosym -o "$dh0/Libs/$n" "$work/$n.s" ||
 		{ echo "FAIL: cannot build the $n stub"; exit 1; }
 }
-mklib locale.library 40 60 '72=move.l a1,d0'
-mklib iffparse.library 40 50
-mklib diskfont.library 40 20
-mklib commodities.library 40 40
-mklib datatypes.library 40 50
-mklib asl.library 40 20
+if [ -z "${KS314:-}" ]; then
+	mklib locale.library 40 60 '72=move.l a1,d0'
+	mklib iffparse.library 40 50
+	mklib diskfont.library 40 20
+	mklib commodities.library 40 40
+	mklib datatypes.library 40 50
+	mklib asl.library 40 20
+fi
 
 cat > "$work/orig.conf" <<'EOF'
 # Riptide configuration (RiptidePrefs test)
@@ -115,6 +126,7 @@ reset_conf() {
 cat > "$work/test.fs-uae" <<CFG
 [fs-uae]
 amiga_model = A1200
+${KS314:+kickstart_file = $KS314_ROM}
 fast_memory = 8192
 hard_drive_0 = $dh0
 hard_drive_0_label = DH0
@@ -165,6 +177,7 @@ settle() {
 boot() {
 	{
 		echo "FailAt 30"
+		[ -n "${KS314:-}" ] && echo "C:SetPatch QUIET"
 		echo "DH0:C/tassign ENVARC DH0:Prefs/Env-Archive"
 		echo "DH0:C/tassign ENV DH0:ENV"
 		echo "DH0:C/tassign MUI DH0:MUI"
@@ -203,6 +216,7 @@ CONF
 }
 mkconf amyarc "" > "$work/arc.conf"
 mkconf amyenv "" > "$work/env.conf"
+mkconf amyopen "" > "$dh0/out/open.conf"
 mkconf amytwo "interface eth1 device=a2065.device unit=0
 dhcp eth1" > "$work/two.conf"
 set_conf() {
@@ -308,21 +322,52 @@ grep -q '^interface eth0 device=a2065.device' "$dh0/ENV/Riptide/riptide.conf" ||
 grep -q 'uaenet.device' "$dh0/ENV/Riptide/riptide.conf" && fail "Remove card: uaenet.device card still there"
 [ $(grep -c '^interface ' "$dh0/ENV/Riptide/riptide.conf") -eq 1 ] || fail "Remove card: not one card left"
 cp "$work/env.conf" "$dh0/ENV/Riptide/riptide.conf"
-# Open and Save As with no asl.library: a message says so, the window
-# stays, Cancel is clean
-settle m08-open
-key Return
-settle m08b-open-closed
-differs "Open: no asl.library message" m08-open m08b-open-closed
-key Escape
-waitfor zz_2d
-settle m09-saveas
-key Return
-settle m09b-saveas-closed
-differs "Save As: no asl.library message" m09-saveas m09b-saveas-closed
-key Escape
-waitfor zz_2e
-host_is "Open, Save As, Cancel" amyenv
+if [ -n "${KS314:-}" ]; then
+	# Open: the ASL requester, a file typed in; Use writes what it read
+	settle m08-open
+	# the File field holds riptide.conf: Amiga-X empties it first
+	key Super_R+x
+	typ DH0:out/open.conf
+	# the first Return splits the path into Drawer and File, the
+	# second takes it
+	key Return
+	sleep 1
+	key Return
+	settle m08b-opened
+	key u
+	waitfor zz_2d && host_is "Open, Use" amyopen
+	# Save As: the file typed in gets the settings
+	settle m09-saveas
+	# the File field holds riptide.conf: Amiga-X empties it first
+	key Super_R+x
+	typ DH0:out/saveas.conf
+	# the first Return splits the path into Drawer and File, the
+	# second takes it
+	key Return
+	sleep 1
+	key Return
+	settle m09b-saved
+	key Escape
+	waitfor zz_2e
+	grep -q '^hostname amyopen$' "$dh0/out/saveas.conf" 2>/dev/null ||
+		fail "Save As: DH0:out/saveas.conf missing or without hostname amyopen"
+else
+	# Open and Save As with no asl.library: a message says so, the
+	# window stays, Cancel is clean
+	settle m08-open
+	key Return
+	settle m08b-open-closed
+	differs "Open: no asl.library message" m08-open m08b-open-closed
+	key Escape
+	waitfor zz_2d
+	settle m09-saveas
+	key Return
+	settle m09b-saveas-closed
+	differs "Save As: no asl.library message" m09-saveas m09b-saveas-closed
+	key Escape
+	waitfor zz_2e
+	host_is "Open, Save As, Cancel" amyenv
+fi
 cleanup_uae
 
 echo "---- screenshots and files in $work"

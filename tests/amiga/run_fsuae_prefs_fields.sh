@@ -15,7 +15,8 @@
 #
 # Needs what run_fsuae_prefs_mui.sh needs, and the host build of
 # tests/prefs_guiplan.c (make build/host/tests/prefs_guiplan).
-# EDITORS="mui gadtools" (default both), PASSES="static dhcp".
+# EDITORS="mui gadtools" (default both), PASSES="static dhcp". KS314=1:
+# on Kickstart and Workbench 3.1.4 (tests/amiga/ks314.sh) instead of AROS.
 # SPDX-License-Identifier: GPL-2.0-only
 set -u
 BUILD=${1:-build/amiga}
@@ -37,6 +38,14 @@ work=$(cd "$work" && pwd)
 dh0=$work/dh0
 rm -rf "$dh0"
 mkdir -p "$dh0/C" "$dh0/S" "$dh0/out" "$dh0/Libs" "$dh0/MUI" "$dh0/ENV/Riptide" "$dh0/Prefs/Env-Archive/Riptide"
+# KS314=1: the real Kickstart 3.1.4 and an installed Workbench 3.1.4
+# (tests/amiga/ks314.sh; not part of Riptide) instead of the AROS ROM and
+# library stubs
+if [ -n "${KS314:-}" ]; then
+	. "$here/ks314.sh"
+	ks314_init
+	cp -R "$KS314_SYS/." "$dh0/" || { echo "FAIL: cannot copy $KS314_SYS"; exit 1; }
+fi
 cp "$BUILD/RiptidePrefs" "$dh0/C/"
 cp -r "$MUI_DIR/Libs/." "$dh0/Libs/"
 [ -d "$MUI_DIR/Images" ] && cp -r "$MUI_DIR/Images" "$dh0/MUI/"
@@ -97,16 +106,19 @@ mklib() {
 		"$VASM" -quiet -m68020 -Fhunkexe -nosym -o "$dh0/Libs/$n" "$work/$n.s" ||
 		{ echo "FAIL: cannot build the $n stub"; exit 1; }
 }
-mklib locale.library 40 60 '72=move.l a1,d0'
-mklib iffparse.library 40 50
-mklib diskfont.library 40 20
-mklib commodities.library 40 40
-mklib datatypes.library 40 50
-mklib asl.library 40 20
+if [ -z "${KS314:-}" ]; then
+	mklib locale.library 40 60 '72=move.l a1,d0'
+	mklib iffparse.library 40 50
+	mklib diskfont.library 40 20
+	mklib commodities.library 40 40
+	mklib datatypes.library 40 50
+	mklib asl.library 40 20
+fi
 
 cat > "$work/test.fs-uae" <<CFG
 [fs-uae]
 amiga_model = A1200
+${KS314:+kickstart_file = $KS314_ROM}
 fast_memory = 8192
 hard_drive_0 = $dh0
 hard_drive_0_label = DH0
@@ -157,6 +169,7 @@ settle() {
 boot() {
 	{
 		echo "FailAt 30"
+		[ -n "${KS314:-}" ] && echo "C:SetPatch QUIET"
 		echo "DH0:C/tassign ENVARC DH0:Prefs/Env-Archive"
 		echo "DH0:C/tassign ENV DH0:ENV"
 		echo "DH0:C/tassign MUI DH0:MUI"
