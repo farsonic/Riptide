@@ -154,6 +154,12 @@ struct rt_socket {
 	u8   tx_wait;                 /* waits for room on tx_ifindex */
 	u32  tx_ifindex;              /* 0: not known yet */
 	char prog[16];                /* the program that made it ("": Riptide itself, 0.23) */
+	/* the security policy (rt_policy.h): the peer last allowed out (its
+	 * replies are let in) and the one last let in, so neither is checked
+	 * again */
+	u8   pol_out_ok, pol_in_ok;
+	u16  pol_port, pol_in_port;   /* host order */
+	rt_in6_addr pol_peer, pol_in_peer;
 };
 #define RT_SOQ_PRIO      0x01     /* the program set SO_PRIORITY */
 #define RT_SOQ_RULE_PRIO 0x02     /* priority from a rule */

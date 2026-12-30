@@ -2,6 +2,7 @@
  * Riptide - stack initialisation and the stack thread's poll entry.
  * SPDX-License-Identifier: GPL-2.0-only
  */
+#include "rt/rt_policy.h"
 #include "infra.h"
 
 /* Provided by the sockets team (socket.c, sysctl.c, resolv.c). */
@@ -38,6 +39,7 @@ int rt_init(void)
 	rt_socket_init();
 	rt_ctl_init();
 	rt_qos_init();
+	rt_policy_init();
 	rt_he_init();
 	rt_diag_init();
 	rt_lock();

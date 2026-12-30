@@ -9,6 +9,7 @@
  * (unreachable, source quench, time exceeded, parameter problem), and never
  * "fragmentation needed", which PMTU discovery depends on.
  */
+#include "rt/rt_policy.h"
 #include "infra.h"
 
 static s32 icmp_bmcastecho = 0;
@@ -346,6 +347,15 @@ void rt_icmp_input(struct rt_buf *b, const struct rt_iphdr *ip)
 			break;
 		if ((b->flags & (RT_BUFF_BCAST | RT_BUFF_MCAST)) && !icmp_bmcastecho)
 			break;
+		/* the security policy: inbound rules with proto=icmp (and no
+		 * program) decide whether we answer (rt_policy.h) */
+		if (rt_policy_active) {
+			rt_in6_addr ra, la;
+			rt_in6_set_v4mapped(&ra, ip->saddr);
+			rt_in6_set_v4mapped(&la, ip->daddr);
+			if (rt_policy_sock_in(NULL, &ra, 0, &la, 0, b->netif) != RT_POL_ALLOW)
+				break;
+		}
 		memcpy(hdr, ic, 8);
 		hdr[0] = RT_ICMP_ECHOREPLY;
 		icmp_send((b->flags & (RT_BUFF_BCAST | RT_BUFF_MCAST)) ? 0 : ip->daddr,

@@ -8,6 +8,7 @@
  */
 #include "sock_internal.h"
 #include "ip6_internal.h"
+#include "rt/rt_policy.h"
 
 #define CFG_MAXARGS 24
 #define CFG_MAXLINE 1024
@@ -1132,6 +1133,10 @@ static int cfg_dispatch(int argc, char **argv, char *err, u32 errlen,
 		return cfg_ipv4(argc, argv, err, errlen);
 	if (!strcmp(k, "qos"))
 		return rt_qos_command(argc, argv, err, errlen);
+	if (!strcmp(k, "policy"))
+		return rt_policy_command(argc, argv, err, errlen);
+	if (!strcmp(k, "zone"))
+		return rt_zone_command(argc, argv, err, errlen);
 	if (!strcmp(k, "happy_eyeballs") || !strcmp(k, "happyeyeballs"))
 		return rt_he_command(argc, argv, err, errlen);
 	if (!strcmp(k, "ntp"))
@@ -1256,6 +1261,7 @@ void rt_config_reset(void)
 	rt_resolv_reset();
 	rt_ip4_auto_enable = 1;
 	rt_qos_reset();
+	rt_policy_reset();
 	rt_netsvc_reset();
 	rt_arch_reset();
 }

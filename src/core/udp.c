@@ -15,6 +15,7 @@
  * checksum is mandatory (zero checksums are dropped).
  */
 #include "infra.h"
+#include "rt/rt_policy.h"
 
 s32 rt_udp_checksum = 1;
 s32 rt_udp_recvspace = 41600;        /* 4.4BSD: 40 * (1024 + sizeof(sockaddr_in)) */
@@ -1066,6 +1067,13 @@ const struct rt_proto_ops rt_udp_ops = {
 static void udp_deliver(struct udp_pcb *pcb, struct rt_buf *b, const rt_in6_addr *saddr, u16 sport,
                         const rt_in6_addr *daddr)
 {
+	/* the security policy: a datagram from a peer the socket has not
+	 * sent to or let in before (rt_policy.h) */
+	if (rt_policy_active &&
+	    rt_policy_sock_in(pcb->so, saddr, rt_ntohs(sport), daddr, rt_ntohs(pcb->lport), b->netif) != RT_POL_ALLOW) {
+		rt_buf_free(b);
+		return;
+	}
 	if (rt_dgram_deliver(pcb->so, b, saddr, sport, daddr, b->netif) < 0)
 		rt_udpstat.RcvbufErrors++;
 	else
@@ -1187,10 +1195,15 @@ static void udp_input_body(struct rt_buf *b, const struct rt_iphdr *ip)
 	        rt_ip_is_broadcast(ip->daddr, NULL);
 	if (udp_rcv(b, &sa, &da, sport, dport, bcast))
 		return;
+	if (rt_policy_stealth(0))
+		goto err_silent;
 	/* RFC 1122 4.1.3.1: port unreachable. Restore the IP header for the
 	 * quote; it is still in front of the data. */
 	rt_buf_push(b, (u32)(b->data - (const u8 *)ip));
 	rt_icmp_send_error(b, RT_ICMP_UNREACH, RT_ICMP_UNREACH_PORT, 0);
+	rt_buf_free(b);
+	return;
+err_silent:
 	rt_buf_free(b);
 	return;
 err:
@@ -1232,6 +1245,10 @@ static void udp_input6_body(struct rt_buf *b, const struct rt_ip6hdr *ip6)
 	rt_buf_pull(b, 8);
 	if (udp_rcv(b, &ip6->src, &ip6->dst, sport, dport, rt_in6_is_mcast(&ip6->dst)))
 		return;
+	if (rt_policy_stealth(1)) {
+		rt_buf_free(b);
+		return;
+	}
 	rt_buf_push(b, (u32)(b->data - (const u8 *)ip6));
 	rt_icmp6_send_error(b, RT_ICMP6_DST_UNREACH, RT_ICMP6_DST_UNREACH_NOPORT, 0);
 	rt_buf_free(b);

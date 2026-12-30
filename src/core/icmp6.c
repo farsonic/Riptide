@@ -9,6 +9,7 @@
  * (net.inet6.icmp6.errppslimit per second). Packet too big is never
  * limited (Linux ratemask 0-1,3-127): path MTU discovery depends on it.
  */
+#include "rt/rt_policy.h"
 #include "ip6_internal.h"
 
 static s32 icmp6_ratelimit = 1000;
@@ -270,6 +271,9 @@ void icmp6_input(struct rt_buf *b, const struct rt_ip6hdr *ip6)
 		if (rt_in6_is_mcast(&ip6->dst) && icmp6_echo_ignore_mcast)
 			break;
 		if (rt_in6_is_unspec(&ip6->src))
+			break;
+		/* the security policy (rt_policy.h) */
+		if (rt_policy_active && rt_policy_sock_in(NULL, &ip6->src, 0, &ip6->dst, 0, nif) != RT_POL_ALLOW)
 			break;
 		memcpy(hdr, m, 8);
 		hdr[0] = RT_ICMP6_ECHO_REPLY;

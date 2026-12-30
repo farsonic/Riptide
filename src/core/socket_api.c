@@ -14,6 +14,7 @@
  * Frames are kept small: these functions run on Amiga client stacks.
  */
 #include "sock_internal.h"
+#include "rt/rt_policy.h"
 
 #define SOCK_DEFAULT_DTABLE 64
 #define SOCK_MAX_DTABLE     1024
@@ -580,6 +581,10 @@ int rt_api_connect(struct rt_sockctx *c, int fd, const void *a, u32 alen)
 			goto out;
 		}
 	}
+	/* the security policy, before anything leaves (rt_policy.h) */
+	if (rt_policy_active && sin.sin6_family != RT_AF_UNSPEC &&
+	    (r = rt_policy_sock_out(so, &sin.sin6_addr, rt_ntohs(sin.sin6_port))) < 0)
+		goto out;
 	if (!so->ops->connect) {
 		r = -RT_EOPNOTSUPP;
 		goto out;
@@ -805,6 +810,10 @@ static int send_addr(struct rt_socket *so, const void *to, u32 tolen, struct rt_
 	}
 	if (r == 0 && rt_qos_nrules())
 		qos_ports(so, 0, rt_ntohs(sin->sin6_port));
+	/* the security policy: a datagram to a new address (TCP was checked
+	 * at connect) */
+	if (r == 0 && rt_policy_active && so->type != RT_SOCK_STREAM && sin->sin6_family != RT_AF_UNSPEC)
+		r = rt_policy_sock_out(so, &sin->sin6_addr, rt_ntohs(sin->sin6_port));
 	return r;
 }
 

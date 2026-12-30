@@ -5,6 +5,7 @@
  * Follows Linux net/ipv4/tcp_minisocks.c, syncookies.c, tcp_ipv4.c.
  * SPDX-License-Identifier: GPL-2.0-only
  */
+#include "rt/rt_policy.h"
 #include "tcp.h"
 #include "infra.h"
 
@@ -605,8 +606,23 @@ int tcp_listen_input(struct tcp_sock *lp, struct rt_buf *b, const rt_in6_addr *r
 			return tcp_cookie_check_ack(lp, b, raddr, laddr);
 		return 1;
 	}
-	if ((fl & TCPHDR_SYN) && !(fl & TCPHDR_FIN))
+	if ((fl & TCPHDR_SYN) && !(fl & TCPHDR_FIN)) {
+		/* the security policy: deny answers with a reset, drop with
+		 * nothing (rt_policy.h) */
+		if (rt_policy_active) {
+			u16 lport;
+			int a;
+			memcpy(&lport, b->data + 2, 2);
+			a = rt_policy_sock_in(lp->so, raddr, rt_ntohs(rport), laddr, rt_ntohs(lport), b->netif);
+			if (a == RT_POL_DENY)
+				return 1;
+			if (a == RT_POL_DROP) {
+				rt_buf_free(b);
+				return 0;
+			}
+		}
 		tcp_conn_request(lp, b, raddr, laddr, tw_isn);
+	}
 	rt_buf_free(b);
 	return 0;
 }

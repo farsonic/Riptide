@@ -5,6 +5,7 @@
  * Follows Linux net/ipv4/tcp_input.c and tcp_ipv4.c.
  * SPDX-License-Identifier: GPL-2.0-only
  */
+#include "rt/rt_policy.h"
 #include "tcp.h"
 
 
@@ -2265,8 +2266,10 @@ static void tcp_rcv(struct rt_buf *b, const rt_in6_addr *saddr, const rt_in6_add
 		}
 		goto out;
 	}
-	/* no socket: RFC 9293 3.10.7.1 */
-	if (!(cb->tcp_flags & TCPHDR_RST))
+	/* no socket: RFC 9293 3.10.7.1; silence with an inbound default of
+	 * drop (rt_policy.h), but not on loopback */
+	if (!(cb->tcp_flags & TCPHDR_RST) &&
+	    !(rt_policy_stealth(!rt_in6_is_v4mapped(saddr)) && !(b->netif && (b->netif->flags & RT_IFF_LOOPBACK))))
 		tcp_send_reset_raw(b, saddr, daddr, scope);
 	goto drop;
 
