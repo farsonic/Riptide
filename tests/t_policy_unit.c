@@ -47,6 +47,7 @@ static void poll_stack(void)
 
 /* what came out: protocol, TCP flags or ICMP type, ports */
 struct pkt { u8 proto, flags; u16 sport, dport; };
+static u32 last_seq;        /* the sequence number of the last TCP segment taken */
 
 static int take(struct pkt *p)
 {
@@ -66,8 +67,10 @@ static int take(struct pkt *p)
 			p->sport = rt_get_be16(t);
 			p->dport = rt_get_be16(t + 2);
 		}
-		if (p->proto == RT_IPPROTO_TCP)
+		if (p->proto == RT_IPPROTO_TCP) {
 			p->flags = t[13];
+			last_seq = rt_get_be32(t + 4);
+		}
 		if (p->proto == RT_IPPROTO_ICMP)
 			p->flags = t[0];
 	}
@@ -104,7 +107,7 @@ static void ip_hdr(struct rt_iphdr *ip, u8 proto)
 	ip->daddr = rt_htonl(ME);
 }
 
-static void inject_syn(u16 sport, u16 dport)
+static void inject_tcp(u16 sport, u16 dport, u32 seq, u32 ack, u8 flags)
 {
 	struct rt_iphdr ip;
 	struct rt_buf *b = rt_buf_alloc(RT_BUF_HEADROOM, 20);
@@ -113,9 +116,10 @@ static void inject_syn(u16 sport, u16 dport)
 	memset(th, 0, 20);
 	rt_put_be16(th, sport);
 	rt_put_be16(th + 2, dport);
-	rt_put_be32(th + 4, 1000);
+	rt_put_be32(th + 4, seq);
+	rt_put_be32(th + 8, ack);
 	th[12] = 5 << 4;
-	th[13] = F_SYN;
+	th[13] = flags;
 	rt_put_be16(th + 14, 65535);
 	ip_hdr(&ip, RT_IPPROTO_TCP);
 	b->flags = RT_BUFF_CSUM_OK;
@@ -124,6 +128,30 @@ static void inject_syn(u16 sport, u16 dport)
 	rt_tcp_input(b, &ip);
 	rt_unlock();
 	poll_stack();
+}
+
+static void inject_syn(u16 sport, u16 dport)
+{
+	inject_tcp(sport, dport, 1000, 0, F_SYN);
+}
+
+/* a whole handshake to port dport: the connection is ESTABLISHED */
+static void handshake(u16 sport, u16 dport)
+{
+	drain();
+	inject_syn(sport, dport);
+	CHECK(sent(RT_IPPROTO_TCP, F_SYN | F_ACK) == 1);
+	inject_tcp(sport, dport, 1001, last_seq + 1, F_ACK);
+}
+
+/* a second (and more) of quiet: the session table's tick runs */
+static void tick(int secs)
+{
+	int i;
+	for (i = 0; i < secs; i++) {
+		rt_host_advance_clock(1000);
+		poll_stack();
+	}
 }
 
 /* the IP header stays in the buffer in front of the UDP one: a port
@@ -343,9 +371,11 @@ static void test_zones(void)
 {
 	reset();
 	CHECK(cfg("zone Lab tun*") == 0);
-	CHECK(cfg("zone Amiga eth0") < 0);
+	CHECK(cfg("zone Amiga eth0") < 0 && cfg("zone other eth0") < 0 && cfg("zone Any eth0") < 0);
 	CHECK(cfg("policy ipv4 in allow name=\"Lab FTP\" zone=Lab proto=tcp port=21") == 0);
+	/* the zone of the other interfaces is Other; Amiga, from older files, is the same */
 	CHECK(cfg("policy ipv4 in deny name=\"Home\" zone=Amiga") == 0);
+	CHECK(cmd("policy") == 0 && strstr(out, "name=\"Home\" zone=Other") && strstr(out, "1 zone besides Other"));
 	CHECK(test_is("in ftpd 10.10.0.2 21/tcp tun0", "allow by rule \"Lab FTP\""));
 	CHECK(test_is("in ftpd 10.10.0.2 22/tcp tun0", "allow by the IPv4 inbound default"));
 	CHECK(test_is("in ftpd 10.10.0.2 21/tcp lo0", "deny by rule \"Home\""));
@@ -358,6 +388,27 @@ static void test_zones(void)
 	CHECK(cmd("policy flush") == 0);
 	CHECK(cfg("zone Lab") == 0);
 	CHECK(cfg("policy ipv4 out deny zone=Lab") < 0);
+	/* a zone's own inbound default comes before the family's */
+	CHECK(cfg("zone Lab tun* in=drop log=all") == 0 && cfg("zone Home lo0 in=deny") == 0);
+	CHECK(cfg("zone Bad tun* in=maybe") < 0 && cfg("zone Bad tun* log=all log=off") < 0 &&
+	      cfg("zone Bad tun* in=drop in=deny") < 0 && cfg("zone Bad tun* x y z") < 0);
+	CHECK(cmd("policy") == 0 && strstr(out, "zone Lab tun* in=drop log=all\n") && strstr(out, "zone Home lo0 in=deny\n"));
+	CHECK(test_is("in ftpd 10.10.0.2 21/tcp tun0", "drop by zone Lab's inbound default"));
+	CHECK(test_is("in ftpd 10.10.0.2 21/tcp lo0", "deny by zone Home's inbound default"));
+	CHECK(test_is("in ftpd 10.10.0.2 21/tcp", "allow by the IPv4 inbound default"));
+	/* a rule still comes first; going out the zone's in= plays no part */
+	CHECK(cfg("policy ipv4 in allow name=\"Lab FTP\" zone=Lab proto=tcp port=21") == 0);
+	CHECK(test_is("in ftpd 10.10.0.2 21/tcp tun0", "allow by rule \"Lab FTP\""));
+	CHECK(test_is("out x 10.10.0.2 80/tcp", "allow by the IPv4 outbound default"));
+	/* closed ports say nothing where the zone drops, as with a family default of drop */
+	{
+		struct rt_netif *tn = rt_netif_find("tun0"), *lo = rt_netif_find("lo0");
+		CHECK(rt_policy_stealth(0, tn) && !rt_policy_stealth(0, lo) && !rt_policy_stealth(1, NULL));
+	}
+	/* in=allow alone makes the policy active? only something other than allow does */
+	reset();
+	CHECK(cfg("zone Lab tun* in=allow") == 0 && !rt_policy_active);
+	CHECK(cfg("zone Lab tun* in=deny") == 0 && rt_policy_active);
 	reset();
 }
 
@@ -653,6 +704,109 @@ static void test_apps(void)
 }
 
 /* the zones' log=, and the log to a rotated file and to syslog */
+/* the session table: TCP from ESTABLISHED to its end, UDP conversations
+ * until idle or closed, end and interim entries, and a policy change
+ * matching them again */
+static void test_sessions(void)
+{
+	struct rt_sockaddr_in a = t_sa(0, 21), g = t_sa(PEER, 27015), me = t_sa(0, 5000);
+	int fd, ufd;
+
+	reset();
+	/* nothing kept while the policy is not in use */
+	CHECK(cmd("policy sessions") == 0 && strstr(out, "sessions: 0 of 128") && strstr(out, "not kept"));
+	CHECK(cfg("policy ipv4 in allow name=\"FTP\" program=ftpd proto=tcp port=21 log=all") == 0);
+	CHECK(cfg("policy ipv4 out allow name=\"Games\" program=quake proto=udp log=all") == 0);
+	CHECK(cfg("policy ipv4 in default deny") == 0);
+	CHECK(cfg("policy sessions interim=60 udp-idle=30") == 0);
+	CHECK(cfg("policy sessions interim=5") < 0 && cfg("policy sessions udp-idle=1") < 0 && cfg("policy sessions x=1") < 0);
+	fd = sock("ftpd", RT_SOCK_STREAM);
+	CHECK(rt_api_bind(&ctx, fd, &a, sizeof(a)) == 0);
+	CHECK(rt_api_listen(&ctx, fd, 4) == 0);
+	/* in: from the handshake's end, with the listener's program */
+	handshake(41000, 21);
+	CHECK((cmd("policy sessions") == 0 && strstr(out, "sessions: 1 of 128") &&
+	       strstr(out, "\n#") && strstr(out, " TCP in  10.10.0.1:21 <- 10.10.0.2:41000 ftpd \"FTP\" Other")) ||
+	      (fprintf(stderr, "%s", out), 0));
+	/* the peer resets it: an end entry that says so */
+	inject_tcp(41000, 21, 1001, 0, F_RST);
+	CHECK(cmd("policy sessions") == 0 && strstr(out, "sessions: 0 of 128"));
+	CHECK((cmd("policy log") == 0 && strstr(out, "end tcp-rst-from-peer")) || (fprintf(stderr, "%s", out), 0));
+	/* UDP out: one conversation per peer, counted both ways */
+	ufd = sock("quake", RT_SOCK_DGRAM);
+	CHECK(rt_api_bind(&ctx, ufd, &me, sizeof(me)) == 0);
+	CHECK(rt_api_sendto(&ctx, ufd, "hello", 5, 0, &g, sizeof(g)) == 5);
+	CHECK(rt_api_sendto(&ctx, ufd, "again", 5, 0, &g, sizeof(g)) == 5);
+	poll_stack();
+	inject_udp(27015, 5000);
+	CHECK((cmd("policy sessions") == 0 && strstr(out, "UDP out 10.10.0.1:5000 -> 10.10.0.2:27015 quake \"Games\"") &&
+	       strstr(out, "sent 10 received 4")) || (fprintf(stderr, "%s", out), 0));
+	/* a long one says how far it has got; a quiet one ages out */
+	cmd("policy log clear");
+	{
+		int k;
+		for (k = 0; k < 3; k++) {
+			tick(21);
+			CHECK(rt_api_sendto(&ctx, ufd, "more", 4, 0, &g, sizeof(g)) == 4);
+		}
+	}
+	CHECK((cmd("policy log") == 0 && strstr(out, "so far") && !strstr(out, "aged-out")) ||
+	      (fprintf(stderr, "%s", out), 0));
+	tick(31);
+	CHECK((cmd("policy log") == 0 && strstr(out, "end aged-out") && strstr(out, "sent 22, received 4")) ||
+	      (fprintf(stderr, "%s", out), 0));
+	/* closing the socket ends its conversations */
+	CHECK(rt_api_sendto(&ctx, ufd, "x", 1, 0, &g, sizeof(g)) == 1);
+	poll_stack();
+	cmd("policy log clear");
+	rt_api_close(&ctx, ufd);
+	poll_stack();
+	CHECK(cmd("policy log") == 0 && strstr(out, "end closed"));
+	/* the policy changes: a connection it no longer allows is reset,
+	 * a conversation ends and the socket's next datagram is checked */
+	handshake(41001, 21);
+	ufd = sock("quake", RT_SOCK_DGRAM);
+	CHECK(rt_api_sendto(&ctx, ufd, "hi", 2, 0, &g, sizeof(g)) == 2);
+	poll_stack();
+	CHECK(cmd("policy sessions") == 0 && strstr(out, "sessions: 2 of 128"));
+	drain();
+	cmd("policy log clear");
+	/* FTP's rule goes: the inbound default denies it now; Games stays */
+	CHECK(cmd("policy flush") == 0 && cfg("policy ipv4 in default deny") == 0 &&
+	      cfg("policy ipv4 out allow name=\"Games\" program=quake proto=udp log=all") == 0);
+	tick(1);
+	CHECK(cmd("policy sessions") == 0 && strstr(out, "sessions: 1 of 128") && strstr(out, "UDP out"));
+	CHECK(sent(RT_IPPROTO_TCP, F_RST) == 1);
+	CHECK((cmd("policy log") == 0 && strstr(out, "end policy")) || (fprintf(stderr, "%s", out), 0));
+	CHECK(cmd("policy flush") == 0 && cfg("policy ipv4 out deny name=\"No games\" program=quake") == 0);
+	tick(1);
+	CHECK(cmd("policy sessions") == 0 && strstr(out, "sessions: 0 of 128"));
+	CHECK(rt_api_sendto(&ctx, ufd, "hi", 2, 0, &g, sizeof(g)) == -RT_EACCES);
+	/* still allowed: it takes the rule that now decides it */
+	CHECK(cmd("policy flush") == 0 && cfg("policy ipv4 out allow name=\"Play\" program=quake log=all") == 0);
+	CHECK(rt_api_sendto(&ctx, ufd, "hi", 2, 0, &g, sizeof(g)) == 2);
+	poll_stack();
+	rt_api_close(&ctx, ufd);
+	rt_api_close(&ctx, fd);
+	poll_stack();
+	/* probes of closed ports: decided and logged like the rest; dropped
+	 * ones get nothing back, a deny rule's a reset */
+	CHECK(cmd("policy flush") == 0 && cfg("policy ipv4 in default drop") == 0);
+	drain();
+	cmd("policy log clear");
+	inject_syn(41500, 23);
+	CHECK(sent(RT_IPPROTO_TCP, 0) == 0);
+	inject_udp(41501, 9999);
+	CHECK(sent(RT_IPPROTO_ICMP, 0) == 0);
+	CHECK((cmd("policy log") == 0 && strstr(out, "drop in \"default\" - TCP 10.10.0.2:41500 -> 10.10.0.1:23") &&
+	       strstr(out, "UDP 10.10.0.2:41501 -> 10.10.0.1:9999")) || (fprintf(stderr, "%s", out), 0));
+	CHECK(cfg("policy ipv4 in deny name=\"No telnet\" proto=tcp port=23") == 0);
+	inject_syn(41502, 23);
+	CHECK(sent(RT_IPPROTO_TCP, F_RST) == 1);
+	CHECK(cmd("policy log") == 0 && strstr(out, "deny in \"No telnet\""));
+	reset();
+}
+
 static void test_export(void)
 {
 	static const char lp[] = "build/host/t_policy_log.txt";
@@ -686,8 +840,8 @@ static void test_export(void)
 	CHECK(cmd("policy log") == 0 && strstr(out, "allow in \"Ping\" - ICMP 10.10.0.2:0 -> 10.10.0.1:0 tun0"));
 	/* the file there went to .1 first */
 	CHECK(file_has("build/host/t_policy_log.txt.1", "old\n"));
-	CHECK(file_has(lp, " action=allow dir=in rule=\"Ping\" family=ipv4 proto=ICMP src=10.10.0.2 dst=10.10.0.1 "
-	                   "if=tun0 zone=Lab program=- count=1\n"));
+	CHECK(file_has(lp, " event=allow action=allow dir=in rule=\"Ping\" app=ping family=ipv4 proto=ICMP src=10.10.0.2 "
+	                   "dst=10.10.0.1 src_zone=Lab dst_zone=Amiga if=tun0 program=- count=1\n"));
 	CHECK(!file_has(lp, "old"));
 	/* a rule's own log= comes first */
 	CHECK(cmd("policy flush") == 0 && cmd("policy ipv4 in allow name=Quiet proto=icmp log=off") == 0);
@@ -721,7 +875,7 @@ static void test_export(void)
 		rt_api_close(&ctx, fd);
 		rt_host_advance_clock(11000);
 		poll_stack();
-		CHECK(file_has(lp, " action=deny dir=out rule=\"Web\" family=ipv4 proto=TCP src=- dst=10.10.0.2 dport=80 "));
+		CHECK(file_has(lp, " event=deny action=deny dir=out rule=\"Web\" app=web family=ipv4 proto=TCP src=- dst=10.10.0.2 dport=80 "));
 	}
 	CHECK(cmd("policy logfile off") == 0 && cmd("policy") == 0 && !strstr(out, "log file"));
 	/* syslog: RFC 5424, key=value; local3 notice = 19 * 8 + 5 */
@@ -730,9 +884,9 @@ static void test_export(void)
 	drain();
 	pings(2);
 	CHECK(udp_to(5140, msg, sizeof(msg)));
-	CHECK(!strncmp(msg, "<157>1 ", 7) && strstr(msg, " Riptide - policy - action=deny dir=in rule=\"default\" "
-	                                                "family=ipv4 proto=ICMP src=10.10.0.2 dst=10.10.0.1 if=tun0 "
-	                                                "zone=Lab program=- count=1"));
+	CHECK(!strncmp(msg, "<157>1 ", 7) && strstr(msg, " Riptide - deny - event=deny action=deny dir=in rule=\"default\" "
+	                                                "app=ping family=ipv4 proto=ICMP src=10.10.0.2 dst=10.10.0.1 "
+	                                                "src_zone=Lab dst_zone=Amiga if=tun0 program=- count=1"));
 	CHECK(cmd("policy syslog 10.10.0.2") == 0 && cmd("policy") == 0 && strstr(out, "port 514, facility local0"));
 	CHECK(cmd("policy syslog [2001:db8::1]:601") == 0 && cmd("policy") == 0 && strstr(out, "2001:db8::1 port 601"));
 	CHECK(cmd("policy syslog 2001:db8::2") == 0 && cmd("policy") == 0 && strstr(out, "2001:db8::2 port 514"));
@@ -772,6 +926,7 @@ int main(void)
 	test_outbound();
 	test_inbound();
 	test_apps();
+	test_sessions();
 	test_export();
 
 	rt_ctx_destroy(&ctx);

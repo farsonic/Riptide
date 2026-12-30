@@ -595,6 +595,7 @@ static void udp_close(struct rt_socket *so)
 	struct udp_pcb *pcb = pcb_of(so), **pp;
 	int i;
 
+	rt_policy_sess_gone(so);
 	if (!pcb)
 		return;
 	for (pp = &udp_pcbs; *pp; pp = &(*pp)->next) {
@@ -932,6 +933,9 @@ static int udp_send(struct rt_socket *so, const struct rt_iov *iov, int iovcnt,
 	b->prio = rt_qos_sock_prio(so);
 	o.dontroute = (so->options & RT_SO_DONTROUTE) || (flags & RT_MSG_DONTROUTE);
 	o.allow_broadcast = (so->options & RT_SO_BROADCAST) != 0;
+	if (rt_policy_active)
+		rt_policy_sess_udp(so, RT_POL_OUT, &saddr, rt_ntohs(pcb->lport), &daddr, rt_ntohs(dport), len, NULL,
+		                   so->prog);
 	rt_netif_tx_last = 0;
 	r = rt_inet_output(b, &o);
 	if (rt_netif_tx_last)
@@ -1074,6 +1078,9 @@ static void udp_deliver(struct udp_pcb *pcb, struct rt_buf *b, const rt_in6_addr
 		rt_buf_free(b);
 		return;
 	}
+	if (rt_policy_active)
+		rt_policy_sess_udp(pcb->so, RT_POL_IN, daddr, rt_ntohs(pcb->lport), saddr, rt_ntohs(sport), b->len,
+		                   b->netif, pcb->so->prog);
 	if (rt_dgram_deliver(pcb->so, b, saddr, sport, daddr, b->netif) < 0)
 		rt_udpstat.RcvbufErrors++;
 	else
@@ -1195,7 +1202,7 @@ static void udp_input_body(struct rt_buf *b, const struct rt_iphdr *ip)
 	        rt_ip_is_broadcast(ip->daddr, NULL);
 	if (udp_rcv(b, &sa, &da, sport, dport, bcast))
 		return;
-	if (rt_policy_stealth(0))
+	if (rt_policy_closed(0, b->netif, RT_IPPROTO_UDP, &sa, rt_ntohs(sport), &da, rt_ntohs(dport)))
 		goto err_silent;
 	/* RFC 1122 4.1.3.1: port unreachable. Restore the IP header for the
 	 * quote; it is still in front of the data. */
@@ -1245,7 +1252,7 @@ static void udp_input6_body(struct rt_buf *b, const struct rt_ip6hdr *ip6)
 	rt_buf_pull(b, 8);
 	if (udp_rcv(b, &ip6->src, &ip6->dst, sport, dport, rt_in6_is_mcast(&ip6->dst)))
 		return;
-	if (rt_policy_stealth(1)) {
+	if (rt_policy_closed(1, b->netif, RT_IPPROTO_UDP, &ip6->src, rt_ntohs(sport), &ip6->dst, rt_ntohs(dport))) {
 		rt_buf_free(b);
 		return;
 	}

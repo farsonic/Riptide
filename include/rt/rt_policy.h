@@ -21,7 +21,9 @@
  *
  * Configuration lines (riptide.conf; also "Riptide POLICY ..."):
  *
- *   zone NAME IF[,IF...]
+ *   zone NAME IF[,IF...] [in=allow|deny|drop] [log=off|denied|all]
+ *          (interfaces in no zone are in the zone Other; in= is the
+ *          zone's own inbound default, before the family's)
  *   policy ipv4|ipv6 out|in allow|deny|drop [name=TEXT] [program=A,B*]
  *          [zone=NAME] [address=A,P/N,X-Y] [proto=tcp|udp|icmp]
  *          [port=P,X-Y] [app=NAME,...] [log=off|denied|all] [disabled]
@@ -76,7 +78,31 @@ int  rt_policy_sock_out(struct rt_socket *so, const rt_in6_addr *raddr, u16 rpor
 int  rt_policy_sock_in(struct rt_socket *so, const rt_in6_addr *raddr, u16 rport, const rt_in6_addr *laddr,
                        u16 lport, const struct rt_netif *nif);
 /* nothing listens: 1 if the stack must stay silent (inbound default drop) */
-int  rt_policy_stealth(int v6);
+int  rt_policy_stealth(int v6, const struct rt_netif *nif);
+int  rt_policy_closed(int v6, const struct rt_netif *nif, u8 proto, const rt_in6_addr *raddr, u16 rport,
+                      const rt_in6_addr *laddr, u16 lport);   /* checked and logged; 1: silence */
+
+/* The session table (policy sessions): while the policy is in use, every
+ * TCP connection from ESTABLISHED to its close (key: its tcp_sock) and
+ * every UDP conversation, a socket and a peer (key: the rt_socket), with
+ * the rule and zone that let it start and its counters. A session whose
+ * log level is all writes an end entry (and interim ones on the way). */
+#define RT_SESS_FIN        0    /* closed with FIN both ways */
+#define RT_SESS_RST_PEER   1    /* the other side reset it */
+#define RT_SESS_RST_LOCAL  2    /* the Amiga reset it (the program aborted, or no answer) */
+#define RT_SESS_AGED       3    /* UDP: quiet for udp-idle seconds */
+#define RT_SESS_CLOSED     4    /* UDP: its socket was closed */
+#define RT_SESS_TIMEOUT    5    /* TCP: the other side stopped answering */
+#define RT_SESS_POLICY     6    /* the policy changed and no longer allows it */
+int  rt_policy_sess_open(const void *key, int proto, int dir, const char *prog, const rt_in6_addr *laddr, u16 lport,
+                         const rt_in6_addr *raddr, u16 rport, const struct rt_netif *nif);
+void rt_policy_sess_close(const void *key, int why);                 /* TCP */
+void rt_policy_sess_udp(const void *so, int dir, const rt_in6_addr *laddr, u16 lport, const rt_in6_addr *raddr,
+                        u16 rport, u32 len, const struct rt_netif *nif, const char *prog);
+void rt_policy_sess_gone(const void *so);                             /* a UDP socket closed */
+/* TCP's counters for a session: bytes sent, received, segments sent, received (tcp_main.c) */
+void rt_tcp_sess_counts(const void *tp, u32 c[4]);
+void rt_tcp_sess_abort(const void *tp);       /* reset it: the policy no longer allows it */
 
 int  rt_policy_command(int argc, char **argv, char *out, u32 outlen);
 int  rt_zone_command(int argc, char **argv, char *out, u32 outlen);
@@ -85,12 +111,12 @@ int  rt_zone_command(int argc, char **argv, char *out, u32 outlen);
  * writes the file. Returns ms until it wants to run again
  * (RT_TIMER_NONE: nothing waiting). */
 u32  rt_policy_flush(void);
-/* how many rules and zones (besides Amiga) there are, and whether it is on */
+/* how many rules and zones (besides Other) there are, and whether it is on */
 int  rt_policy_nrules(void);
 int  rt_policy_nzones(void);
 int  rt_policy_napps(void);     /* apps of one's own (policy app) */
 int  rt_policy_on(void);
-/* the zone an interface is in (0 = "Amiga", the default zone) */
+/* the zone an interface is in (0 = "Other", the zone of interfaces in none) */
 int  rt_policy_zone_of(const struct rt_netif *nif);
 void rt_policy_reset(void);
 void rt_policy_init(void);

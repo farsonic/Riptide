@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include "tcp.h"
+#include "rt/rt_policy.h"
 #include "infra.h"
 
 struct rt_tcp_stats rt_tcpstat;
@@ -567,10 +568,39 @@ static void tcp_rcv_purge(struct tcp_sock *tp)
 
 /* Linux inet_csk_destroy_sock(): drop every resource; the memory itself is
  * freed by tcp_reap() once the current entry point has finished with it. */
+void rt_tcp_sess_counts(const void *key, u32 c[4])
+{
+	const struct tcp_sock *tp = key;
+
+	c[0] = tp->bytes_acked > 0xffffffffu ? 0xffffffffu : (u32)tp->bytes_acked;
+	c[1] = tp->bytes_received > 0xffffffffu ? 0xffffffffu : (u32)tp->bytes_received;
+	c[2] = tp->segs_out;
+	c[3] = tp->segs_in;
+}
+
+static void tcp_abort_conn(struct tcp_sock *tp);
+static void tcp_enter(void);
+static void tcp_exit(void);
+
+/* the policy changed and no longer allows it: a reset, ECONNRESET */
+void rt_tcp_sess_abort(const void *key)
+{
+	struct tcp_sock *tp = (struct tcp_sock *)(unsigned long)key;
+
+	if (tp->state == RT_TCPS_CLOSED || tp->state == RT_TCPS_TIME_WAIT)
+		return;
+	tcp_enter();
+	tp->sess_why = RT_SESS_POLICY;
+	tcp_sock_error(tp, RT_ECONNRESET);
+	tcp_abort_conn(tp);
+	tcp_exit();
+}
+
 void tcp_destroy_sock(struct tcp_sock *tp)
 {
 	if (tp->destroyed)
 		return;
+	rt_policy_sess_close(tp, tp->sess_why);   /* still there: it went without a close */
 	tp->destroyed = 1;
 	tcp_batch_forget(tp);
 	tcp_rledbat_stop(tp);
@@ -652,6 +682,17 @@ void tcp_set_state(struct tcp_sock *tp, int state)
 		TCP_DBG(tp, "state %s -> %s", old <= RT_TCPS_TIME_WAIT ? names[old] : "?",
 		        state <= RT_TCPS_TIME_WAIT ? names[state] : "?");
 #endif
+	/* the policy's session table: from ESTABLISHED to the close */
+	/* (an accepted one goes from CLOSED straight to ESTABLISHED) */
+	if (state == RT_TCPS_ESTABLISHED && (old == RT_TCPS_SYN_SENT || old == RT_TCPS_SYN_RECEIVED || old == RT_TCPS_CLOSED) &&
+	    rt_policy_active && tp->so) {
+		struct rt_socket *so = tp->so, *lp = so->listen_parent;
+		rt_policy_sess_open(tp, RT_IPPROTO_TCP, lp ? RT_POL_IN : RT_POL_OUT,
+		                    so->prog[0] ? so->prog : lp ? lp->prog : "", &tp->saddr, rt_ntohs(tp->sport),
+		                    &tp->daddr, rt_ntohs(tp->dport), NULL);
+	}
+	if ((state == RT_TCPS_CLOSED || state == RT_TCPS_TIME_WAIT) && old != state)
+		rt_policy_sess_close(tp, tp->sess_why);
 	if (state == RT_TCPS_ESTABLISHED && old != RT_TCPS_ESTABLISHED) {
 		rt_tcpstat.CurrEstab++;
 		if (!tp->dg.estab_ms)

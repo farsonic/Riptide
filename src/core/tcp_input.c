@@ -701,6 +701,7 @@ void tcp_reset(struct tcp_sock *tp)
 	case RT_TCPS_CLOSED:     return;
 	default:                 err = RT_ECONNRESET; break;
 	}
+	tp->sess_why = RT_SESS_RST_PEER;
 	tcp_write_queue_purge(tp);
 	tcp_done(tp);
 	if (tp->so) {
@@ -2266,10 +2267,16 @@ static void tcp_rcv(struct rt_buf *b, const rt_in6_addr *saddr, const rt_in6_add
 		}
 		goto out;
 	}
-	/* no socket: RFC 9293 3.10.7.1; silence with an inbound default of
-	 * drop (rt_policy.h), but not on loopback */
-	if (!(cb->tcp_flags & TCPHDR_RST) &&
-	    !(rt_policy_stealth(!rt_in6_is_v4mapped(saddr)) && !(b->netif && (b->netif->flags & RT_IFF_LOOPBACK))))
+	/* no socket: RFC 9293 3.10.7.1; a SYN goes through the policy (and its
+	 * log), silence if that drops it; any other stray segment is silent
+	 * when the inbound default is drop. Never on loopback. */
+	if ((cb->tcp_flags & TCPHDR_SYN) && !(cb->tcp_flags & TCPHDR_ACK)) {
+		if (!rt_policy_closed(!rt_in6_is_v4mapped(saddr), b->netif, RT_IPPROTO_TCP, saddr, rt_ntohs(sport), daddr,
+		                      rt_ntohs(dport)))
+			tcp_send_reset_raw(b, saddr, daddr, scope);
+	} else if (!(cb->tcp_flags & TCPHDR_RST) &&
+	           !(rt_policy_stealth(!rt_in6_is_v4mapped(saddr), b->netif) &&
+	             !(b->netif && (b->netif->flags & RT_IFF_LOOPBACK))))
 		tcp_send_reset_raw(b, saddr, daddr, scope);
 	goto drop;
 

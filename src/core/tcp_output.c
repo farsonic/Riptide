@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include "tcp.h"
+#include "rt/rt_policy.h"
 #include "infra.h"
 
 #define OPTION_SACK_ADVERTISE 0x01
@@ -694,6 +695,9 @@ void tcp_send_delayed_ack(struct tcp_sock *tp)
 void tcp_send_active_reset(struct tcp_sock *tp)
 {
 	struct rt_buf *b = rt_buf_alloc(RT_BUF_HEADROOM, 0);
+
+	if (tp->sess_why == RT_SESS_FIN)
+		tp->sess_why = RT_SESS_RST_LOCAL;
 
 	if (!b)
 		return;

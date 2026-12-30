@@ -314,6 +314,7 @@ struct tcp_sock {
 	u8  done;                      /* SOCK_DONE: FIN received / closed */
 	u8  destroyed;
 	u8  autobind;                  /* local port chosen by connect() */
+	u8  sess_why;                  /* why it ends, for the policy's session table (RT_SESS_*) */
 	u8  reuse;                     /* SO_REUSEADDR at bind time */
 	u8  reuseport;
 	u8  nodelay, cork, noopt, quickack_req;

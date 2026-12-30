@@ -158,6 +158,7 @@ struct rt_socket {
 	 * replies are let in) and the one last let in, so neither is checked
 	 * again */
 	u8   pol_out_ok, pol_in_ok;
+	u16  pol_gen;                 /* the policy's version those were for (a change: checked again) */
 	u16  pol_port, pol_in_port;   /* host order */
 	rt_in6_addr pol_peer, pol_in_peer;
 };

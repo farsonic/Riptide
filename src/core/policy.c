@@ -18,7 +18,13 @@
 #define POL_RULEAPPS 4          /* app= names in one rule */
 #define POL_APPSVCS  RT_POL_APPSVCS
 #define POL_MAXAPPS  16         /* apps of one's own, besides the built-in ones */
-#define POL_LOGN     512        /* log entries (about 56 KB, allocated on first use) */
+#define POL_LOGN     384        /* log entries (about 64 KB, allocated on first use) */
+#define POL_SESSN    128        /* sessions tracked (about 16 KB, allocated on first use) */
+#define POL_SESSH    64         /* their hash buckets */
+#define POL_EV_DECIDE  0        /* a log entry: the policy decided (allowed: a session starts) */
+#define POL_EV_END     1        /* a session ended */
+#define POL_EV_INTERIM 2        /* a long session, so far */
+#define POL_EV_START   3        /* a session started */
 #define POL_LOGRATE  50         /* new log entries a second at most */
 #define POL_FOLDMS   10000u     /* the same entry again within this: counted, not added */
 #define POL_FLUSHBUF 8192       /* the log file is written in blocks of up to this */
@@ -56,7 +62,11 @@ struct pol_zone {
 	char name[16];
 	char ifs[64];               /* "eth0,eth0.20" */
 	u8  log;                    /* for its rules and defaults without log= */
+	u8  in;                     /* its inbound default (RT_POL_*), or ZONE_IN_UNSET: the family's */
 };
+#define ZONE_IN_UNSET 0xff
+/* the zone of interfaces in no zone; "Amiga" is still read (older files) */
+#define ZONE_OTHER "Other"
 
 struct pol_log {
 	u32 time;                   /* wall clock seconds, or ms since start if the clock is unset */
@@ -69,6 +79,12 @@ struct pol_log {
 	char ifname[8];
 	char zone[16];
 	u32 ms;                     /* rt_now_ms() when made: repeats fold for 10 s */
+	u8  event, why;             /* POL_EV_*; a session's end: RT_SESS_* */
+	u32 dur;                    /* a session's seconds so far */
+	u32 bout, bin, pout, pin;   /* its bytes and packets, sent and received */
+	u32 dout, din;              /* bytes since its last entry */
+	u32 sid;                    /* the session's number (0: none) */
+	char app[16];               /* the app: the rule's, else the one its port is */
 	rt_in6_addr laddr, raddr;
 	u16 lport, rport;
 };
@@ -108,10 +124,46 @@ static struct {
 } sl;
 static u32 flush_ms;
 
+/* The session table: every TCP connection from ESTABLISHED until it
+ * closes, every UDP conversation (a socket and a peer) until it is idle
+ * for udp-idle seconds or the socket closes, while the policy is in use.
+ * The rule, zone and log level are the ones that decided its start. */
+struct pol_sess {
+	const void *key;            /* the tcp_sock (TCP) or rt_socket (UDP); NULL: free */
+	s16 next;                   /* the next in its hash bucket, -1 */
+	u8  proto, v6, dir, logall, why;
+	char prog[16];
+	char rule_name[24];
+	char zone[16];
+	char ifname[8];
+	rt_in6_addr laddr, raddr;
+	u16 lport, rport;
+	u32 start, last, interim;   /* seconds (rt_now_ms() / 1000): started, last packet, last interim entry */
+	u32 bout, bin, pout, pin;
+	u32 lout, lin;              /* the bytes at its last entry */
+	u32 sid;
+	char app[16];
+};
+static struct pol_sess *sess;
+static u32 sess_next_id = 1;
+static s16 sess_hash[POL_SESSH];
+static int sess_n;
+static u32 sess_dropped;            /* not tracked: the table was full */
+static u32 sess_interim_s = 300;    /* 0: no interim entries */
+static u32 sess_udpidle_s = 60;
+static u32 sess_tick_ms;
+
+/* the policy's version: a change makes sockets check their peers again
+ * and the sessions be matched again (as a firewall's rematch) */
+static u16 pol_gen;
+static u8 sess_rematch;
+
 static void update_active(void)
 {
 	int v, d;
 
+	pol_gen++;
+	sess_rematch = 1;
 	rt_policy_active = 0;
 	if (!pol_on)
 		return;
@@ -124,7 +176,7 @@ static void update_active(void)
 			if (defs[v][d].action != RT_POL_ALLOW || defs[v][d].log == RT_POL_LOG_ALL)
 				rt_policy_active = 1;
 	for (v = 0; v < nzones; v++)
-		if (zones[v].log == RT_POL_LOG_ALL)
+		if (zones[v].log == RT_POL_LOG_ALL || (zones[v].in != ZONE_IN_UNSET && zones[v].in != RT_POL_ALLOW))
 			rt_policy_active = 1;
 }
 
@@ -263,7 +315,7 @@ static int zone_named(const char *name)
 {
 	int i;
 
-	if (!rt_strcasecmp(name, "Amiga"))
+	if (!rt_strcasecmp(name, ZONE_OTHER) || !rt_strcasecmp(name, "Amiga"))
 		return 0;
 	for (i = 0; i < nzones; i++)
 		if (!rt_strcasecmp(zones[i].name, name))
@@ -314,6 +366,8 @@ static u32 now_s(void)
 
 /* ---- the log ---- */
 
+static const char *app_of(const struct pol_rule *r, u8 proto, u16 port);
+
 static void log_add(int rule, int action, int dir, int v6, u8 proto, const char *prog,
                     const struct rt_netif *nif, const rt_in6_addr *laddr, u16 lport,
                     const rt_in6_addr *raddr, u16 rport, int zone)
@@ -360,9 +414,11 @@ static void log_add(int rule, int action, int dir, int v6, u8 proto, const char 
 	e->proto = proto;
 	rt_strlcpy(e->prog, prog ? base_name(prog) : "", sizeof(e->prog));
 	rt_strlcpy(e->rule_name, rule >= 0 ? rules[rule].name : "default", sizeof(e->rule_name));
+	rt_strlcpy(e->app, app_of(rule >= 0 ? &rules[rule] : NULL, proto, dir == RT_POL_IN ? lport : rport),
+	           sizeof(e->app));
 	if (nif)
 		rt_strlcpy(e->ifname, nif->name, sizeof(e->ifname));
-	rt_strlcpy(e->zone, zone > 0 && zone <= nzones ? zones[zone - 1].name : "Amiga", sizeof(e->zone));
+	rt_strlcpy(e->zone, zone > 0 && zone <= nzones ? zones[zone - 1].name : ZONE_OTHER, sizeof(e->zone));
 	if (laddr)
 		e->laddr = *laddr;
 	e->raddr = *raddr;
@@ -377,18 +433,16 @@ static void log_add(int rule, int action, int dir, int v6, u8 proto, const char 
 
 /* ---- the check ---- */
 
-int rt_policy_check(int v6, int dir, const char *prog, u8 proto, const rt_in6_addr *raddr, u16 port,
-                    const struct rt_netif *nif, const rt_in6_addr *laddr, u16 lport, u16 rport, int *rule)
+/* The decision: the rule (-1: a default), the zone (-1: not needed, so
+ * not looked up), the log level; with count, the hits are counted. */
+static int pol_decide(int v6, int dir, const char *prog, u8 proto, const rt_in6_addr *raddr, u16 port,
+                      const struct rt_netif **nifp, u16 lport, u16 rport, int *rulep, int *zonep, int *logp,
+                      int count)
 {
+	const struct rt_netif *nif = *nifp;
 	int i, zone = -1, action = RT_POL_ALLOW, log = RT_POL_LOG_UNSET;
-	u32 t;
+	u32 t = now_s();
 
-	if (rule)
-		*rule = -1;
-	if (!pol_on)
-		return RT_POL_ALLOW;
-	v6 = v6 ? 1 : 0;
-	t = now_s();
 	for (i = 0; i < nrules; i++) {
 		struct pol_rule *r = &rules[i];
 		if (r->disabled || r->v6 != v6 || r->dir != dir)
@@ -413,10 +467,10 @@ int rt_policy_check(int v6, int dir, const char *prog, u8 proto, const rt_in6_ad
 			if (r->zone != zone)
 				continue;
 		}
-		r->hits++;
-		r->last = t;
-		if (rule)
-			*rule = i;
+		if (count) {
+			r->hits++;
+			r->last = t;
+		}
 		action = r->action;
 		log = r->log;
 		break;
@@ -424,8 +478,17 @@ int rt_policy_check(int v6, int dir, const char *prog, u8 proto, const rt_in6_ad
 	if (i == nrules) {
 		action = defs[v6][dir].action;
 		log = defs[v6][dir].log;
-		defs[v6][dir].hits++;
-		defs[v6][dir].last = t;
+		/* coming in, the zone's own default first */
+		if (dir == RT_POL_IN && nzones) {
+			if (zone < 0)
+				zone = rt_policy_zone_of(nif);
+			if (zone > 0 && zones[zone - 1].in != ZONE_IN_UNSET)
+				action = zones[zone - 1].in;
+		}
+		if (count) {
+			defs[v6][dir].hits++;
+			defs[v6][dir].last = t;
+		}
 		i = -1;
 	}
 	/* no log= of its own: the zone's, else what it denies */
@@ -441,8 +504,31 @@ int rt_policy_check(int v6, int dir, const char *prog, u8 proto, const rt_in6_ad
 				log = zones[zone - 1].log;
 		}
 	}
+	*nifp = nif;
+	*rulep = i;
+	*zonep = zone;
+	*logp = log;
+	return action;
+}
+
+int rt_policy_check(int v6, int dir, const char *prog, u8 proto, const rt_in6_addr *raddr, u16 port,
+                    const struct rt_netif *nif, const rt_in6_addr *laddr, u16 lport, u16 rport, int *rule)
+{
+	int r, zone, log, action;
+
+	if (rule)
+		*rule = -1;
+	if (!pol_on)
+		return RT_POL_ALLOW;
+	v6 = v6 ? 1 : 0;
+	action = pol_decide(v6, dir, prog, proto, raddr, port, &nif, lport, rport, &r, &zone, &log, 1);
+	if (rule)
+		*rule = r;
+	/* allowed TCP and UDP: its session logs the start, with its number */
+	if (action == RT_POL_ALLOW && (proto == RT_IPPROTO_TCP || proto == RT_IPPROTO_UDP))
+		return action;
 	if (log == RT_POL_LOG_ALL || (log == RT_POL_LOG_DENIED && action != RT_POL_ALLOW))
-		log_add(i, action, dir, v6, proto, prog, nif, laddr, lport, raddr, rport, zone);
+		log_add(r, action, dir, v6, proto, prog, nif, laddr, lport, raddr, rport, zone);
 	return action;
 }
 
@@ -474,6 +560,8 @@ int rt_policy_sock_out(struct rt_socket *so, const rt_in6_addr *raddr, u16 rport
 	if (rt_in6_is_unspec(raddr) || always(v6, raddr))
 		return 0;
 	/* the destination last allowed: no second look */
+	if (so->pol_gen != pol_gen)
+		so->pol_out_ok = so->pol_in_ok = 0;
 	if (so->pol_out_ok && so->pol_port == rport && rt_in6_eq(&so->pol_peer, raddr))
 		return 0;
 	if (out_sport && so->ops->getname) {
@@ -488,6 +576,7 @@ int rt_policy_sock_out(struct rt_socket *so, const rt_in6_addr *raddr, u16 rport
 		so->pol_peer = *raddr;
 		so->pol_port = rport;
 		so->pol_out_ok = 1;
+		so->pol_gen = pol_gen;
 		return 0;
 	}
 	return a == RT_POL_DROP && so->type == RT_SOCK_STREAM ? -RT_ETIMEDOUT : -RT_EACCES;
@@ -506,6 +595,8 @@ int rt_policy_sock_in(struct rt_socket *so, const rt_in6_addr *raddr, u16 rport,
 	if (always(v6, raddr))
 		return RT_POL_ALLOW;
 	if (so) {
+		if (so->pol_gen != pol_gen)
+			so->pol_out_ok = so->pol_in_ok = 0;
 		/* a reply to what this socket sent, or the peer let in last */
 		if ((so->pol_out_ok && so->pol_port == rport && rt_in6_eq(&so->pol_peer, raddr)) ||
 		    (so->pol_in_ok && so->pol_in_port == rport && rt_in6_eq(&so->pol_in_peer, raddr)))
@@ -518,13 +609,358 @@ int rt_policy_sock_in(struct rt_socket *so, const rt_in6_addr *raddr, u16 rport,
 		so->pol_in_peer = *raddr;
 		so->pol_in_port = rport;
 		so->pol_in_ok = 1;
+		so->pol_gen = pol_gen;
 	}
 	return a;
 }
 
-int rt_policy_stealth(int v6)
+/* the app traffic to port is: one of one's own, else a built-in one
+ * ("" for none); for a rule with app= the first of its that matches */
+static const char *app_of(const struct pol_rule *r, u8 proto, u16 port)
 {
-	return rt_policy_active && defs[v6 ? 1 : 0][RT_POL_IN].action == RT_POL_DROP;
+	int i, j;
+
+	if (proto == RT_IPPROTO_ICMPV6)
+		proto = RT_IPPROTO_ICMP;
+	for (i = 0; r && i < r->napp; i++) {
+		const struct rt_pol_app *a = app_at(r->app[i]);
+		for (j = 0; a && j < a->n; j++)
+			if (a->s[j].proto == proto && (!a->s[j].lo || (port >= a->s[j].lo && port <= a->s[j].hi)))
+				return a->name;
+	}
+	for (i = 0; i < napps + RT_POL_NBUILTIN; i++) {
+		const struct rt_pol_app *a = i < napps ? &apps[i] : &rt_pol_builtin_apps[i - napps];
+		/* an app of all ports says nothing about these */
+		for (j = 0; j < a->n; j++)
+			if (a->s[j].proto == proto && (a->s[j].lo ? port >= a->s[j].lo && port <= a->s[j].hi
+			                                          : proto == RT_IPPROTO_ICMP))
+				return a->name;
+	}
+	return "";
+}
+
+/* ---- the session table ---- */
+
+static u32 sess_now(void)
+{
+	return rt_now_ms() / 1000u;
+}
+
+static int sess_bucket(const void *key, int proto, const rt_in6_addr *raddr, u16 rport)
+{
+	u32 h = (u32)((unsigned long)key >> 4);
+
+	if (proto == RT_IPPROTO_UDP)
+		h ^= (u32)rport * 31u ^ raddr->b[15] ^ ((u32)raddr->b[14] << 3);
+	return (int)(h % POL_SESSH);
+}
+
+/* the session of key (and for UDP the peer), or -1 */
+static int sess_find(const void *key, int proto, const rt_in6_addr *raddr, u16 rport)
+{
+	int i;
+
+	if (!sess)
+		return -1;
+	for (i = sess_hash[sess_bucket(key, proto, raddr, rport)]; i >= 0; i = sess[i].next)
+		if (sess[i].key == key && sess[i].proto == proto &&
+		    (proto != RT_IPPROTO_UDP || (sess[i].rport == rport && rt_in6_eq(&sess[i].raddr, raddr))))
+			return i;
+	return -1;
+}
+
+/* a log entry for session s: its end or how far it has got */
+static void sess_log(struct pol_sess *s, int event)
+{
+	struct pol_log *e;
+	u32 ms = rt_now_ms();
+
+	if (!plog && !(plog = rt_zalloc(POL_LOGN * sizeof(*plog))))
+		return;
+	if (ms / 1000u != plog_rate_sec) {
+		plog_rate_sec = ms / 1000u;
+		plog_rate_n = 0;
+	}
+	if (++plog_rate_n > POL_LOGRATE) {
+		plog_suppressed++;
+		return;
+	}
+	e = &plog[plog_head];
+	memset(e, 0, sizeof(*e));
+	e->time = now_s();
+	e->wall = rt_wallclock() != 0;
+	e->rule = -1;
+	e->action = RT_POL_ALLOW;
+	e->dir = s->dir;
+	e->v6 = s->v6;
+	e->proto = s->proto;
+	rt_strlcpy(e->prog, s->prog, sizeof(e->prog));
+	rt_strlcpy(e->rule_name, s->rule_name, sizeof(e->rule_name));
+	rt_strlcpy(e->ifname, s->ifname, sizeof(e->ifname));
+	rt_strlcpy(e->zone, s->zone, sizeof(e->zone));
+	e->laddr = s->laddr;
+	e->raddr = s->raddr;
+	e->lport = s->lport;
+	e->rport = s->rport;
+	e->ms = ms;
+	e->event = (u8)event;
+	e->why = s->why;
+	e->dur = sess_now() - s->start;
+	e->bout = s->bout;
+	e->bin = s->bin;
+	e->pout = s->pout;
+	e->pin = s->pin;
+	e->dout = s->bout - s->lout;
+	e->din = s->bin - s->lin;
+	e->sid = s->sid;
+	rt_strlcpy(e->app, s->app, sizeof(e->app));
+	plog_head = (plog_head + 1) % POL_LOGN;
+	plog_seq++;
+	if (plog_count < POL_LOGN)
+		plog_count++;
+	s->lout = s->bout;
+	s->lin = s->bin;
+}
+
+/* TCP's counters, read when they are wanted */
+static void sess_tcp_counts(struct pol_sess *s)
+{
+	u32 c[4];
+
+	if (s->proto != RT_IPPROTO_TCP)
+		return;
+	rt_tcp_sess_counts(s->key, c);
+	s->bout = c[0];
+	s->bin = c[1];
+	s->pout = c[2];
+	s->pin = c[3];
+}
+
+static void sess_free(int i)
+{
+	s16 *pp = &sess_hash[sess_bucket(sess[i].key, sess[i].proto, &sess[i].raddr, sess[i].rport)];
+
+	while (*pp >= 0 && *pp != i)
+		pp = &sess[*pp].next;
+	if (*pp == i)
+		*pp = sess[i].next;
+	sess[i].key = NULL;
+	sess_n--;
+}
+
+static void sess_end(int i, int why)
+{
+	struct pol_sess *s = &sess[i];
+
+	s->why = (u8)why;
+	sess_tcp_counts(s);
+	if (s->logall)
+		sess_log(s, POL_EV_END);
+	sess_free(i);
+}
+
+int rt_policy_sess_open(const void *key, int proto, int dir, const char *prog, const rt_in6_addr *laddr, u16 lport,
+                        const rt_in6_addr *raddr, u16 rport, const struct rt_netif *nif)
+{
+	struct pol_sess *s;
+	int i, v6, rule, zone, log, b;
+
+	/* Riptide's own sockets (no program: syslog, DNS, DHCP) are not checked
+	 * by the policy, so they are not its sessions either */
+	if (!rt_policy_active || !key || !prog || !prog[0] || (nif && (nif->flags & RT_IFF_LOOPBACK)))
+		return -1;
+	v6 = !rt_in6_is_v4mapped(raddr);
+	if (always(v6, raddr))
+		return -1;
+	if (!sess) {
+		if (!(sess = rt_zalloc(POL_SESSN * sizeof(*sess))))
+			return -1;
+		for (i = 0; i < POL_SESSH; i++)
+			sess_hash[i] = -1;
+	}
+	if ((i = sess_find(key, proto, raddr, rport)) >= 0)
+		return i;
+	for (i = 0; i < POL_SESSN && sess[i].key; i++)
+		;
+	if (i == POL_SESSN) {
+		/* full: the UDP conversation idle longest makes way */
+		u32 now = sess_now(), idle = 0;
+		int j, old = -1;
+		for (j = 0; j < POL_SESSN; j++)
+			if (sess[j].proto == RT_IPPROTO_UDP && now - sess[j].last >= idle) {
+				idle = now - sess[j].last;
+				old = j;
+			}
+		if (old < 0) {
+			sess_dropped++;
+			return -1;
+		}
+		sess_end(old, RT_SESS_AGED);
+		i = old;
+	}
+	/* the interface: the one it came in on, else the route's to the peer */
+	if (!nif)
+		nif = route_if(v6, raddr);
+	s = &sess[i];
+	memset(s, 0, sizeof(*s));
+	s->key = key;
+	s->proto = (u8)proto;
+	s->v6 = (u8)v6;
+	s->dir = (u8)dir;
+	rt_strlcpy(s->prog, prog ? base_name(prog) : "", sizeof(s->prog));
+	(void)pol_decide(v6, dir, prog && prog[0] ? prog : NULL, (u8)proto, raddr, dir == RT_POL_IN ? lport : rport, &nif,
+	                 lport, rport, &rule, &zone, &log, 0);
+	if (zone < 0)
+		zone = rt_policy_zone_of(nif);
+	rt_strlcpy(s->rule_name, rule >= 0 ? rules[rule].name : "default", sizeof(s->rule_name));
+	rt_strlcpy(s->zone, zone > 0 && zone <= nzones ? zones[zone - 1].name : ZONE_OTHER, sizeof(s->zone));
+	if (nif)
+		rt_strlcpy(s->ifname, nif->name, sizeof(s->ifname));
+	s->logall = log == RT_POL_LOG_ALL;
+	rt_strlcpy(s->app, app_of(rule >= 0 ? &rules[rule] : NULL, (u8)proto, dir == RT_POL_IN ? lport : rport),
+	           sizeof(s->app));
+	s->sid = sess_next_id++;
+	if (!sess_next_id)
+		sess_next_id = 1;
+	if (laddr)
+		s->laddr = *laddr;
+	s->raddr = *raddr;
+	s->lport = lport;
+	s->rport = rport;
+	s->start = s->last = s->interim = sess_now();
+	b = sess_bucket(key, proto, raddr, rport);
+	s->next = sess_hash[b];
+	sess_hash[b] = (s16)i;
+	sess_n++;
+	if (s->logall)
+		sess_log(s, POL_EV_START);
+	return i;
+}
+
+void rt_policy_sess_close(const void *key, int why)
+{
+	int i = sess_find(key, RT_IPPROTO_TCP, NULL, 0);
+
+	if (i >= 0)
+		sess_end(i, why);
+}
+
+void rt_policy_sess_udp(const void *so, int dir, const rt_in6_addr *laddr, u16 lport, const rt_in6_addr *raddr,
+                        u16 rport, u32 len, const struct rt_netif *nif, const char *prog)
+{
+	int i;
+
+	if (!rt_policy_active)
+		return;
+	/* one datagram to many: not a conversation */
+	if (rt_in6_is_v4mapped(raddr) ? (rt_ip_is_multicast(rt_in6_v4(raddr)) || rt_in6_v4(raddr) == 0xffffffffu)
+	                              : rt_in6_is_mcast(raddr))
+		return;
+	i = sess_find(so, RT_IPPROTO_UDP, raddr, rport);
+	if (i < 0 && (i = rt_policy_sess_open(so, RT_IPPROTO_UDP, dir, prog, laddr, lport, raddr, rport, nif)) < 0)
+		return;
+	sess[i].last = sess_now();
+	if (dir == RT_POL_OUT) {
+		sess[i].bout += len;
+		sess[i].pout++;
+	} else {
+		sess[i].bin += len;
+		sess[i].pin++;
+		if (rt_in6_is_unspec(&sess[i].laddr) && laddr)
+			sess[i].laddr = *laddr;
+	}
+}
+
+void rt_policy_sess_gone(const void *so)
+{
+	int i;
+
+	for (i = 0; sess && i < POL_SESSN; i++)
+		if (sess[i].key == so && sess[i].proto == RT_IPPROTO_UDP)
+			sess_end(i, RT_SESS_CLOSED);
+}
+
+/* the policy changed: each session is decided again; one it no longer
+ * allows ends (TCP with a reset; UDP's socket checks its next datagram),
+ * the others take the rule and log level that now decide them */
+static void sess_rematch_all(void)
+{
+	int i;
+
+	sess_rematch = 0;
+	for (i = 0; i < POL_SESSN; i++) {
+		struct pol_sess *s = &sess[i];
+		const struct rt_netif *nif = s->ifname[0] ? rt_netif_find(s->ifname) : NULL;
+		int rule, zone, log, a;
+		if (!s->key)
+			continue;
+		a = !rt_policy_active ? RT_POL_ALLOW :
+		    pol_decide(s->v6, s->dir, s->prog[0] ? s->prog : NULL, s->proto, &s->raddr,
+		               s->dir == RT_POL_IN ? s->lport : s->rport, &nif, s->lport, s->rport, &rule, &zone, &log, 0);
+		if (a != RT_POL_ALLOW) {
+			if (s->proto == RT_IPPROTO_TCP)
+				rt_tcp_sess_abort(s->key);     /* its close ends the session */
+			if (s->key)
+				sess_end(i, RT_SESS_POLICY);
+			continue;
+		}
+		if (rt_policy_active) {
+			rt_strlcpy(s->rule_name, rule >= 0 ? rules[rule].name : "default", sizeof(s->rule_name));
+			s->logall = log == RT_POL_LOG_ALL;
+		}
+	}
+}
+
+/* once a second while there are sessions: UDP that went quiet ends,
+ * long ones log how far they have got */
+static void sess_tick(void)
+{
+	u32 now = sess_now();
+	int i;
+
+	if (sess_rematch)
+		sess_rematch_all();
+	for (i = 0; i < POL_SESSN; i++) {
+		struct pol_sess *s = &sess[i];
+		if (!s->key)
+			continue;
+		/* DNS is a question and an answer: it goes sooner */
+		if (s->proto == RT_IPPROTO_UDP &&
+		    now - s->last >= (s->rport == 53 || s->lport == 53 ? (sess_udpidle_s < 10 ? sess_udpidle_s : 10)
+		                                                       : sess_udpidle_s)) {
+			sess_end(i, RT_SESS_AGED);
+			continue;
+		}
+		if (s->logall && sess_interim_s && now - s->interim >= sess_interim_s) {
+			s->interim = now;
+			sess_tcp_counts(s);
+			sess_log(s, POL_EV_INTERIM);
+		}
+	}
+}
+
+int rt_policy_stealth(int v6, const struct rt_netif *nif)
+{
+	int z;
+
+	if (!rt_policy_active)
+		return 0;
+	z = nzones ? rt_policy_zone_of(nif) : 0;
+	if (z > 0 && zones[z - 1].in != ZONE_IN_UNSET)
+		return zones[z - 1].in == RT_POL_DROP;
+	return defs[v6 ? 1 : 0][RT_POL_IN].action == RT_POL_DROP;
+}
+
+/* a SYN or datagram to a port nothing listens on: decided as any inbound
+ * packet (the rule or zone default that matches it counts and logs it, as
+ * a firewall's deny log has the probes), and 1 if it is dropped: no
+ * reset or port unreachable goes back. Loopback is never checked. */
+int rt_policy_closed(int v6, const struct rt_netif *nif, u8 proto, const rt_in6_addr *raddr, u16 rport,
+                     const rt_in6_addr *laddr, u16 lport)
+{
+	if (!rt_policy_active || (nif && (nif->flags & RT_IFF_LOOPBACK)) || always(v6, raddr))
+		return 0;
+	return rt_policy_check(v6, RT_POL_IN, NULL, proto, raddr, lport, nif, laddr, lport, rport, NULL) == RT_POL_DROP;
 }
 
 /* ---- parsing ---- */
@@ -681,6 +1117,9 @@ static int parse_log(const char *s)
 }
 
 static const char *const action_names[] = { "allow", "deny", "drop" };
+/* RT_SESS_*: why a session ended (as a firewall's session end reason) */
+static const char *const sess_why_names[] = { "tcp-fin", "tcp-rst-from-peer", "tcp-rst-from-amiga", "aged-out",
+                                              "closed", "timeout", "policy" };
 static const char *const log_names[] = { "off", "denied", "all", "as the zone" };
 
 static const char rule_usage[] =
@@ -910,7 +1349,7 @@ static u32 rule_text(char *o, u32 len, u32 n, const struct pol_rule *r)
 	if (r->program[0])
 		n = cat(o, len, n, " program=%s", r->program);
 	if (r->zone >= 0)
-		n = cat(o, len, n, " zone=%s", r->zone ? zones[r->zone - 1].name : "Amiga");
+		n = cat(o, len, n, " zone=%s", r->zone ? zones[r->zone - 1].name : ZONE_OTHER);
 	for (i = 0; i < r->naddr && n < len; i++) {
 		int pl = prefix_len(&r->addr[i], r->v6);
 		n = cat(o, len, n, i ? "," : " address=");
@@ -968,11 +1407,13 @@ static void status(char *o, u32 len)
 	u32 k = 0;
 	int i, v, d;
 
-	k = cat(o, len, k, "policy: %s, %d rule%s, %d zone%s besides Amiga\n",
+	k = cat(o, len, k, "policy: %s, %d rule%s, %d zone%s besides " ZONE_OTHER "\n",
 	                      pol_on ? "on" : "off (everything allowed)", nrules, nrules == 1 ? "" : "s",
 	                      nzones, nzones == 1 ? "" : "s");
 	for (i = 0; i < nzones && k < len; i++)
-		k = cat(o, len, k, "zone %s %s%s%s\n", zones[i].name, zones[i].ifs,
+		k = cat(o, len, k, "zone %s %s%s%s%s%s\n", zones[i].name, zones[i].ifs,
+		        zones[i].in != ZONE_IN_UNSET ? " in=" : "",
+		        zones[i].in != ZONE_IN_UNSET ? action_names[zones[i].in] : "",
 		        zones[i].log != RT_POL_LOG_UNSET ? " log=" : "",
 		        zones[i].log != RT_POL_LOG_UNSET ? log_names[zones[i].log] : "");
 	for (i = 0; i < napps && k < len; i++) {
@@ -1076,11 +1517,78 @@ static void log_show(char *o, u32 len, u32 n)
 			k = cat(o, len, k, " %s", e->ifname);
 		if (e->repeat)
 			k = cat(o, len, k, " (and %u more)", (unsigned)e->repeat);
+		if (e->sid)
+			k = cat(o, len, k, " #%lu", (unsigned long)e->sid);
+		if (e->event == POL_EV_START)
+			k = cat(o, len, k, " start");
+		else if (e->event != POL_EV_DECIDE)
+			k = cat(o, len, k, " %s%s %lus, sent %lu, received %lu", e->event == POL_EV_END ? "end " : "so far",
+			        e->event == POL_EV_END ? sess_why_names[e->why] : "", (unsigned long)e->dur,
+			        (unsigned long)e->bout, (unsigned long)e->bin);
 		k = cat(o, len, k, "\n");
 	}
 	if (plog_suppressed && k + 1 < len)
 		rt_snprintf(o + k, len - k, "(%lu entries not logged: more than %d a second)\n",
 		            (unsigned long)plog_suppressed, POL_LOGRATE);
+}
+
+static void sess_list(char *o, u32 len)
+{
+	u32 k = 0, now = sess_now();
+	int i;
+
+	k = cat(o, len, k, "sessions: %d of %d (interim every %lu s, UDP idle %lu s)%s\n", sess_n, POL_SESSN,
+	        (unsigned long)sess_interim_s, (unsigned long)sess_udpidle_s, rt_policy_active ? "" : ", not kept: the policy is not in use");
+	if (sess_dropped)
+		k = cat(o, len, k, "(%lu not tracked: the table was full)\n", (unsigned long)sess_dropped);
+	for (i = 0; sess && i < POL_SESSN && k + 1 < len; i++) {
+		struct pol_sess *s = &sess[i];
+		if (!s->key)
+			continue;
+		sess_tcp_counts(s);
+		k = cat(o, len, k, "#%lu %s %s ", (unsigned long)s->sid, proto_name(s->proto), s->dir ? "in " : "out");
+		k = put_addr(o, len, k, &s->laddr);
+		k = cat(o, len, k, ":%u %s ", (unsigned)s->lport, s->dir ? "<-" : "->");
+		k = put_addr(o, len, k, &s->raddr);
+		k = cat(o, len, k, ":%u %s \"%s\" %s %lus sent %lu received %lu\n", (unsigned)s->rport,
+		        s->prog[0] ? s->prog : "-", s->rule_name, s->zone, (unsigned long)(now - s->start),
+		        (unsigned long)s->bout, (unsigned long)s->bin);
+	}
+}
+
+/* "policy sessions [interim=N] [udp-idle=N]" */
+static int sess_cmd(int argc, char **argv, char *out, u32 outlen)
+{
+	int i;
+	u32 in = sess_interim_s, idle = sess_udpidle_s;
+
+	if (argc == 2) {
+		sess_list(out, outlen);
+		return 0;
+	}
+	for (i = 2; i < argc; i++) {
+		const char *e;
+		unsigned long v;
+		if (!rt_strncasecmp(argv[i], "interim=", 8)) {
+			v = rt_strtoul(argv[i] + 8, &e, 10);
+			if (*e || !argv[i][8] || v > 86400ul || (v && v < 60))
+				goto bad;
+			in = (u32)v;
+		} else if (!rt_strncasecmp(argv[i], "udp-idle=", 9)) {
+			v = rt_strtoul(argv[i] + 9, &e, 10);
+			if (*e || v < 10 || v > 3600)
+				goto bad;
+			idle = (u32)v;
+		} else {
+			goto bad;
+		}
+	}
+	sess_interim_s = in;
+	sess_udpidle_s = idle;
+	return 0;
+bad:
+	rt_snprintf(out, outlen, "usage: policy sessions [interim=0|60-86400] [udp-idle=10-3600]");
+	return -RT_EINVAL;
 }
 
 /* "policy test out|in PROGRAM ADDRESS [[SPORT:]PORT/]PROTO [IF]": which rule */
@@ -1168,6 +1676,8 @@ static int test_cmd(int argc, char **argv, char *out, u32 outlen)
 		}
 	if (rule >= 0)
 		rt_snprintf(out, outlen, "%s by rule \"%s\"\n", action_names[act], rules[rule].name);
+	else if (pol_on && dir == RT_POL_IN && (i = rt_policy_zone_of(nif)) > 0 && zones[i - 1].in != ZONE_IN_UNSET)
+		rt_snprintf(out, outlen, "%s by zone %s's inbound default\n", action_names[act], zones[i - 1].name);
 	else
 		rt_snprintf(out, outlen, "%s by the %s %s default%s\n", action_names[act], v6 ? "IPv6" : "IPv4",
 		            dir ? "inbound" : "outbound", pol_on ? "" : " (the policy is off)");
@@ -1195,12 +1705,30 @@ static u32 put_stamp(char *o, u32 len, u32 k, const struct pol_log *e)
 }
 
 /* an entry as key=value pairs, the way firewalls send them to a SIEM */
+/* the event of an entry: what a firewall's traffic log calls its subtype */
+static const char *event_name(const struct pol_log *e)
+{
+	static const char *const ev[] = { "", "end", "interim", "start" };
+
+	if (e->event != POL_EV_DECIDE)
+		return ev[e->event];
+	return e->action == RT_POL_ALLOW ? "allow" : action_names[e->action];
+}
+
+/* key=value, for a log server to split into fields (Logstash's kv, an
+ * Elastic ingest pipeline): the 5-tuple, the zones on both sides (Amiga
+ * is the machine itself), the session's number, app, rule and program,
+ * and for a session's interim and end entries its bytes and packets
+ * each way, the bytes since the last entry, its seconds and why it ended */
 static u32 put_kv(char *o, u32 len, u32 k, const struct pol_log *e)
 {
 	int ports = e->proto == RT_IPPROTO_TCP || e->proto == RT_IPPROTO_UDP, in = e->dir == RT_POL_IN;
 
-	k = cat(o, len, k, "action=%s dir=%s rule=\"%s\" family=%s proto=%s src=", action_names[e->action],
-	        in ? "in" : "out", e->rule_name, e->v6 ? "ipv6" : "ipv4", proto_name(e->proto));
+	k = cat(o, len, k, "event=%s action=%s", event_name(e), action_names[e->action]);
+	if (e->sid)
+		k = cat(o, len, k, " session_id=%lu", (unsigned long)e->sid);
+	k = cat(o, len, k, " dir=%s rule=\"%s\" app=%s family=%s proto=%s src=", in ? "in" : "out", e->rule_name,
+	        e->app[0] ? e->app : "-", e->v6 ? "ipv6" : "ipv4", proto_name(e->proto));
 	if (in)
 		k = put_addr(o, len, k, &e->raddr);
 	else if (!rt_in6_is_unspec(&e->laddr))
@@ -1218,8 +1746,18 @@ static u32 put_kv(char *o, u32 len, u32 k, const struct pol_log *e)
 		k = put_addr(o, len, k, &e->raddr);
 	if (ports)
 		k = cat(o, len, k, " dport=%u", (unsigned)(in ? e->lport : e->rport));
-	k = cat(o, len, k, " if=%s zone=%s program=%s count=%u", e->ifname[0] ? e->ifname : "-", e->zone,
-	        e->prog[0] ? e->prog : "-", (unsigned)e->repeat + 1u);
+	k = cat(o, len, k, " src_zone=%s dst_zone=%s if=%s program=%s", in ? e->zone : "Amiga", in ? "Amiga" : e->zone,
+	        e->ifname[0] ? e->ifname : "-", e->prog[0] ? e->prog : "-");
+	if (e->event == POL_EV_DECIDE)
+		k = cat(o, len, k, " count=%u", (unsigned)e->repeat + 1u);
+	if (e->event == POL_EV_END)
+		k = cat(o, len, k, " reason=%s", sess_why_names[e->why]);
+	if (e->event == POL_EV_END || e->event == POL_EV_INTERIM)
+		k = cat(o, len, k,
+		        " duration=%lu bytes_sent=%lu bytes_received=%lu packets_sent=%lu packets_received=%lu"
+		        " bytes_sent_delta=%lu bytes_received_delta=%lu",
+		        (unsigned long)e->dur, (unsigned long)e->bout, (unsigned long)e->bin, (unsigned long)e->pout,
+		        (unsigned long)e->pin, (unsigned long)e->dout, (unsigned long)e->din);
 	return k;
 }
 
@@ -1233,7 +1771,7 @@ static int syslog_socket(void)
 /* RFC 5424: <PRI>1 TIMESTAMP HOST APP PROCID MSGID SD MSG */
 static void syslog_send(const struct pol_log *e)
 {
-	static char m[400];
+	static char m[1024];       /* RFC 5424 receivers take 2048; a long end entry is about 600 */
 	struct rt_sockaddr_in6 to;
 	struct rt_iov v;
 	u32 k;
@@ -1247,7 +1785,8 @@ static void syslog_send(const struct pol_log *e)
 		k = put_stamp(m, sizeof(m), k, e);
 	else
 		k = cat(m, sizeof(m), k, "-");
-	k = cat(m, sizeof(m), k, " %s Riptide - policy - ", rt_hostname[0] ? rt_hostname : "-");
+	/* MSGID: the event, for a filter on the server */
+	k = cat(m, sizeof(m), k, " %s Riptide - %s - ", rt_hostname[0] ? rt_hostname : "-", event_name(e));
 	k = put_kv(m, sizeof(m), k, e);
 	if (k >= sizeof(m))
 		k = sizeof(m) - 1;
@@ -1289,15 +1828,24 @@ u32 rt_policy_flush(void)
 	int held, wait = 0;
 	void *f;
 
+	u32 next = RT_TIMER_NONE;
+
+	if (sess_n) {
+		if (now - sess_tick_ms >= 1000u) {
+			sess_tick_ms = now;
+			sess_tick();
+		}
+		next = 1000u - (now - sess_tick_ms);
+	}
 	if (plog_out == plog_seq)
-		return RT_TIMER_NONE;
+		return next;
 	if (!lf.path[0] && !sl.on) {
 		plog_out = plog_seq;
-		return RT_TIMER_NONE;
+		return next;
 	}
 	/* at most once a second: the file is written in blocks */
 	if (now - flush_ms < 1000u)
-		return 1000u - (now - flush_ms);
+		return 1000u - (now - flush_ms) < next ? 1000u - (now - flush_ms) : next;
 	flush_ms = now;
 	if (plog_seq - plog_out > plog_count) {
 		plog_lost += plog_seq - plog_out - plog_count;
@@ -1348,7 +1896,7 @@ u32 rt_policy_flush(void)
 		if (!strcmp(path, lf.path))
 			lf.failed = !k;
 	}
-	return plog_out != plog_seq || wait ? 1000 : RT_TIMER_NONE;
+	return plog_out != plog_seq || wait ? 1000 : next;
 }
 
 /* "policy logfile PATH|off [size=KB] [keep=N]" */
@@ -1492,6 +2040,7 @@ static int app_cmd(int argc, char **argv, char *out, u32 outlen)
 		for (i = x; i + 1 < napps; i++)
 			apps[i] = apps[i + 1];
 		napps--;
+		update_active();     /* the rules that use it match differently */
 		return 0;
 	}
 	memset(&a, 0, sizeof(a));
@@ -1543,6 +2092,7 @@ static int app_cmd(int argc, char **argv, char *out, u32 outlen)
 		x = napps++;
 	}
 	apps[x] = a;
+	update_active();     /* the rules that use it match differently */
 	return 0;
 many:
 	rt_snprintf(out, outlen, "policy app: at most %d protocol/port ranges in an app", POL_APPSVCS);
@@ -1623,6 +2173,8 @@ int rt_policy_command(int argc, char **argv, char *out, u32 outlen)
 		return test_cmd(argc, argv, out, outlen);
 	if (!rt_strcasecmp(argv[1], "app") && argc >= 3)
 		return app_cmd(argc, argv, out, outlen);
+	if (!rt_strcasecmp(argv[1], "sessions"))
+		return sess_cmd(argc, argv, out, outlen);
 	if (!rt_strcasecmp(argv[1], "apps") && argc == 2) {
 		apps_list(out, outlen);
 		return 0;
@@ -1640,21 +2192,32 @@ usage:
  * no rule names it */
 int rt_zone_command(int argc, char **argv, char *out, u32 outlen)
 {
-	int i, z;
+	int i, z, log = RT_POL_LOG_UNSET, in = ZONE_IN_UNSET;
 
 	if (out && outlen)
 		out[0] = 0;
-	int log = RT_POL_LOG_UNSET;
-
-	if (argc == 4) {
-		if (rt_strncasecmp(argv[3], "log=", 4) || (log = parse_log(argv[3] + 4)) < 0)
-			argc = 0;
+	/* the options after the interfaces, in any order */
+	for (i = 3; i < argc && i < 5; i++) {
+		if (!rt_strncasecmp(argv[i], "log=", 4) && log == RT_POL_LOG_UNSET &&
+		    (log = parse_log(argv[i] + 4)) >= 0)
+			continue;
+		if (!rt_strncasecmp(argv[i], "in=", 3) && in == ZONE_IN_UNSET) {
+			int a;
+			for (a = 0; a < 3 && rt_strcasecmp(argv[i] + 3, action_names[a]); a++)
+				;
+			if (a < 3) {
+				in = a;
+				continue;
+			}
+		}
+		argc = 0;
 	}
-	if (argc < 2 || argc > 4) {
-		rt_snprintf(out, outlen, "usage: zone NAME IF[,IF...] [log=off|denied|all]");
+	if (argc < 2 || argc > 5) {
+		rt_snprintf(out, outlen, "usage: zone NAME IF[,IF...] [in=allow|deny|drop] [log=off|denied|all]");
 		return -RT_EINVAL;
 	}
-	if (!rt_strcasecmp(argv[1], "Amiga") || !rt_strcasecmp(argv[1], "any") || !argv[1][0] ||
+	if (!rt_strcasecmp(argv[1], ZONE_OTHER) || !rt_strcasecmp(argv[1], "Amiga") || !rt_strcasecmp(argv[1], "any") ||
+	    !argv[1][0] ||
 	    strlen(argv[1]) >= sizeof(zones[0].name)) {
 		rt_snprintf(out, outlen, "zone: '%s' cannot be a zone name", argv[1]);
 		return -RT_EINVAL;
@@ -1691,6 +2254,7 @@ int rt_zone_command(int argc, char **argv, char *out, u32 outlen)
 	}
 	rt_strlcpy(zones[z - 1].ifs, argv[2], sizeof(zones[0].ifs));
 	zones[z - 1].log = (u8)log;
+	zones[z - 1].in = (u8)in;
 	zones_changed();
 	return 0;
 }

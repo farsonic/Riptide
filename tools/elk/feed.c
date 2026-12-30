@@ -1,0 +1,516 @@
+/*
+ * Riptide - feeds a local ELK with the firewall's own log: the stack runs
+ * on the PC with two fake interfaces (tun0 in zone Home, ppp0 in zone
+ * Internet) and a small fake peer that answers SYNs and ACKs data, so the
+ * policy's sessions see real bytes. It makes SSH and web connections in,
+ * web, DNS, NTP and game traffic out, and probes the policy blocks; the
+ * syslog datagrams the stack sends go to Logstash on 127.0.0.1:5514.
+ *
+ *   make -s build/host/libriptide.a
+ *   cc -O2 -Wno-unused-variable -Iinclude -Itests -o build/host/elk_feed tools/elk/feed.c build/host/libriptide.a -lpthread -lm
+ *   build/host/elk_feed [seconds] [logstash-port]
+ *
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
+#include "t_tcp_common.h"
+#include "rt/rt_policy.h"
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+#define F_FIN 0x01
+#define F_SYN 0x02
+#define F_RST 0x04
+#define F_PSH 0x08
+#define F_ACK 0x10
+
+#define HOME_ME   0x0a0a0001u      /* 10.10.0.1 on tun0 */
+#define HOME_GW   0x0a0a0002u
+#define NET_ME    0x64400001u      /* 100.64.0.1 on ppp0 */
+#define NET_GW    0x64400002u
+#define LOGHOST   0x0a0a0002u      /* where the stack sends syslog */
+
+static struct rt_netif tun, ppp;
+static struct rt_bufq capq;
+static struct rt_sockctx ctx;
+static int fwd = -1;
+static struct sockaddr_in logstash;
+
+static int fake_output(struct rt_netif *nif, struct rt_buf *b, const u8 *dsthw, u16 et)
+{
+	rt_bufq_tail(&capq, b);
+	return 0;
+}
+
+static void poll_stack(u32 ms)
+{
+	rt_host_advance_clock(ms);
+	rt_lock();
+	rt_stack_poll();
+	rt_unlock();
+}
+
+/* the fake peers' side of each TCP connection */
+struct conn { u32 raddr, rseq, lack; u16 rport, lport; u8 used, closing; };
+static struct conn conns[64];
+
+static struct conn *conn_find(u32 raddr, u16 rport, u16 lport)
+{
+	int i;
+	for (i = 0; i < 64; i++)
+		if (conns[i].used && conns[i].raddr == raddr && conns[i].rport == rport && conns[i].lport == lport)
+			return &conns[i];
+	return NULL;
+}
+
+static struct conn *conn_new(u32 raddr, u16 rport, u16 lport, u32 rseq)
+{
+	int i;
+	for (i = 0; i < 64; i++)
+		if (!conns[i].used) {
+			memset(&conns[i], 0, sizeof(conns[i]));
+			conns[i].used = 1;
+			conns[i].raddr = raddr;
+			conns[i].rport = rport;
+			conns[i].lport = lport;
+			conns[i].rseq = rseq;
+			return &conns[i];
+		}
+	return NULL;
+}
+
+static struct rt_netif *nif_for(u32 raddr)
+{
+	return (raddr >> 8) == (HOME_ME >> 8) ? &tun : &ppp;
+}
+
+static void inject_tcp(u32 src, u16 sport, u16 dport, u32 seq, u32 ack, u8 flags, const void *data, u32 len)
+{
+	struct rt_iphdr ip;
+	struct rt_buf *b = rt_buf_alloc(RT_BUF_HEADROOM, 20 + len);
+	u8 *th = rt_buf_put(b, 20 + len);
+	struct rt_netif *nif = nif_for(src);
+
+	memset(th, 0, 20);
+	rt_put_be16(th, sport);
+	rt_put_be16(th + 2, dport);
+	rt_put_be32(th + 4, seq);
+	rt_put_be32(th + 8, ack);
+	th[12] = 5 << 4;
+	th[13] = flags;
+	rt_put_be16(th + 14, 65535);
+	if (len)
+		memcpy(th + 20, data, len);
+	memset(&ip, 0, sizeof(ip));
+	ip.ver_ihl = 0x45;
+	ip.protocol = RT_IPPROTO_TCP;
+	ip.ttl = 64;
+	ip.tot_len = rt_htons((u16)(40 + len));
+	ip.saddr = rt_htonl(src);
+	ip.daddr = rt_htonl(nif == &tun ? HOME_ME : NET_ME);
+	b->flags = RT_BUFF_CSUM_OK;
+	b->netif = nif;
+	rt_lock();
+	rt_tcp_input(b, &ip);
+	rt_unlock();
+}
+
+static void inject_udp(u32 src, u16 sport, u16 dport, u32 len)
+{
+	struct rt_buf *b = rt_buf_alloc(RT_BUF_HEADROOM, 28 + len);
+	u8 *d = rt_buf_put(b, 28 + len), *uh = d + 20;
+	struct rt_iphdr *ip = (struct rt_iphdr *)d;
+	struct rt_netif *nif = nif_for(src);
+
+	memset(d, 0, 28 + len);
+	ip->ver_ihl = 0x45;
+	ip->protocol = RT_IPPROTO_UDP;
+	ip->ttl = 64;
+	ip->tot_len = rt_htons((u16)(28 + len));
+	ip->saddr = rt_htonl(src);
+	ip->daddr = rt_htonl(nif == &tun ? HOME_ME : NET_ME);
+	ip->check = rt_inet_csum(d, 20);
+	rt_put_be16(uh, sport);
+	rt_put_be16(uh + 2, dport);
+	rt_put_be16(uh + 4, (u16)(8 + len));
+	rt_buf_pull(b, 20);
+	b->netif = nif;
+	rt_lock();
+	rt_udp_input(b, ip);
+	rt_unlock();
+}
+
+/* what the stack sent: syslog goes to Logstash, TCP is answered */
+static void peer(void)
+{
+	struct rt_buf *b;
+
+	for (;;) {
+		u32 ihl, src, dst, tl;
+		const u8 *t;
+		rt_lock();
+		b = rt_bufq_dequeue(&capq);
+		rt_unlock();
+		if (!b)
+			return;
+		if (b->len < 28 || (b->data[0] >> 4) != 4) {
+			rt_buf_free(b);
+			continue;
+		}
+		ihl = (u32)(b->data[0] & 15) * 4;
+		tl = rt_get_be16(b->data + 2);
+		if (tl > b->len)
+			tl = b->len;
+		src = rt_get_be32(b->data + 12);
+		dst = rt_get_be32(b->data + 16);
+		t = b->data + ihl;
+		if (b->data[9] == RT_IPPROTO_UDP && dst == LOGHOST && rt_get_be16(t + 2) == 514) {
+			u32 n = tl - ihl - 8;
+			if (sendto(fwd, t + 8, n, 0, (struct sockaddr *)&logstash, sizeof(logstash)) < 0)
+				perror("sendto");
+		} else if (b->data[9] == RT_IPPROTO_UDP && rt_get_be16(t + 2) == 53) {
+			inject_udp(dst, 53, rt_get_be16(t), 96);         /* a DNS answer */
+		} else if (b->data[9] == RT_IPPROTO_UDP && rt_get_be16(t + 2) == 123) {
+			inject_udp(dst, 123, rt_get_be16(t), 48);
+		} else if (b->data[9] == RT_IPPROTO_TCP) {
+			u16 sport = rt_get_be16(t), dport = rt_get_be16(t + 2);
+			u32 seq = rt_get_be32(t + 4), doff = (u32)(t[12] >> 4) * 4, dl = tl - ihl - doff;
+			u8 fl = t[13];
+			struct conn *c = conn_find(dst, dport, sport);
+			(void)src;
+			/* what the peer has had from us, to ACK */
+			if (c && !(fl & F_RST))
+				c->lack = seq + dl + ((fl & (F_SYN | F_FIN)) ? 1 : 0);
+			if (fl & F_RST) {
+				if (c)
+					c->used = 0;
+			} else if ((fl & F_SYN) && !(fl & F_ACK)) {
+				/* our connect: the server answers */
+				c = conn_new(dst, dport, sport, 70000);
+				if (c) {
+					inject_tcp(dst, dport, sport, c->rseq, seq + 1, F_SYN | F_ACK, NULL, 0);
+					c->rseq++;
+				}
+			} else if ((fl & F_SYN) && (fl & F_ACK)) {
+				if (c)
+					inject_tcp(dst, dport, sport, c->rseq, seq + 1, F_ACK, NULL, 0);
+			} else if (c && (dl || (fl & F_FIN))) {
+				u32 ack = seq + dl + ((fl & F_FIN) ? 1 : 0);
+				if (fl & F_FIN) {
+					/* we closed: the peer closes too */
+					inject_tcp(dst, dport, sport, c->rseq, ack, F_FIN | F_ACK, NULL, 0);
+					c->used = 0;
+				} else {
+					/* the answer: a web page is bigger than the question */
+					static u8 page[1400];
+					u32 n = dport == 22 || sport == 22 ? 48 : 1400;
+					inject_tcp(dst, dport, sport, c->rseq, ack, F_ACK | F_PSH, page, n);
+					c->rseq += n;
+				}
+			}
+		}
+		rt_buf_free(b);
+	}
+}
+
+static int sock(const char *prog, int type)
+{
+	int fd;
+
+	rt_host_set_program(prog);
+	fd = rt_api_socket(&ctx, RT_AF_INET, type, 0);
+	rt_host_set_program("");
+	t_set_nbio(&ctx, fd, 1);
+	return fd;
+}
+
+static void cfg(const char *line)
+{
+	char out[512];
+
+	rt_lock();
+	if (rt_config_line(line, out, sizeof(out), NULL) < 0)
+		fprintf(stderr, "config: %s: %s\n", line, out);
+	rt_unlock();
+}
+
+/* a few hundred milliseconds of stack time with the peer answering */
+static void run(int ms)
+{
+	int i;
+	for (i = 0; i < ms; i += 20) {
+		poll_stack(20);
+		peer();
+	}
+}
+
+static u32 rnd(u32 n)
+{
+	return (u32)rand() % n;
+}
+
+/* the connections and conversations going on */
+struct act { int fd, kind, left; u32 raddr; u16 rport, lport; };
+enum { A_WEB_OUT, A_SSH_IN, A_HTTP_IN, A_GAME, A_IDLE };
+static struct act acts[32];
+
+static void act_start(int kind)
+{
+	static const u32 webs[] = { 0x5db8d822u, 0x8efa4364u, 0x68108401u, 0x97650001u };   /* example peers */
+	int i;
+	struct act *a = NULL;
+
+	for (i = 0; i < 32; i++)
+		if (!acts[i].fd) {
+			a = &acts[i];
+			break;
+		}
+	if (!a)
+		return;
+	memset(a, 0, sizeof(*a));
+	a->kind = kind;
+	switch (kind) {
+	case A_WEB_OUT: {
+		struct rt_sockaddr_in d = t_sa(webs[rnd(4)], rnd(3) ? 443 : 80);
+		a->fd = sock(rnd(2) ? "IBrowse" : "AWeb", RT_SOCK_STREAM);
+		rt_api_connect(&ctx, a->fd, &d, sizeof(d));
+		a->left = 2 + (int)rnd(20);
+		break;
+	}
+	case A_SSH_IN:
+	case A_HTTP_IN: {
+		u32 r = kind == A_SSH_IN ? HOME_ME + 10 + rnd(5) : 0xc6336400u + 1 + rnd(200);  /* 198.51.100.x */
+		u16 lp = kind == A_SSH_IN ? 22 : 80, rp = (u16)(40000 + rnd(20000));
+		struct conn *c = conn_new(r, rp, lp, 9000);
+		if (!c)
+			return;
+		/* the peer finishes the handshake when the SYN-ACK comes out */
+		inject_tcp(r, rp, lp, 9000, 0, F_SYN, NULL, 0);
+		c->rseq = 9001;
+		run(40);
+		a->fd = -1;               /* the listener accepts it */
+		a->raddr = r;
+		a->rport = rp;
+		a->lport = lp;
+		a->left = kind == A_SSH_IN ? 30 + (int)rnd(200) : 1 + (int)rnd(4);
+		break;
+	}
+	case A_GAME: {
+		struct rt_sockaddr_in d = t_sa(0xcb007100u + 10 + rnd(5), 27015);   /* 203.0.113.x */
+		a->fd = sock("quake", RT_SOCK_DGRAM);
+		a->raddr = rt_ntohl(d.sin_addr);
+		a->rport = 27015;
+		rt_api_sendto(&ctx, a->fd, "connect", 7, 0, &d, sizeof(d));
+		a->left = 60 + (int)rnd(240);
+		break;
+	}
+	}
+}
+
+static int lfd_ssh, lfd_http;
+
+static void act_step(struct act *a)
+{
+	char buf[1400];
+
+	if (a->kind == A_IDLE) {
+		/* quiet a while, then closed */
+		if (++a->left > 120) {
+			rt_api_close(&ctx, a->fd);
+			a->fd = 0;
+		}
+		return;
+	}
+	if (a->fd < 0) {
+		/* an inbound one waiting for its accept */
+		int l = a->lport == 22 ? lfd_ssh : lfd_http;
+		int nfd = rt_api_accept(&ctx, l, NULL, NULL);
+		if (nfd < 0) {
+			a->fd = 0;
+			return;
+		}
+		t_set_nbio(&ctx, nfd, 1);
+		a->fd = nfd;
+	}
+	if (a->kind == A_SSH_IN || a->kind == A_HTTP_IN) {
+		struct conn *c = conn_find(a->raddr, a->rport, a->lport);
+		u32 n = a->kind == A_SSH_IN ? 40 + rnd(200) : 300;
+		if (!c) {
+			rt_api_close(&ctx, a->fd);
+			a->fd = 0;
+			return;
+		}
+		memset(buf, 'k', n);
+		inject_tcp(a->raddr, a->rport, a->lport, c->rseq, c->lack, F_ACK | F_PSH, buf, n);
+		c->rseq += n;
+		run(20);
+		while (rt_api_recv(&ctx, a->fd, buf, sizeof(buf), 0) > 0)
+			;
+		rt_api_send(&ctx, a->fd, buf, a->kind == A_SSH_IN ? 64 + rnd(600) : 1200, 0);
+		if (--a->left <= 0) {
+			if (a->kind == A_SSH_IN && rnd(4) == 0) {
+				/* the client resets it */
+				inject_tcp(a->raddr, a->rport, a->lport, c->rseq, c->lack, F_RST | F_ACK, NULL, 0);
+				c->used = 0;
+			}
+			rt_api_close(&ctx, a->fd);
+			a->fd = 0;
+		}
+		return;
+	}
+	if (a->kind == A_WEB_OUT) {
+		memset(buf, 'g', 400);
+		if (rt_api_send(&ctx, a->fd, buf, 400, 0) < 0 && --a->left < -5) {
+			rt_api_close(&ctx, a->fd);
+			a->fd = 0;
+			return;
+		}
+		if (--a->left <= 0) {
+			rt_api_close(&ctx, a->fd);
+			a->fd = 0;
+		}
+		return;
+	}
+	if (a->kind == A_GAME) {
+		struct rt_sockaddr_in d = t_sa(a->raddr, a->rport);
+		u16 lp;
+		struct rt_sockaddr_in me;
+		u32 ml = sizeof(me);
+		rt_api_sendto(&ctx, a->fd, buf, 60 + rnd(80), 0, &d, sizeof(d));
+		if (rt_api_getsockname(&ctx, a->fd, &me, &ml) == 0) {
+			lp = rt_ntohs(me.sin_port);
+			inject_udp(a->raddr, a->rport, lp, 100 + rnd(300));
+		}
+		while (rt_api_recvfrom(&ctx, a->fd, buf, sizeof(buf), 0, NULL, NULL) > 0)
+			;
+		if (--a->left <= 0) {
+			/* the game stops: the socket closes, or stays open and goes
+			 * quiet until its conversation ages out */
+			if (rnd(2)) {
+				rt_api_close(&ctx, a->fd);
+				a->fd = 0;
+			} else {
+				a->kind = A_IDLE;
+			}
+		}}
+}
+
+static void one_shot(int s)
+{
+	char buf[64];
+	int fd;
+
+	if (s < 3) {
+		/* DNS or NTP: one question, one answer */
+		struct rt_sockaddr_in d = t_sa(s == 0 ? 0x01010101u : s == 1 ? 0x08080808u : 0xd8ef2300u, s < 2 ? 53 : 123);
+		fd = sock(s < 2 ? "AmiTCP-resolver" : "SNTP", RT_SOCK_DGRAM);
+		memset(buf, 0, 48);
+		rt_api_sendto(&ctx, fd, buf, s < 2 ? 32 : 48, 0, &d, sizeof(d));
+		run(60);
+		while (rt_api_recvfrom(&ctx, fd, buf, sizeof(buf), 0, NULL, NULL) > 0)
+			;
+		rt_api_close(&ctx, fd);
+		return;
+	}
+	if (s == 3) {
+		/* a probe from the Internet: telnet, SMB, RDP */
+		static const u16 ports[] = { 23, 445, 3389, 21 };
+		u32 r = 0xc0000200u + 1 + rnd(250);   /* 192.0.2.x */
+		inject_tcp(r, (u16)(30000 + rnd(30000)), ports[rnd(4)], 1, 0, F_SYN, NULL, 0);
+		return;
+	}
+	if (s == 4) {
+		/* something on the Amiga trying to phone home, blocked */
+		struct rt_sockaddr_in d = t_sa(0xc6336464u, 8443);
+		fd = sock("Tracker", RT_SOCK_STREAM);
+		rt_api_connect(&ctx, fd, &d, sizeof(d));
+		rt_api_close(&ctx, fd);
+	}
+}
+
+int main(int argc, char **argv)
+{
+	struct rt_sockaddr_in a;
+	int secs = argc > 1 ? atoi(argv[1]) : 600, t, i;
+
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	srand(5);
+	fwd = socket(AF_INET, SOCK_DGRAM, 0);
+	memset(&logstash, 0, sizeof(logstash));
+	logstash.sin_family = AF_INET;
+	logstash.sin_port = htons(argc > 2 ? (u16)atoi(argv[2]) : 5514);
+	logstash.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+	if (rt_init() != 0)
+		return 1;
+	rt_bufq_init(&capq);
+	memset(&tun, 0, sizeof(tun));
+	rt_strlcpy(tun.name, "tun0", sizeof(tun.name));
+	tun.type = RT_IFT_PTP;
+	tun.flags = RT_IFF_POINTOPOINT;
+	tun.mtu = 1500;
+	tun.link_output = fake_output;
+	ppp = tun;
+	rt_strlcpy(ppp.name, "ppp0", sizeof(ppp.name));
+	rt_lock();
+	rt_netif_add(&tun);
+	rt_netif_add(&ppp);
+	rt_netif_set_addr(&tun, rt_htonl(HOME_ME), rt_htonl(0xffffff00u), rt_htonl(HOME_GW));
+	rt_netif_set_addr(&ppp, rt_htonl(NET_ME), rt_htonl(0xffffff00u), rt_htonl(NET_GW));
+	rt_route_add(rt_htonl(HOME_ME & 0xffffff00u), rt_htonl(0xffffff00u), 0, &tun, 0, 0);
+	rt_route_add(0, 0, rt_htonl(NET_GW), &ppp, 0, 0);
+	rt_netif_up(&tun);
+	rt_netif_up(&ppp);
+	rt_strlcpy(rt_hostname, "amiga1200", sizeof(rt_hostname));
+	rt_unlock();
+	rt_ctx_init(&ctx, 64, NULL);
+
+	cfg("zone Home tun0 in=allow log=all");
+	cfg("zone Internet ppp0 in=drop log=denied");
+	cfg("policy ipv4 in allow name=\"SSH from home\" zone=Home app=ssh log=all");
+	cfg("policy ipv4 in allow name=\"Web server\" app=web log=all");
+	cfg("policy ipv4 out deny name=\"No trackers\" program=Tracker log=all");
+	cfg("policy ipv4 out allow name=\"Browsers\" program=IBrowse,AWeb app=web log=all");
+	cfg("policy app Games udp/27015-27030");
+	cfg("policy ipv4 out allow name=\"Games\" program=quake app=Games log=all");
+	cfg("policy ipv4 out allow name=\"Name and time\" app=dns,ntp log=all");
+	cfg("policy ipv4 in default deny");
+	cfg("policy ipv4 out default allow");
+	cfg("policy sessions interim=60 udp-idle=30");
+	cfg("policy syslog 10.10.0.2:514 facility=local0");
+
+	lfd_ssh = sock("sshd", RT_SOCK_STREAM);
+	a = t_sa(0, 22);
+	rt_api_bind(&ctx, lfd_ssh, &a, sizeof(a));
+	rt_api_listen(&ctx, lfd_ssh, 8);
+	lfd_http = sock("httpd", RT_SOCK_STREAM);
+	a = t_sa(0, 80);
+	rt_api_bind(&ctx, lfd_http, &a, sizeof(a));
+	rt_api_listen(&ctx, lfd_http, 8);
+
+	/* one second of the Amiga's day per real second */
+	for (t = 0; t < secs; t++) {
+		if (rnd(3) == 0)
+			act_start(A_WEB_OUT);
+		if (rnd(20) == 0)
+			act_start(A_SSH_IN);
+		if (rnd(4) == 0)
+			act_start(A_HTTP_IN);
+		if (rnd(40) == 0)
+			act_start(A_GAME);
+		if (rnd(2) == 0)
+			one_shot((int)rnd(3));
+		if (rnd(5) == 0)
+			one_shot(3);
+		if (rnd(15) == 0)
+			one_shot(4);
+		for (i = 0; i < 32; i++)
+			if (acts[i].fd)
+				act_step(&acts[i]);
+		run(1000);
+		if (t % 30 == 0)
+			printf("%d s\n", t);
+		usleep(1000000 - 20000);
+	}
+	return 0;
+}

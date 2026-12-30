@@ -637,7 +637,8 @@ at the bottom takes the rest. IPv4 and IPv6 each have their own rules,
 outbound and inbound, and their own two defaults.
 
 ```
-zone Lab eth0.20,eth0.30 log=all            # interfaces; all others are the zone Amiga
+zone Home eth0 in=allow                     # trust the home network
+zone Lab eth0.20,eth0.30 log=all            # interfaces; all others are the zone Other
 policy ipv4 out allow name="Web" program=IBrowse,AWeb* proto=tcp port=http,https
 policy ipv4 out deny name="No telemetry" address=203.0.113.0/24,198.51.100.7 log=all
 policy ipv4 in allow name="FTP from the lab" zone=Lab program=ftpd proto=tcp port=21
@@ -652,7 +653,7 @@ anything):
 | field | |
 |---|---|
 | `program=` | the program that made the socket, without its path; `*` and `?`, case does not matter, `,` between several |
-| `zone=` | the zone of the interface: the one the packet came in on, or, going out, the one the route leaves by |
+| `zone=` | the zone of the interface: the one the packet came in on, or, going out, the one the route leaves by; `Other` is the interfaces in no zone |
 | `address=` | the other end: addresses, prefixes `A/N`, ranges `A-B`, `,` between them |
 | `proto=` | `tcp`, `udp` or `icmp` (`icmpv6` on IPv6) |
 | `port=` | going out the remote port, coming in our own: `80`, `8000-8080`, or a service name (`ftp ssh telnet smtp dns http pop3 ntp imap https submission imaps pop3s irc mdns`); needs `proto=tcp` or `udp` |
@@ -695,7 +696,7 @@ Riptide POLICY APPS                    # yours, then the built-in ones
 Riptide POLICY APP Games               # removes it
 ```
 
-In RiptidePrefs they're on the Apps page under Security. The rule
+In RiptidePrefs they're on the Firewall's Apps page. The rule
 window's **»** buttons beside Zone and Apps list the zones and apps
 there are: pick one and it goes into the field (apps are added, so you
 can pick several).
@@ -703,19 +704,78 @@ can pick several).
 The action is `allow`, `deny` or `drop`. Going out, deny fails the
 `connect()` or `sendto()` with `EACCES` and drop with `ETIMEDOUT` (TCP;
 UDP gets `EACCES` too), and nothing is sent. Coming in, deny answers a
-connection with a reset (and a datagram to a closed port still gets its
-"port unreachable"), drop answers nothing.
+connection with a reset (a datagram with a "port unreachable"), drop
+answers nothing. That goes for ports nothing listens on as well: a probe
+of a closed port is decided and logged like anything else, so the log
+shows who is knocking.
 
-It is stateful, but without a connection table, so it costs nothing per
-packet. A TCP connection is checked once, at its `connect()` or at the
-SYN that reaches a listening socket; after that it is never looked at
-again. A UDP socket is checked at the first datagram to a new address
-going out, or from a new address coming in. Replies to what a socket sent
-come in without a check. The Amiga talking to itself (loopback, its own
-addresses) and Riptide's own sockets (DHCP, DNS, NTP, mDNS) are never
-checked. Echo requests are inbound `proto=icmp` traffic with no program.
-With an inbound default of `drop`, closed ports say nothing either: no
-reset, no "port unreachable", so a port scan sees nothing at all.
+It is stateful. A TCP connection is checked once, at its `connect()` or
+at the SYN that reaches a listening socket. A UDP socket is checked at
+the first datagram to a new address going out, or from a new address
+coming in. Replies to what a socket sent come in without a check. The
+Amiga talking to itself (loopback, its own addresses) and Riptide's own
+sockets (DHCP, DNS, NTP, mDNS) are never checked. Echo requests are
+inbound `proto=icmp` traffic with no program. With an inbound default of
+`drop` (the family's, or the zone's `in=drop` for its interfaces),
+closed ports say nothing either: no reset, no "port unreachable", so a
+port scan sees nothing at all.
+
+#### The session table
+
+While the policy is on, Riptide keeps a table of every TCP connection
+and UDP conversation it allowed, the way a commercial firewall keeps its
+session (connection tracking) table: the 5-tuple, the program, the rule
+and app that let it through, the zones on both sides, when it started
+and the bytes and packets each way. Each session gets a number, so its
+start, interim and end entries can be put together later.
+
+- **TCP** is a session from the end of its handshake to its close. The
+  end says why, with the same words Palo Alto uses:
+  [`tcp-fin`, `tcp-rst-from-peer`, `tcp-rst-from-client`](https://docs.paloaltonetworks.com/pan-os/10-1/pan-os-web-interface-help/monitor/monitor-logs/log-types-and-severity-levels/traffic-logs)
+  (here `tcp-rst-from-amiga`), `aged-out`, plus `timeout` when the other
+  side stopped answering and `policy` (below).
+- **UDP** has no end of its own, so a conversation (one socket and one
+  peer) ends when it's been quiet for `udp-idle` seconds (60 by default;
+  DNS after 10) or when its socket closes. FortiGate waits
+  [180 s](https://community.fortinet.com/t5/FortiGate/Technical-Tip-Unexpected-Behavior-of-UDP-Session-Duration-in/ta-p/409528),
+  [Palo Alto 30 s](https://docs.paloaltonetworks.com/pan-os/10-1/pan-os-web-interface-help/device/device-setup-session/session-timeouts);
+  on a workstation a minute is plenty. Broadcasts and multicast aren't
+  conversations and aren't kept.
+- **Interim entries.** A session that runs for hours would otherwise say
+  nothing until it ends. Every `interim` seconds (300 by default, 0 for
+  none) a long session logs how far it has got: its totals so far and the
+  bytes since its last entry, like FortiGate's
+  [long-live-session-stat](https://docs.fortinet.com/document/fortigate/7.4.3/administration-guide/285753)
+  (every 2 minutes there). A log server can then chart traffic as it
+  happens and not only when a download finishes.
+- **Rule changes apply to what's already open.** Change a rule, a zone
+  or an app and every session is matched again within a second, as a
+  firewall rematches its sessions after a commit. A TCP connection the
+  policy no longer allows is reset (the program gets `ECONNRESET`) and a
+  UDP conversation ends; either logs `reason=policy`. The ones still
+  allowed carry on, under the rule that decides them now. A UDP socket's
+  next datagram is checked again too.
+
+```
+policy sessions interim=600 udp-idle=120
+Riptide POLICY SESSIONS
+```
+
+```
+sessions: 3 of 128 (interim every 600 s, UDP idle 120 s)
+#41 TCP out 10.0.0.15:49152 -> 93.184.216.34:443 IBrowse "Web" Home 312s sent 18311 received 2204811
+#43 TCP in  10.0.0.15:21 <- 10.0.0.7:51003 ftpd "FTP from the lab" Lab 4s sent 512 received 88
+#44 UDP out 10.0.0.15:5000 -> 203.0.113.12:27015 quake "Games" Home 90s sent 14402 received 51230
+```
+
+It holds 128 sessions (about 22 KB, taken when the policy first needs it);
+when it's full the UDP conversation quiet the longest makes room, and a
+new TCP connection that still finds no room isn't kept (`Riptide POLICY
+SESSIONS` counts those). Nothing is checked per packet: TCP's own
+counters are read when they're wanted, and a UDP conversation is found
+through a small hash, so the cost is a few instructions per datagram.
+A rule with `log=all` logs its sessions' start and end; the rest only
+show up in `Riptide POLICY SESSIONS`.
 
 At run time (`policy` or `zone` lines as in the file):
 
@@ -732,7 +792,8 @@ Riptide ZONE Lab eth0.20              # a zone (ZONE Lab alone removes it)
 ```
 
 ```
-policy: on, 3 rules, 1 zone besides Amiga
+policy: on, 3 rules, 2 zones besides Other
+zone Home eth0 in=allow
 zone Lab eth0.20,eth0.30
 IPv4 outbound:
   1 policy ipv4 out allow name="Web" program=IBrowse,AWeb* proto=tcp port=80,443  [hits 12]
@@ -744,7 +805,7 @@ IPv4 inbound:
 ...
 ```
 
-The log keeps 512 entries (56 KB, taken the first time something is
+The log keeps 384 entries (64 KB, taken the first time something is
 logged), in local time once the clock is set (`+N s` since the start
 before that). The same thing again within 10 seconds is counted on the entry
 before ("and 3 more") and at most 50 new entries a second are written, so
@@ -753,7 +814,22 @@ a flood cannot fill it:
 ```
 2026-12-30 14:05:09 deny in "default" - ICMP 192.0.2.99:0 -> 10.0.0.15:0 eth0 (and 2 more)
 2026-12-30 14:05:17 deny out "No telemetry" Tracker TCP -> 203.0.113.5:443
+2026-12-30 14:06:02 allow out "Web" IBrowse TCP 10.0.0.15:49152 -> 93.184.216.34:443 eth0 #41 start
+2026-12-30 14:11:14 allow out "Web" IBrowse TCP 10.0.0.15:49152 -> 93.184.216.34:443 eth0 #41 end tcp-fin 312s, sent 18311, received 2204811
 ```
+
+Zones are how the firewall knows which networks you trust. Every
+interface is in exactly one: the zone you put it in, or `Other` if you
+didn't put it anywhere. A rule's `zone=` picks one, and a zone can have
+its own inbound default with `in=allow`, `in=deny` or `in=drop`. That
+comes before the family's default, for whatever no rule decides. So
+`zone Home eth0 in=allow` and `zone Public ppp0 in=drop`, with
+`policy ipv4 in default deny`, let the home network in, make the dial-up
+line invisible and turn away anything else, which is what Windows'
+Private and Public network profiles do. Going out, `in=` plays no part.
+`Riptide POLICY TEST in - 192.0.2.7 21/tcp ppp0` says "drop by zone
+Public's inbound default". (Older files said `zone=Amiga` for the
+interfaces in no zone; it still works and means `Other`.)
 
 A zone can say what its traffic logs: `zone Lab eth0.20 log=all` logs
 everything coming in or going out through the lab VLAN, `log=off`
@@ -765,7 +841,7 @@ closely without a `log=all` on every rule.
 
 The log above lives in memory and goes at a reboot. It can go to a file
 and to a syslog server as well, each entry on one line as `key=value`
-pairs, the way firewalls hand their logs to a SIEM:
+pairs, the way firewalls hand their traffic logs to a SIEM:
 
 ```
 policy logfile Work:Logs/policy.log size=64 keep=3
@@ -773,12 +849,34 @@ policy syslog 192.168.1.10 facility=local4
 ```
 
 ```
-2026-12-30T14:05:17+10:00 action=deny dir=out rule="No telemetry" family=ipv4 proto=TCP src=- dst=203.0.113.5 dport=443 if=eth0 zone=Amiga program=Tracker count=1
+2026-12-30T14:05:17+10:00 event=deny action=deny dir=out rule="No telemetry" app=web family=ipv4 proto=TCP src=- dst=203.0.113.5 dport=443 src_zone=Amiga dst_zone=Home if=eth0 program=Tracker count=1
+2026-12-30T14:11:14+10:00 event=end action=allow session_id=41 dir=out rule="Web" app=web family=ipv4 proto=TCP src=10.0.0.15 sport=49152 dst=93.184.216.34 dport=443 src_zone=Amiga dst_zone=Home if=eth0 program=IBrowse reason=tcp-fin duration=312 bytes_sent=18311 bytes_received=2204811 packets_sent=402 packets_received=1561 bytes_sent_delta=2100 bytes_received_delta=301277
 ```
 
-A connection going out is stopped before it has an address and port of
-its own, so it shows `src=-` and no `sport=`. `count` is the entry and its repeats within 10 seconds, so an entry is
-written 10 seconds after it happens. The file is written at most once a
+The fields follow what Palo Alto's
+[traffic log](https://docs.paloaltonetworks.com/pan-os/10-1/pan-os-web-interface-help/monitor/monitor-logs/log-types-and-severity-levels/traffic-logs),
+FortiGate's [traffic log](https://docs.fortinet.com/document/fortianalyzer/6.4.6/administration-guide/750342)
+and Juniper's [RT_FLOW](https://www.juniper.net/documentation/us/en/software/junos/flow-packet-processing/topics/topic-map/security-flow-based-session-for-srx-series-devices.html)
+messages carry, with names a log server can use as they are:
+
+| Field | What it is |
+|-------|------------|
+| `event` | `start`, `interim` or `end` for a session; `allow`, `deny` or `drop` for something decided alone (a ping, a refused connection) |
+| `action` | what the policy did |
+| `session_id` | the session's number (all its entries have the same one) |
+| `dir`, `rule`, `app` | in or out, the rule's name (`default` for none), the app: the rule's, else the built-in or own app its port is (`-` for none) |
+| `family`, `proto`, `src`, `sport`, `dst`, `dport` | the 5-tuple, as seen on the wire: `src` is whoever started it |
+| `src_zone`, `dst_zone`, `if` | the zones each side, `Amiga` for the machine itself, and the interface |
+| `program` | the Amiga program (`-` for none) |
+| `count` | a decided-alone entry and its repeats within 10 seconds |
+| `reason` | why a session ended (above) |
+| `duration`, `bytes_sent`, `bytes_received`, `packets_sent`, `packets_received` | so far (interim) or in all (end) |
+| `bytes_sent_delta`, `bytes_received_delta` | since its last entry: add them up to chart traffic over time |
+
+A connection going out that's refused is stopped before it has an
+address and port of its own, so it shows `src=-` and no `sport=`. An
+entry decided alone is written 10 seconds after it happens, with its
+repeats in `count`. The file is written at most once a
 second, in one go, outside the stack's lock. When it gets to `size=` KB
 (64 by default, 4 to 65536) it's renamed `.1`, the `.1` before it `.2`
 and so on, and the oldest past `keep=` (3 by default, 0 to 9) is deleted.
@@ -789,14 +887,23 @@ file. On a hard disk that's nothing to worry about; on a floppy, don't.
 Syslog goes over UDP to port 514 (or `ADDRESS:PORT`, `[IPV6]:PORT`) in
 the format of [RFC 5424](https://www.rfc-editor.org/rfc/rfc5424): the
 priority (the `local0`-`local7` facility, notice for what's refused,
-informational for the rest), the time, the host name, `Riptide`, then the
-same `key=value` message. rsyslog, syslog-ng, Graylog and the rest take
-it as it comes. UDP means an entry can get lost on a busy network; the
+informational for the rest), the time, the host name, `Riptide`, the
+event as the MSGID (`start`, `interim`, `end`, `allow`, `deny`, `drop`),
+then the same `key=value` message. rsyslog, syslog-ng, Graylog and the
+rest take it as it comes; Logstash's `kv` filter or an Elastic ingest
+pipeline splits it into fields. `tools/elk/` has a ready ELK
+(Elasticsearch, Logstash and Kibana in Docker) with a Kibana dashboard:
+sessions by app, bytes each way over time, zone to zone, the top
+destinations and what the firewall blocked. See its README. UDP means an entry can get lost on a busy network; the
 file doesn't. `policy logfile off` and `policy syslog off` stop them, and
 `Riptide POLICY` shows where the log goes. RiptidePrefs has both on the
-Security log page.
+Firewall's Log page.
 
-In RiptidePrefs the rules are on the Security rules page, in columns the
+RiptidePrefs keeps all of this under its own Firewall heading, below
+the Settings pages: Policy (the four defaults), Rules, Zones, Apps and
+Log.
+
+The rules are on the Rules page, in columns the
 way a firewall's policy view shows them: number, name, type (family and
 direction), source, source port or program, destination, destination
 port or program, action and options. On a narrow screen it's just
@@ -806,7 +913,7 @@ Edit... open the rule in a window of its own: General, Source,
 Destination, then Service and action, with the Amiga's own side greyed
 out for the direction you pick. Return is OK, Esc is Cancel. The four
 defaults sit at the bottom, in italics; Edit... on one takes you to the
-Security policy page, where they're set.
+Policy page, where they're set.
 
 `Riptide RESTART` reads the rules, zones, `policy on|off` and the log's
 file and syslog server from the file again (`Riptide POLICY OFF` lasts

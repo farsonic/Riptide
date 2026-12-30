@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include "tcp.h"
+#include "rt/rt_policy.h"
 
 static void tcp_write_timer(void *arg);
 static void tcp_delack_timer(void *arg);
@@ -176,6 +177,7 @@ void tcp_write_err(struct tcp_sock *tp)
 	int err = tp->err_soft ? tp->err_soft : RT_ETIMEDOUT;
 
 	rt_tcpstat.TCPAbortOnTimeout++;
+	tp->sess_why = RT_SESS_TIMEOUT;
 	tcp_write_queue_purge(tp);
 	tcp_done(tp);
 	tcp_sock_error(tp, err);
