@@ -35,23 +35,23 @@ const struct rp_page rp_pages[RP_NPAGES] = {
 	  "Names and their addresses that need no name server: the hosts file." },
 	{ "Time", "Time", "Zone: auto or +10:00. No servers: from DHCP",
 	  "Setting the clock from the network, the time zone, and answering to amiga.local." },
-	{ "Security policy", "Security policy", "Rules come first; these take the rest",
-	  "The defaults of the security policy (the host firewall): what happens to a connection no rule "
-	  "decides, going out and coming in, for IPv4 and IPv6." },
-	{ "Security rules", "Security rules", "From the top: the first match decides",
-	  "Which programs may connect where, and who may connect to the Amiga. Riptide reads the rules from "
-	  "the top and the first one that matches decides; the defaults take the rest." },
-	{ "Security zones", "Zones", "NAME IF,IF... e.g. Lab eth0.20",
-	  "Interfaces grouped under a name, for rules that are only for one network. Every interface not in "
-	  "a zone is in the zone Amiga." },
-	{ "Security apps", "Apps", "NAME tcp/80,443 udp/53 icmp",
-	  "Your own apps for the rules: a name for a set of protocols and ports, e.g. a game's. "
-	  "web, dns, mail and the other common ones are built in." },
-	{ "Security log", "Security log", "Empty: the log stays in Riptide POLICY LOG",
-	  "Where the security policy's log goes besides memory: a file that starts afresh when it gets big, "
-	  "and a syslog server." },
 	{ "TCP", "TCP", "Empty or Default: Riptide's built-in value",
 	  "How quickly Riptide acknowledges data, and whether it uses ECN." },
+	{ "Firewall: Policy", "Policy", "Rules come first; these take the rest",
+	  "The firewall's defaults: what happens to a connection no rule "
+	  "decides, going out and coming in, for IPv4 and IPv6." },
+	{ "Firewall: Rules", "Rules", "From the top: the first match decides",
+	  "Which programs may connect where, and who may connect to the Amiga. Riptide reads the rules from "
+	  "the top and the first one that matches decides; the defaults take the rest." },
+	{ "Firewall: Zones", "Zones", "NAME IF,IF... e.g. Lab eth0.20",
+	  "Interfaces grouped under a name, for rules that are only for one network. Every interface not in "
+	  "a zone is in the zone Other. A zone can have its own inbound default: trust Home, drop Public." },
+	{ "Firewall: Apps", "Apps", "NAME tcp/80,443 udp/53 icmp",
+	  "Your own apps for the rules: a name for a set of protocols and ports, e.g. a game's. "
+	  "web, dns, mail and the other common ones are built in." },
+	{ "Firewall: Log", "Log", "Empty: the log stays in Riptide POLICY LOG",
+	  "Where the security policy's log goes besides memory: a file that starts afresh when it gets big, "
+	  "and a syslog server." },
 	{ "Advanced: Connecting", "Connecting", "Empty or Default: Riptide's built-in value",
 	  "Fast Open, and how long and how often Riptide tries to reach a server." },
 	{ "Advanced: Ports", "Ports", "Empty or Default: Riptide's built-in value",
@@ -848,6 +848,8 @@ static const char *const cy_pact[] = { "Allow", "Deny", "Drop", NULL };
 static const char *const cy_pproto[] = { "Any", "TCP", "UDP", "ICMP", NULL };
 static const char *const cy_plog[] = { "As zone", "Denied", "Off", "All", NULL };
 static const char *const cy_zlog[] = { "Denied", "Off", "All", NULL };
+static const char *const cy_zin[] = { "As policy", "Allow", "Deny", "Drop", NULL };
+static const char *const zin_word[] = { "", "allow", "deny", "drop" };
 static const char *const cy_pstate[] = { "Yes", "No", NULL };
 static const char *const pfam_word[] = { "ipv4", "ipv6" };
 static const char *const pdir_word[] = { "out", "in" };
@@ -979,6 +981,8 @@ const struct rp_lfield rp_lfields[] = {
 	  "The zone's name for the rules, e.g. Lab or Home: letters, digits, - and _." },
 	{ P_ZONE, LF_STR, 0, 63, 0, 0, "_Interfaces", NULL,
 	  "Its interfaces, commas between: eth0.20,eth0.30; eth1* takes eth1 and its VLANs." },
+	{ P_ZONE, LF_CYCLE, 0, 0, 0, 0, "In_bound", cy_zin,
+	  "What comes in from its interfaces that no rule decides. As policy: the Policy page's inbound default." },
 	{ P_ZONE, LF_CYCLE, LF_SAMEROW, 0, 0, 0, "_Log", cy_zlog,
 	  "What its rules and the defaults log when they say nothing themselves: denials, nothing, or everything." },
 
@@ -1154,10 +1158,16 @@ static void pol_get(int page, const char *s, struct rp_lvals *v)
 			lf_set(v, LZ_NAME, w[0]);
 		if (n >= 2)
 			lf_set(v, LZ_IFS, w[1]);
-		v->cy[LZ_LOG] = 0;
-		if (n >= 3 && !rt_strncasecmp(w[2], "log=", 4))
-			v->cy[LZ_LOG] = lf_eq(w[2] + 4, "off") || lf_eq(w[2] + 4, "no") ? 1 :
-			                lf_eq(w[2] + 4, "all") || lf_eq(w[2] + 4, "on") ? 2 : 0;
+		v->cy[LZ_LOG] = v->cy[LZ_IN] = 0;
+		for (i = 2; i < n; i++) {
+			if (!rt_strncasecmp(w[i], "log=", 4))
+				v->cy[LZ_LOG] = lf_eq(w[i] + 4, "off") || lf_eq(w[i] + 4, "no") ? 1 :
+				                lf_eq(w[i] + 4, "all") || lf_eq(w[i] + 4, "on") ? 2 : 0;
+			else if (!rt_strncasecmp(w[i], "in=", 3))
+				for (k = 1; k < 4; k++)
+					if (lf_eq(w[i] + 3, zin_word[k]))
+						v->cy[LZ_IN] = k;
+		}
 		return;
 	}
 	for (i = 0; i < n; i++) {
@@ -1383,7 +1393,7 @@ static const char *pol_unknown(const struct rp_model *m, const struct rp_lvals *
 	char nmb[20];
 
 	lf_trim(v, fz, t, tl);
-	if (t[0] && !lf_eq(t, "any") && !lf_eq(t, "Amiga") && !rp_model_named(m, RP_LIST_ZONE, t, strlen(t)))
+	if (t[0] && !lf_eq(t, "any") && !lf_eq(t, "Other") && !lf_eq(t, "Amiga") && !rp_model_named(m, RP_LIST_ZONE, t, strlen(t)))
 		return "";
 	while (*s) {
 		size_t k = 0;
@@ -1682,9 +1692,9 @@ int rp_lform_put(int page, const struct rp_lvals *v, const struct rp_lnames *nm,
 				b[i] = ',';
 		rt_snprintf(entry, (size_t)len, "%s x", a);
 		if (!a[0] || !rp_valid_zone(entry))
-			return lf_bad(LZ_NAME, "enter a name of letters, digits, - and _ (not Amiga), up to 15", fi, err,
+			return lf_bad(LZ_NAME, "enter a name of letters, digits, - and _ (not Other), up to 15", fi, err,
 			              errlen);
-		rt_snprintf(entry, (size_t)len, "%s %s%s", a, b,
+		rt_snprintf(entry, (size_t)len, "%s %s%s%s%s", a, b, v->cy[LZ_IN] ? " in=" : "", zin_word[v->cy[LZ_IN]],
 		            v->cy[LZ_LOG] == 1 ? " log=off" : v->cy[LZ_LOG] == 2 ? " log=all" : "");
 		if (!b[0] || !rp_valid_zone(entry))
 			return lf_bad(LZ_IFS, "enter interface names with commas between them, e.g. eth0.20,eth1", fi, err,
@@ -1888,6 +1898,8 @@ void rp_list_row(int page, const char *entry, const struct rp_lnames *nm, char *
 		lf_add(buf, len, &n, "%s: %s", v.tx[LAP_NAME], v.tx[LAP_PORTS]);
 	} else if (page == P_ZONE) {
 		lf_add(buf, len, &n, "%s: %s", v.tx[LZ_NAME], v.tx[LZ_IFS]);
+		if (v.cy[LZ_IN])
+			lf_add(buf, len, &n, ", inbound %s%s", zin_word[v.cy[LZ_IN]], "");
 		if (v.cy[LZ_LOG])
 			lf_add(buf, len, &n, v.cy[LZ_LOG] == 1 ? ", no log%s%s" : ", log all%s%s", "", "");
 	} else {
@@ -1936,7 +1948,7 @@ int rp_pick_rows(const struct rp_model *m, int field, char (*rows)[RP_PICKLEN], 
 		if (n < max)
 			rt_strlcpy(rows[n++], "Any (every interface)", RP_PICKLEN);
 		if (n < max)
-			rt_strlcpy(rows[n++], "Amiga (the interfaces in no zone)", RP_PICKLEN);
+			rt_strlcpy(rows[n++], "Other (the interfaces in no zone)", RP_PICKLEN);
 		for (i = 0; i < RP_NZONE && m->zone[i][0] && n < max; i++)
 			pick_entry(rows[n++], m->zone[i]);
 		return n;
@@ -1996,7 +2008,7 @@ const char *rp_lform_note(int page)
 	case P_NEIGH: return "Up to 8 neighbours";
 	case P_ADDR6: return "Up to 8 addresses; the routers' ones come by themselves";
 	case P_PRULE: return "Up to 32 rules; drag them into order";
-	case P_ZONE:  return "Up to 8 zones; interfaces in none are in the zone Amiga";
+	case P_ZONE:  return "Up to 8 zones; interfaces in none are in the zone Other";
 	case P_APP:   return "Up to 16 apps; web, dns, mail and others are built in";
 	}
 	return rp_pages[page].note;

@@ -1759,7 +1759,7 @@ static void test_policy_apps(void)
 		int n;
 		CHECK(rp_conf_load(&c, conf, strlen(conf)) == 0);
 		n = rp_pick_rows(&c.cur, LP_DZONE, rows, RP_PICKMAX);
-		CHECK(n == 3 && !strcmp(rows[0], "Any (every interface)") && !strncmp(rows[1], "Amiga (", 7) &&
+		CHECK(n == 3 && !strcmp(rows[0], "Any (every interface)") && !strncmp(rows[1], "Other (", 7) &&
 		      !strcmp(rows[2], "Lab (eth0.20)"));
 		n = rp_pick_rows(&c.cur, LP_APP, rows, RP_PICKMAX);
 		CHECK((n == 1 + RT_POL_NBUILTIN && !strcmp(rows[0], "Games (tcp/27015 udp/27015-27030,3478)") &&
@@ -1903,6 +1903,29 @@ static void test_policy(void)
 	strcpy(v.tx[LZ_NAME], "Amiga");
 	strcpy(v.tx[LZ_IFS], "eth0");
 	CHECK(rp_lform_put(P_ZONE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) < 0 && fi == LZ_NAME);
+	strcpy(v.tx[LZ_NAME], "other");
+	CHECK(rp_lform_put(P_ZONE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) < 0 && fi == LZ_NAME);
+	/* a zone's own inbound default */
+	strcpy(v.tx[LZ_NAME], "Public");
+	v.cy[LZ_IN] = 3;
+	v.cy[LZ_LOG] = 2;
+	CHECK(rp_lform_put(P_ZONE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) == 0 &&
+	      !strcmp(out, "Public eth0 in=drop log=all"));
+	CHECK(pol_round(P_ZONE, "Home eth0 in=allow") && pol_round(P_ZONE, "Public ppp0 in=deny log=off"));
+	CHECK(rp_valid_zone("Home eth0 log=all in=allow") && !rp_valid_zone("Home eth0 in=maybe") &&
+	      !rp_valid_zone("Home eth0 in=deny in=drop") && !rp_valid_zone("Home eth0 log=all log=off"));
+	rp_list_row(P_ZONE, "Public ppp0 in=drop", &nm_eth0, row, sizeof(row));
+	CHECK(!strcmp(row, "Public: ppp0, inbound drop") || (fprintf(stderr, "%s\n", row), 0));
+	CHECK(rp_valid_policy("ipv4 in deny zone=Other") && rp_valid_policy("ipv4 in deny zone=Amiga"));
+	v.cy[LZ_IN] = v.cy[LZ_LOG] = 0;
+	{
+		static const char zc[] = "zone Public ppp0 in=drop log=all\nzone Home eth0 log=off in=allow\n";
+		static struct rp_conf zcf;
+		roundtrip("zone in=", zc);
+		CHECK(rp_conf_load(&zcf, zc, strlen(zc)) == 0 && rp_list_count(&zcf, RP_LIST_ZONE) == 2 &&
+		      !strcmp(rp_list_get(&zcf, RP_LIST_ZONE, 1), "Home eth0 log=off in=allow"));
+		rp_conf_free(&zcf);
+	}
 	strcpy(v.tx[LZ_NAME], "Lab");
 	strcpy(v.tx[LZ_IFS], "eth0.20 eth0.30");
 	CHECK(rp_lform_put(P_ZONE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) == 0 &&

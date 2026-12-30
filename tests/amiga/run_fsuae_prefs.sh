@@ -190,6 +190,8 @@ typ pool.ntp.org
 key Return
 key m
 settle 08-time-edited
+key p
+settle 09-tcp
 # Security policy: IPv4 inbound denied by default
 key p
 settle 08a-security
@@ -204,6 +206,13 @@ key Return d
 settle 08d-secrules-added
 key p
 settle 08e-seczones
+# Apps: Games
+key p
+settle 08e2-secapps
+key l
+typ 'Games tcp/27015'
+key Return d
+settle 08e3-secapps-added
 # Security log: a file
 key p
 settle 08f-seclog
@@ -211,8 +220,6 @@ key e
 typ RAM:policy.log
 key Return
 settle 08g-seclog-edited
-key p
-settle 09-tcp
 # Advanced: Connecting: Fast Open on
 key p
 settle 09a-adv-connecting
@@ -300,6 +307,7 @@ sysctl net.inet.tcp.connect_timeout=15
 sysctl net.inet.tcp.keepalive_all=120
 sysctl net.inet.tcp.cc=ledbat
 sysctl net.inet.tcp.bg_programs=AmiFTP,wget
+policy app Games tcp/27015
 policy ipv4 in default deny
 policy logfile RAM:policy.log
 policy ipv4 in allow proto=tcp port=22

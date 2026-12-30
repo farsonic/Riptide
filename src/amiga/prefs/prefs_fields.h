@@ -18,17 +18,18 @@
 
 enum {
 	P_IFACE, P_ADDR, P_ALIAS, P_VLAN, P_ROUTE, P_IP6, P_ADDR6, P_NAMES, P_HOST, P_TIME,
-	P_SEC, P_PRULE, P_ZONE,     /* the security policy: defaults, rules, zones */
+	P_TCP,
+	P_SEC, P_PRULE, P_ZONE,     /* Firewall: the policy's defaults, rules, zones */
 	P_APP,                      /* its apps: named sets of ports */
 	P_PLOG,                     /* and where its log goes */
-	P_TCP,
 	P_CONN, P_PORTS, P_KA, P_BG, P_MEM, P_HE, P_QOS, P_QRULE, P_NEIGH, P_OTHER,
 	P_COUNTERS,                 /* Riptide's counts, no settings */
 	P_STATUS,                   /* live state, no settings (shown second) */
 	P_ABOUT,                    /* the program, its licence, support (shown first) */
 	RP_NPAGES
 };
-#define RP_FIRST_ADVANCED P_CONN    /* pages from here on are "Advanced" */
+#define RP_FIRST_FIREWALL P_SEC     /* pages from here on are "Firewall" */
+#define RP_FIRST_ADVANCED P_CONN    /* and from here on "Advanced" */
 
 struct rp_page {
 	const char *name;       /* "Advanced: Ports" (the GadTools cycle) */
@@ -157,7 +158,7 @@ enum {
 	LP_SZONE, LP_SADDR, LP_SAPP, LP_SPORT,                          /* Source */
 	LP_DZONE, LP_DADDR, LP_DAPP, LP_DPORT,                          /* Destination */
 	LP_APP, LP_PROTO, LP_ACT, LP_LOG,                               /* Service and action */
-	LZ_NAME, LZ_IFS, LZ_LOG,                                        /* Zones */
+	LZ_NAME, LZ_IFS, LZ_IN, LZ_LOG,                                 /* Zones */
 	LAP_NAME, LAP_PORTS,                                            /* Apps */
 	RP_NLFIELDS
 };

@@ -758,10 +758,13 @@ static void parse_line(struct rp_conf *c, struct rp_line *l, struct toks *tk)
 			if (route_entry(tk, e, sizeof(e)))
 				list_take(c->l_sroute, m->route[0], RP_NROUTE, RP_ROUTELEN, l, e);
 		}
-	} else if (eq(k, "zone") && (tk->n == 3 || tk->n == 4)) {
+	} else if (eq(k, "zone") && tk->n >= 3 && tk->n <= 5) {
 		char e[RP_ZONELEN];
-		rt_snprintf(e, sizeof(e), "%s %s%s%s", tk->t[1], tk->t[2], tk->n == 4 ? " " : "", tk->n == 4 ? tk->t[3] : "");
-		if (rp_valid_zone(e))
+		int j;
+		size_t n = (size_t)rt_snprintf(e, sizeof(e), "%s %s", tk->t[1], tk->t[2]);
+		for (j = 3; j < tk->n && n < sizeof(e); j++)
+			n += (size_t)rt_snprintf(e + n, sizeof(e) - n, " %s", tk->t[j]);
+		if (n < sizeof(e) && rp_valid_zone(e))
 			list_take(c->l_zone, m->zone[0], RP_NZONE, RP_ZONELEN, l, e);
 	} else if (eq(k, "policy") && tk->n >= 4 && eq(tk->t[1], "app")) {
 		char e[RP_APPLEN];
@@ -3046,12 +3049,13 @@ int rp_pol_words(const char *s, char (*w)[RP_POLLEN], int max)
 	}
 }
 
-/* a zone's name: letters, digits, - and _, not Amiga or any */
+/* a zone's name: letters, digits, - and _, not Other (the zone of the
+ * interfaces in none; Amiga in older files) or any */
 static int pol_zone_name(const char *s)
 {
 	size_t i, n = strlen(s);
 
-	if (!n || n > 15 || eq(s, "Amiga") || eq(s, "any"))
+	if (!n || n > 15 || eq(s, "Other") || eq(s, "Amiga") || eq(s, "any"))
 		return 0;
 	for (i = 0; i < n; i++)
 		if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') ||
@@ -3080,7 +3084,7 @@ static int pol_ports(const char *s);
 /* an app's name: as a zone's (any case, not "any") */
 static int pol_app_name(const char *s)
 {
-	return pol_zone_name(s) || eq(s, "Amiga");
+	return pol_zone_name(s) || eq(s, "Amiga") || eq(s, "Other");
 }
 
 /* app=: up to 4 names, commas between ("any": none) */
@@ -3162,14 +3166,20 @@ int rp_valid_app(const char *s)
 
 int rp_valid_zone(const char *s)
 {
-	char a[RP_ZONELEN], b[RP_ZONELEN], l[16], x[4];
+	char a[RP_ZONELEN], b[RP_ZONELEN], l[16];
+	int haslog = 0, hasin = 0;
 
 	if (strlen(s) >= RP_ZONELEN || !next_word(&s, a, sizeof(a)) || !next_word(&s, b, sizeof(b)))
 		return 0;
-	/* and its log=, if any */
-	if (next_word(&s, l, sizeof(l)) && (next_word(&s, x, sizeof(x)) || rt_strncasecmp(l, "log=", 4) ||
-	                                    pol_log(l + 4) < 0))
+	/* and its in= and log=, once each, in any order */
+	while (next_word(&s, l, sizeof(l))) {
+		if (!rt_strncasecmp(l, "log=", 4) && !haslog++ && pol_log(l + 4) >= 0)
+			continue;
+		if (!rt_strncasecmp(l, "in=", 3) && !hasin++ &&
+		    (eq(l + 3, "allow") || eq(l + 3, "deny") || eq(l + 3, "drop")))
+			continue;
 		return 0;
+	}
 	return pol_zone_name(a) && pol_if_list(b);
 }
 
@@ -3361,7 +3371,7 @@ int rp_valid_policy(const char *s)
 			if (!v[0] || strlen(v) > 47 || strchr(v, ' '))
 				return 0;
 		} else if (kl == 4 && !rt_strncasecmp(w[i], "zone", 4)) {
-			if (!eq(v, "any") && !eq(v, "Amiga") && !pol_zone_name(v))
+			if (!eq(v, "any") && !eq(v, "Other") && !eq(v, "Amiga") && !pol_zone_name(v))
 				return 0;
 		} else if ((kl == 7 && !rt_strncasecmp(w[i], "address", 7)) || (kl == 4 && !rt_strncasecmp(w[i], "addr", 4))) {
 			if (!pol_addrs(v6, v))

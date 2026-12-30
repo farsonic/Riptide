@@ -200,7 +200,7 @@ waitfor() {
 # STAGES="1 2 3": the boots to run (default all)
 want() { case " ${STAGES:-1 2 3} " in *" $1 "*) return 0;; esac; return 1; }
 # the pages' names, as the page list shows them
-pages="status interface address extra vlans routes ipv6 ipv6addrs names hosts time security secrules seczones secapps seclog tcp connecting ports keepalive background memory he qos qosrules neighbours other counters"
+pages="status interface address extra vlans routes ipv6 ipv6addrs names hosts time tcp security secrules seczones secapps seclog connecting ports keepalive background memory he qos qosrules neighbours other counters"
 
 # ---- 1: 640x480, 256 colours, light: the edits of run_fsuae_prefs.sh ----
 if want 1; then
@@ -210,6 +210,8 @@ DH0:C/tpubscreen RPTEST 640 480 8 0x8004 "DH0:C/RiptidePrefs PUBSCREEN=RPTEST PA
 Echo "rc $RC" >DH0:out/zz_1
 EOF
 settle a01-interface
+# the pointer out of the way: a help bubble under it takes the keys
+$ptr move 100 4 >/dev/null
 # the emulator can drop the very first key it is sent: a Shift alone
 # first (it does nothing on the Amiga), then the real keys
 key Shift_L
@@ -345,6 +347,8 @@ typ pool.ntp.org
 key Return
 key m
 settle a08-time-edited
+key p
+settle a09-tcp
 # Security policy: IPv4 inbound denied by default
 key p
 settle a08a-security
@@ -397,8 +401,6 @@ key e
 typ RAM:policy.log
 key Return
 settle a08l-seclog-edited
-key p
-settle a09-tcp
 # Connecting: Fast Open on
 key p
 settle a09a-connecting
@@ -502,9 +504,9 @@ sysctl net.inet.tcp.keepalive_all=120
 sysctl net.inet.tcp.cc=ledbat
 sysctl net.inet6.ip6.use_tempaddr=1
 sysctl net.inet.tcp.bg_programs=AmiFTP,wget
+policy app Games tcp/27015
 policy ipv4 in default deny
 policy logfile RAM:policy.log
-policy app Games tcp/27015
 policy ipv4 out deny name="Telnet" proto=tcp port=23 log=off
 policy ipv4 out allow name="SSH" proto=tcp port=22
 EOF
@@ -558,7 +560,7 @@ DH0:C/RiptidePrefs PAGE=3
 Echo "rc $RC" >DH0:out/zz_3h
 DH0:C/RiptidePrefs PAGE=23
 Echo "rc $RC" >DH0:out/zz_3i
-DH0:C/RiptidePrefs PAGE=11
+DH0:C/RiptidePrefs PAGE=Rules
 Echo "rc $RC" >DH0:out/zz_3i2
 DH0:C/RiptidePrefs PAGE=Routes
 Echo "rc $RC" >DH0:out/zz_3j

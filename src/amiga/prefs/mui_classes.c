@@ -127,7 +127,7 @@ static int nav_isz(void)
 /* the height of all rows with the headings, for a row height rh */
 static LONG nav_fullh(int rh, int hh)
 {
-	return 2 * hh + (LONG)RP_NPAGES * rh + 4;
+	return 3 * hh + (LONG)RP_NPAGES * rh + 4;
 }
 
 /* the window's other parts: title bar, head, buttons, status line, borders */
@@ -163,13 +163,14 @@ static int nav_pos(int page)
 }
 
 /* the top of row pos below the object's top ("Settings" heads the first
- * settings row, "Advanced" the first advanced page; scrolled: no headings,
+ * settings row, "Firewall" and "Advanced" their first pages; scrolled: no headings,
  * from top) */
 static LONG nav_rowy(const struct nav_data *d, int pos)
 {
 	if (d->scroll)
 		return (LONG)(pos - d->top) * nav_rowh();
-	return nav_headh() * ((pos >= NAV_LEAD) + (pos >= RP_FIRST_ADVANCED + NAV_LEAD)) + (LONG)pos * nav_rowh();
+	return nav_headh() * ((pos >= NAV_LEAD) + (pos >= RP_FIRST_FIREWALL + NAV_LEAD) +
+	                      (pos >= RP_FIRST_ADVANCED + NAV_LEAD)) + (LONG)pos * nav_rowh();
 }
 
 /* whether the rows fit the height the object got, and which are shown
@@ -244,6 +245,9 @@ static void nav_draw(struct nav_data *d, Object *obj)
 	if (nav_headh() && !d->scroll) {
 		theme_text(rp, x + 10, _mtop(obj) + nav_rowy(d, NAV_LEAD) - nav_headh() + (nav_headh() - fh) / 2 + 1,
 		           "Settings", tpen(T_DIM), 1);
+		theme_text(rp, x + 10,
+		           _mtop(obj) + nav_rowy(d, RP_FIRST_FIREWALL + NAV_LEAD) - nav_headh() + (nav_headh() - fh) / 2 + 1,
+		           "Firewall", tpen(T_DIM), 1);
 		theme_text(rp, x + 10,
 		           _mtop(obj) + nav_rowy(d, RP_FIRST_ADVANCED + NAV_LEAD) - nav_headh() + (nav_headh() - fh) / 2 + 1,
 		           "Advanced", tpen(T_DIM), 1);
