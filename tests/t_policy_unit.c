@@ -920,6 +920,11 @@ static void test_report(void)
 	CHECK(cmd("policy zero") == 0);
 	CHECK(cmd("policy report") == 0 && strstr(out, "Since policy zero, 0h 00m ago:") &&
 	      strstr(out, "0 allowed, 0 denied, 0 dropped") && strstr(out, "IPv4 connections no rule covers are let in:"));
+	/* IPv6 off: nothing comes in over it, so no warning about it */
+	CHECK(cfg("ipv6 on") == 0 && cmd("policy report") == 0 && strstr(out, "IPv6 connections no rule covers"));
+	CHECK(cfg("ipv6 off") == 0 && cmd("policy report") == 0 && !strstr(out, "IPv6 connections no rule covers") &&
+	      strstr(out, "IPv4 connections no rule covers"));
+	CHECK(cfg("ipv6 on") == 0);
 	CHECK(cfg("policy ipv4 out deny name=\"No spy\" program=spy") == 0);
 	CHECK(cfg("policy ipv4 out deny name=\"Spy port\" program=spy port=80") == 0);
 	CHECK(cfg("policy ipv4 out allow name=\"Unused\" program=nothing") == 0);

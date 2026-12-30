@@ -2191,6 +2191,18 @@ static u32 rep_rule(char *o, u32 len, u32 k, int num, const char *name, int acti
 	return cat(o, len, k, "\n");
 }
 
+
+/* IPv6 on an interface besides loopback ("ipv6 off": nothing comes in) */
+static int ip6_in_use(void)
+{
+	const struct rt_netif *n;
+
+	for (n = rt_netif_list(); n; n = n->next)
+		if (n->type != RT_IFT_LOOP && rt_ip6_ifenabled(n))
+			return 1;
+	return 0;
+}
+
 static void report(char *o, u32 len)
 {
 	struct rep_top progs[REP_TOP], to[REP_TOP], from[REP_TOP];
@@ -2281,7 +2293,7 @@ static void report(char *o, u32 len)
 		if (zones[j].in != ZONE_IN_UNSET)
 			n++;               /* zones with an inbound default of their own */
 	for (v = 0; v < 2; v++)
-		if (pol_on && defs[v][RT_POL_IN].action == RT_POL_ALLOW && !n) {
+		if (pol_on && defs[v][RT_POL_IN].action == RT_POL_ALLOW && !n && (!v || ip6_in_use())) {
 			k = cat(o, len, k, "  ! %s connections no rule covers are let in:\n"
 			                   "    fine behind a router; on an open network\n"
 			                   "    set the inbound default to deny.\n", v ? "IPv6" : "IPv4");
