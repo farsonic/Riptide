@@ -207,15 +207,17 @@ Riptide POLICY OFF|ON                    everything allowed / the policy
 
 ## 2. One-click upgrade
 
-**Status (0.43):** steps 3-5 are done. `rtupdate FILE=` checks the
-signature and checksum, unpacks with its own LHA reader and runs the
-installer (`src/apps/update`, `src/amiga/cmd/rtupdate.c`, tests `t_update`,
-`tests/amiga/run_vamos_rtupdate.sh` and `run_fsuae_rtupdate.sh`; a
-signature takes about 25 s on a 14 MHz 68020); `tools/sign-release.sh` and
-`SHA256SUMS` from mkpackage are the release side. Still open: steps 1-2
-(HTTPS on AmiSSL, about 3 days), the restart in step 6, and the
-RiptidePrefs button. The unpacker's -lh6-/-lh7- path is untested: nothing
-here writes those.
+**Status (0.43):** steps 1-5 are done. `rtupdate` (or `CHECK`) asks
+GitHub's release API over HTTPS through AmiSSL 6.x or 5.1+
+(`src/amiga/cmd/rt_https.c`, our own declarations in `amissl_lvos.txt`,
+checked against AmiSSL's SFD files by `tests/amiga/check_layouts.py`);
+`INSTALL` downloads the three files and goes on as `FILE=`: signature,
+checksum, own LHA reader, installer. The HTTP parts are portable
+(`src/apps/update/up_http.c`, `t_update`); the TLS run is
+`tests/amiga/run_fsuae_rtupdate_https.sh` (Kickstart 3.1.4, both AmiSSL
+versions, a test CA, refused names, CAs and redirects). Still open: the
+restart in step 6, a progress percentage, and the RiptidePrefs button.
+The unpacker's -lh6-/-lh7- path is untested: nothing here writes those.
 
 ### What it is
 

@@ -200,7 +200,11 @@ gives an A2065 Ethernet card with a NAT backend for Riptide; keep
 ## 5. Rules
 
 * Never commit or package Kickstart ROMs, Workbench disks, Picasso96, the
-  MUI SDK or libraries, or other third-party binaries.
+  MUI SDK or libraries, AmiSSL, or other third-party binaries.
+* No AmiSSL headers or code (Apache-2.0) in Riptide: the calls are our own
+  declarations in `src/amiga/cmd/amissl_lvos.txt`, checked against
+  AmiSSL's SFD files (`AMISSL6_SFD=... AMISSL5_SFD=... python3
+  tests/amiga/check_layouts.py`).
 * Downloaded archives are untrusted: unpack each into its own directory.
 * Commits stay focused, with messages that say why; upstream review
   follows UPSTREAM.md.

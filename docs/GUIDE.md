@@ -49,7 +49,7 @@ in when you want to know what a button does or how to set something up.
 | `nc`, `ftp`, `speedtest` | Talk to other machines, move files, see how fast you are. |
 | `sysctl`, `hostname` | Fine tuning and naming. |
 | `rtdiag`, `rtcheck` | Gather a bug report; check the stack is alive. |
-| `rtupdate` | Check a new release is really mine, then install it. |
+| `rtupdate` | Ask GitHub for a newer Riptide, check it's really mine, install it. |
 | Docs and SDK | The full reference (`AMIGA.md`) and everything a programmer needs. |
 
 If you want the full technical reference, every keyword and every option,
@@ -101,20 +101,40 @@ something has crept in after it, and the programs are replaced. Only the
 Expert level offers to replace your settings, and even then the old file
 is kept as `riptide.conf.bak`.
 
-Or let `rtupdate` do it. Download the `.lha`, `SHA256SUMS` and
-`SHA256SUMS.sig` from the release page into one drawer, then:
+Or let `rtupdate` do it. With [AmiSSL](https://github.com/jens-maus/amissl)
+installed (5.1 or later; most of us have it for a browser or mail
+already), it asks GitHub for you:
+
+```
+1> rtupdate
+Asking GitHub (AmiSSL 6)...
+Riptide 0.44 is out; this is 0.43.
+"rtupdate INSTALL" downloads, checks and installs it.
+1> rtupdate INSTALL
+```
+
+`INSTALL` downloads the archive, its `SHA256SUMS` and `SHA256SUMS.sig`,
+checks the signature (made with a key of mine that never goes near
+GitHub, so a swapped download won't pass), checks the checksum, unpacks
+the archive itself and runs the installer for you. Nothing is installed
+until everything matches. The connection to GitHub is checked properly
+too (certificate, host name, TLS 1.2 or later), but that only keeps the
+download private and tidy; the signature is what decides.
+
+It's not quick on a stock A1200. Every HTTPS connection starts with a
+handshake that's heavy on maths, there are seven of them, and the
+signature check is another 25 seconds: on a 14 MHz 68020 an `INSTALL`
+takes four or five minutes. An accelerator makes a big difference. The certificates have dates, so if the clock is way off you'll
+get "not yet valid": `Riptide NTP SYNC` fixes that.
+
+No AmiSSL? Download the `.lha`, `SHA256SUMS` and `SHA256SUMS.sig` from
+the release page into one drawer and point rtupdate at it:
 
 ```
 1> rtupdate FILE=RAM:riptide-0.43.lha
 ```
 
-It checks the signature (made with a key of mine that never goes near
-GitHub, so a swapped download won't pass), checks the checksum, unpacks
-the archive itself and runs the installer for you. Nothing is written
-until everything matches. Give a stock A1200 about 25 seconds for the
-signature; it's maths-heavy, and that's the slow bit. When it's done,
-restart Riptide or reboot. One day `rtupdate CHECK` will ask GitHub for
-you; that needs AmiSSL, so for now it just tells you where to look.
+Same checks, same install. When it's done, restart Riptide or reboot.
 
 ## Uninstalling
 

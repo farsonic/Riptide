@@ -2708,14 +2708,55 @@ debug ring (64 KB, 256 KB with `-v`); on a machine with Chip RAM only use
 ### rtupdate: install a newer release, checked
 
 ```
-rtupdate FILE=RAM:riptide-0.43.lha          ; check, unpack and run the installer
+rtupdate                                    ; is there a newer Riptide? (AmiSSL)
+rtupdate INSTALL                            ; download, check, unpack, install it
+rtupdate FILE=RAM:riptide-0.43.lha          ; the same for an archive you have
 rtupdate FILE=RAM:riptide-0.43.lha CHECKONLY ; only check it
-rtupdate CHECK                              ; where to download
 ```
 
+`rtupdate [CHECK] [URL=U]`,
+`rtupdate INSTALL [DIR=D] [TO=DIR] [CHECKONLY] [NOINSTALL] [URL=U]`,
 `rtupdate FILE=ARCHIVE [SUMS=FILE] [SIG=FILE] [TO=DIR] [CHECKONLY] [NOINSTALL] [NOSIG]`.
-Download three files from the release page into one drawer: the `.lha`,
-`SHA256SUMS` and `SHA256SUMS.sig`. Then rtupdate:
+
+**Asking GitHub.** `rtupdate` on its own (or `CHECK`) asks GitHub's
+release API for the latest Riptide and compares it with the one you're
+running. It needs [AmiSSL](https://github.com/jens-maus/amissl) 5.1 or
+later (6.x is tried first, then 5.x), installed the usual way with its
+`AmiSSL:` assign. Without it, rtupdate says so and prints the release page
+to fetch the files by hand. The return code is for scripts: 0 up to date,
+5 (WARN) a newer one is out, 20 it couldn't ask.
+
+The connection is checked properly: TLS 1.2 or later, the server's
+certificate against AmiSSL's root certificates (`AmiSSL:Certs`, plus your
+own in `AmiSSL:UserCerts`), the host name against the certificate.
+Redirects are followed only to other `https://` addresses, five at most,
+each checked the same way. A minute without data and it gives up; Ctrl-C
+stops it. Certificates have dates, so the Amiga's clock has to be roughly
+right: if rtupdate says a certificate "is not yet valid" or has expired,
+`Riptide NTP SYNC` sets the clock from the network.
+
+`INSTALL` downloads the release's `riptide-X.lha`, `SHA256SUMS` and
+`SHA256SUMS.sig` into `DIR` (default `T:Riptide-download`) and carries on
+as `FILE=` does below. HTTPS only gets the files here safely; whether
+they're installed is still up to the signature, so a download is never
+installed on its checksum alone (`NOSIG` doesn't apply). `URL=` asks
+another server the same question, a mirror for example; the files still
+need my signature.
+
+TLS is the slow part on a stock machine: every connection starts with a
+handshake full of big-number maths. On an A1200's 14 MHz 68020 (FS-UAE) a
+whole `INSTALL` (seven connections, counting GitHub's redirects to its
+download host, then the signature check) took four and a half minutes. A
+68030 at 50 MHz or a 68060 is much quicker. rtupdate runs
+AmiSSL on a 128 KB stack of its own, so the Shell's stack size doesn't
+matter. Memory: AmiSSL's library is about 4 MB, and the download plus
+the unpacked copy another 3.5 MB in `T:`, which is RAM on most systems.
+On an 8 MB machine put them on a hard drive:
+`rtupdate INSTALL DIR=Work:dl TO=Work:upd`.
+
+**Checking a release.** For `FILE=`, download three files from the
+release page into one drawer: the `.lha`, `SHA256SUMS` and
+`SHA256SUMS.sig`. Then rtupdate (and `INSTALL` after its downloads):
 
 1. checks `SHA256SUMS.sig`, an [Ed25519](https://www.rfc-editor.org/rfc/rfc8032)
    signature made with my release key, which never goes near GitHub. Its
@@ -2732,15 +2773,10 @@ Download three files from the release page into one drawer: the `.lha`,
 
 If anything doesn't match, it stops before writing a file and says why.
 `CHECKONLY` stops after step 2, `NOINSTALL` after step 3. `NOSIG` installs
-on the checksum alone. A build without a release key needs it: there's
-nothing to check the signature with, and rtupdate warns you. The
-signature check is the slow part, all 64-bit sums: about 25 seconds on
-an A1200's 14 MHz 68020 (measured in FS-UAE). A 68060 should need a few
-seconds.
-
-`rtupdate CHECK` would ask GitHub whether there's something newer, but
-that needs HTTPS through AmiSSL, which isn't in yet; for now it prints the
-release page.
+a file you downloaded yourself on the checksum alone. A build without a
+release key needs it: there's nothing to check the signature with, and
+rtupdate warns you. The signature check is all 64-bit sums: about 25
+seconds on a 14 MHz 68020 (FS-UAE). A 68060 should need a few seconds.
 
 ## Interfaces for tools
 

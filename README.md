@@ -110,3 +110,6 @@ hooks, and the MiamiDx-private
 Licence: GPL-2.0-only. MiamiDx is © Nordic Global Inc.; this repository
 contains none of its code or SDK files. `speedtest` follows the behaviour
 of speedtest-cli by Matt Martz (Apache-2.0) but contains none of its code.
+`rtupdate` uses [AmiSSL](https://github.com/jens-maus/amissl) (Apache-2.0)
+at run time when it's installed; Riptide ships none of it, and its calls
+are declared from AmiSSL's documented interface, not its headers.

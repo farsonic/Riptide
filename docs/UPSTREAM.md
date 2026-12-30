@@ -105,6 +105,7 @@ otherwise; tests under `tests`.
 | 8781 | PREF64 in router advertisements | nd6.c, ip6_if.c | t_ip6_unit | full (host) | used for DNS server order; RFC 9872 and CLAT (RFC 6877) not done |
 | 10055 | UDP ECN socket options | inet.c, socket_api.c | t_udp_recvctl | full | IP_RECVTOS, IPV6_RECVTCLASS, IPV6_RECVPKTINFO, IP_RECVDSTADDR in recvmsg() |
 | 8032, 180-4 | Ed25519, SHA-2 (rtupdate) | src/apps/update | t_update, run_fsuae_rtupdate.sh | verify only | release signatures; nothing secret on the Amiga |
+| 9110, 9112 | HTTP/1.1 GET (rtupdate) | src/apps/update/up_http.c | t_update, run_fsuae_rtupdate_https.sh | client, GET only | TLS is AmiSSL's; chunked, redirects to https only, limits on everything |
 
 ## Review log
 
@@ -138,7 +139,6 @@ reached from the build machine, so they stay at their recorded dates.
 | Stateful DHCPv6 IA_NA (RFC 9915) | networks without SLAAC | 3-5 days |
 | AccECN (RFC 9768) | better ECN feedback; Linux has it off by default for active opens | 5+ days |
 | Careful Resume (RFC 9959) | faster start on repeat connections over long paths | 2-3 days |
-| rtupdate over HTTPS (AmiSSL) | the "check" half of the one-click upgrade (docs/PLANS.md 2) | 3 days |
 
 ### 2026-12-28, security audit (after 0.40 was packaged)
 
