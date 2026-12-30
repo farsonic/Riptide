@@ -183,10 +183,24 @@ static int tcp_paws_discard(const struct tcp_sock *tp, const struct rt_buf *b)
 	       !tcp_disordered_ack(tp, b);
 }
 
+/* Linux tcp_sequence(). A segment that ends beyond the window is taken
+ * only while the receive queue is empty (Linux 9ca48d616ed7, relaxed by
+ * 1e3bb184e941): a peer that ignores our window can't fill memory we
+ * never offered, but a window probe or a segment the window shrank under
+ * still gets in when the application has read everything. */
 static int tcp_sequence(const struct tcp_sock *tp, u32 seq, u32 end_seq)
 {
-	return !rt_seq_before(end_seq, tp->rcv_wup) &&
-	       !rt_seq_after(seq, tp->rcv_nxt + tcp_receive_window(tp));
+	u32 right = tp->rcv_nxt + tcp_receive_window(tp);
+
+	if (rt_seq_before(end_seq, tp->rcv_wup))
+		return 0;
+	if (rt_seq_after(end_seq, right)) {
+		if (rt_seq_after(seq, right))
+			return 0;
+		if (!rt_bufq_empty(&tp->rcvq))
+			return 0;
+	}
+	return 1;
 }
 
 /* ---- RTT estimation (RFC 6298, Linux tcp_rtt_estimator) ---- */

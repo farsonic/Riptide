@@ -308,6 +308,55 @@ static void test_ack_beyond_snd_nxt(void)
 	close_fd(fd);
 }
 
+/* Linux 9ca48d616ed7 + 1e3bb184e941: a segment that ends beyond the
+ * window is dropped while the receive queue holds data, taken when the
+ * application has read everything */
+static void test_beyond_window(void)
+{
+	struct seg syn, s;
+	struct tcp_sock *tp;
+	u32 rcv_nxt, right;
+	char buf[256];
+	int fd, acks = 0;
+
+	fd = open_conn(9108, 0, &syn);
+	tp = lookup(syn.sport, 9108);
+	CHECK(tp != NULL);
+	if (!tp)
+		return;
+	/* 100 bytes in order, left unread */
+	inject(9108, syn.sport, F_ACK | F_PSH, PEER_ISN + 1, syn.seq + 1, 100, 0, 0, 0);
+	advance(1);
+	drain();
+	rcv_nxt = tp->rcv_nxt;
+	CHECK(rcv_nxt == PEER_ISN + 101);
+	CHECK(!rt_bufq_empty(&tp->rcvq));
+	right = tp->rcv_nxt + tcp_receive_window(tp);
+	/* starts inside the window, ends 50 bytes past it: dropped, ACKed */
+	inject(9108, syn.sport, F_ACK, right - 50, syn.seq + 1, 100, 0, 0, 0);
+	advance(1);
+	while (take(&s))
+		if (!s.len && s.ack == rcv_nxt)
+			acks++;
+	CHECKV(acks == 1, "dupacks %d", acks);
+	CHECK(rt_bufq_empty(&tp->ofoq));
+	/* ending exactly on the edge is fine */
+	inject(9108, syn.sport, F_ACK, right - 100, syn.seq + 1, 100, 0, 0, 0);
+	advance(1);
+	CHECK(!rt_bufq_empty(&tp->ofoq));
+	drain();
+	/* the application reads everything: the same overrun gets in now */
+	CHECK(rt_api_recv(&ctx, fd, buf, sizeof(buf), 0) == 100);
+	CHECK(rt_bufq_empty(&tp->rcvq));
+	right = tp->rcv_nxt + tcp_receive_window(tp);
+	inject(9108, syn.sport, F_ACK | F_PSH, tp->rcv_nxt, syn.seq + 1, tcp_receive_window(tp) + 10, 0, 0, 0);
+	advance(1);
+	CHECKV(rt_seq_after(tp->rcv_nxt, right), "rcv_nxt %lu right %lu", (unsigned long)tp->rcv_nxt,
+	       (unsigned long)right);
+	drain();
+	close_fd(fd);
+}
+
 static void test_old_ack_fast_path(void)
 {
 	struct seg syn;
@@ -760,6 +809,7 @@ int main(void)
 
 	test_nosack_dupacks();
 	test_ack_beyond_snd_nxt();
+	test_beyond_window();
 	test_old_ack_fast_path();
 	test_old_ack_ts_recent();
 	test_synrecv_rst();
