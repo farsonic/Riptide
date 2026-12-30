@@ -622,6 +622,9 @@ int tcp_send_synack_req(struct tcp_request_sock *req, u32 tsval)
 	if (req->sack_ok)
 		o.options |= OPTION_SACK_ADVERTISE;
 	if (req->tstamp_ok) {
+		if (!req->num_retrans && !req->snt_tsval_first && !req->snt_tsval_last)
+			req->snt_tsval_first = tsval;
+		req->snt_tsval_last = tsval;
 		o.options |= OPTION_TS;
 		o.tsval = tsval;
 		o.tsecr = req->ts_recent;

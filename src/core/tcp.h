@@ -489,6 +489,7 @@ struct tcp_request_sock {
 	u32 scope;
 	u32 snt_isn, rcv_isn;
 	u32 ts_recent, ts_off;
+	u32 snt_tsval_first, snt_tsval_last;   /* TSvals of our SYN-ACKs (with ts_off) */
 	u32 rcv_wnd, window_clamp;
 	u32 snt_synack_ms;
 	u64 snt_synack_us;

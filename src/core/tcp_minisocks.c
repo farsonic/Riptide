@@ -457,7 +457,7 @@ static int tcp_check_req(struct tcp_sock *lp, struct tcp_request_sock *req, stru
 	struct tcp_rx_opt opt;
 	struct tcp_sock *child;
 	u8 flg = cb->tcp_flags & (TCPHDR_SYN | TCPHDR_ACK | TCPHDR_RST | TCPHDR_FIN);
-	int paws_reject = 0;
+	int paws_reject = 0, tsecr_reject = 0;
 
 	memset(&opt, 0, sizeof(opt));
 	opt.tstamp_ok = req->tstamp_ok;
@@ -465,6 +465,12 @@ static int tcp_check_req(struct tcp_sock *lp, struct tcp_request_sock *req, stru
 	if (cb->hdr_len > TCP_HDR_LEN) {
 		tcp_parse_options(b->data, cb->hdr_len, &opt, 1);
 		if (opt.saw_tstamp) {
+			/* the TSecr must echo one of our SYN-ACKs' TSvals (Linux
+			 * 3ba075278c11): a blind ACK that guessed the ISN but
+			 * not the timestamp doesn't complete the handshake */
+			if (opt.rcv_tsecr && req->tstamp_ok)
+				tsecr_reject = opt.rcv_tsecr - req->snt_tsval_first >
+				               req->snt_tsval_last - req->snt_tsval_first;
 			if (opt.rcv_tsecr)
 				opt.rcv_tsecr -= req->ts_off;
 			paws_reject = !(cb->tcp_flags & TCPHDR_RST) && req->ts_recent &&
@@ -480,11 +486,12 @@ static int tcp_check_req(struct tcp_sock *lp, struct tcp_request_sock *req, stru
 	}
 	if ((flg & TCPHDR_ACK) && !(flg & TCPHDR_RST) && cb->ack_seq != req->snt_isn + 1)
 		return 1;
-	if (paws_reject || !tcp_in_window(cb->seq, cb->end_seq, req->rcv_isn + 1,
-	                                  req->rcv_isn + 1 + req->rcv_wnd)) {
+	if (paws_reject || tsecr_reject ||
+	    !tcp_in_window(cb->seq, cb->end_seq, req->rcv_isn + 1, req->rcv_isn + 1 + req->rcv_wnd)) {
 		if (!(flg & TCPHDR_RST) && !tcp_req_oow_rate_limited(req, b))
 			tcp_req_ack(req);
-		if (paws_reject)
+		/* (Linux counts the TSecr ones as TSEcrRejected) */
+		if (paws_reject || tsecr_reject)
 			rt_tcpstat.PAWSEstab++;
 		rt_buf_free(b);
 		return 0;

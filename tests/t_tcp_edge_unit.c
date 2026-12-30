@@ -517,6 +517,69 @@ static void test_synrecv_rst(void)
 	drain();
 }
 
+/* Linux 3ba075278c11: in SYN-RECEIVED an ACK must echo the TSval of one
+ * of our SYN-ACKs; one that guessed the ISN but not the timestamp is
+ * dropped with an ACK, the connection waits for the right one */
+static void test_synrecv_tsecr(void)
+{
+	struct rt_sockaddr_in a = t_sa(ME, 9109);
+	struct seg s, synack, synack2;
+	u32 paws0 = rt_tcpstat.PAWSEstab;
+	int lfd, fd, acks = 0;
+
+	lfd = rt_api_socket(&ctx, RT_AF_INET, RT_SOCK_STREAM, 0);
+	CHECK(lfd >= 0);
+	t_set_nbio(&ctx, lfd, 1);
+	CHECK(rt_api_bind(&ctx, lfd, &a, sizeof(a)) == 0);
+	CHECK(rt_api_listen(&ctx, lfd, 4) == 0);
+	drain();
+	inject(40009, 9109, F_SYN, PEER_ISN, 0, 0, 1, 1000, 0);
+	advance(1);
+	memset(&synack, 0, sizeof(synack));
+	while (take(&s))
+		if ((s.flags & (F_SYN | F_ACK)) == (F_SYN | F_ACK))
+			synack = s;
+	CHECK(synack.ts && synack.tsecr == 1000);
+	/* right ISN, wrong TSecr: an ACK back, no connection */
+	inject(40009, 9109, F_ACK, PEER_ISN + 1, synack.seq + 1, 0, 1, 1001, synack.tsval + 100000);
+	advance(1);
+	while (take(&s))
+		if (s.flags == F_ACK && s.ack == PEER_ISN + 1)
+			acks++;
+	CHECKV(acks == 1, "ACKs %d", acks);
+	CHECK(rt_tcpstat.PAWSEstab == paws0 + 1);
+	CHECK(rt_api_accept(&ctx, lfd, NULL, NULL) < 0);
+	/* the SYN-ACK goes again (a later TSval); the first one's still good */
+	advance(1500);
+	memset(&synack2, 0, sizeof(synack2));
+	while (take(&s))
+		if ((s.flags & (F_SYN | F_ACK)) == (F_SYN | F_ACK))
+			synack2 = s;
+	CHECK(synack2.ts && synack2.tsval != synack.tsval);
+	inject(40009, 9109, F_ACK, PEER_ISN + 1, synack.seq + 1, 0, 1, 1002, synack.tsval);
+	advance(1);
+	fd = rt_api_accept(&ctx, lfd, NULL, NULL);
+	CHECK(fd >= 0);
+	if (fd >= 0)
+		close_fd(fd);
+	drain();
+	/* without timestamps nothing changes */
+	inject(40010, 9109, F_SYN, PEER_ISN, 0, 0, 0, 0, 0);
+	advance(1);
+	memset(&synack, 0, sizeof(synack));
+	while (take(&s))
+		if ((s.flags & (F_SYN | F_ACK)) == (F_SYN | F_ACK))
+			synack = s;
+	inject(40010, 9109, F_ACK, PEER_ISN + 1, synack.seq + 1, 0, 0, 0, 0);
+	advance(1);
+	fd = rt_api_accept(&ctx, lfd, NULL, NULL);
+	CHECK(fd >= 0);
+	if (fd >= 0)
+		close_fd(fd);
+	close_fd(lfd);
+	drain();
+}
+
 static void test_ts_offset(void)
 {
 	rt_in6_addr l, r;
@@ -813,6 +876,7 @@ int main(void)
 	test_old_ack_fast_path();
 	test_old_ack_ts_recent();
 	test_synrecv_rst();
+	test_synrecv_tsecr();
 	test_ts_offset();
 	test_rtt_clamps();
 	test_acceptable_seq_wscale();
