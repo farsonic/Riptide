@@ -40,6 +40,7 @@ TOOLS="ip ifconfig route arp netstat ping traceroute host sysctl hostname nc ftp
 top=$(cd "$(dirname "$0")/.." && pwd)
 TOOLS="$TOOLS ping6 traceroute6"      # IPv6 variants of ping and traceroute
 TOOLS="$TOOLS rtdiag"                 # diagnostics for bug reports
+TOOLS="$TOOLS rtupdate"               # checks and installs a newer release
 TOOLS="$TOOLS stackprobe"             # compares TCP/IP stacks (any stack, 68000)
 mkicon="$PYTHON $top/tools/mkicon.py"
 
@@ -179,6 +180,11 @@ jlha)
 	echo "mkpackage: $OUT/$name.zip" ;;
 esac
 [ -f "$OUT/$name.lha" ] && cp "$OUT/$name.lha" "$OUT/aminet/riptide.lha" && echo "mkpackage: $OUT/aminet/riptide.lha + riptide.readme (Aminet upload pair)"
+# SHA256SUMS for rtupdate (tools/sign-release.sh signs it: SHA256SUMS.sig)
+if [ -f "$OUT/$name.lha" ] && command -v sha256sum >/dev/null 2>&1; then
+	(cd "$OUT" && sha256sum "$name.lha" >SHA256SUMS)
+	echo "mkpackage: $OUT/SHA256SUMS (sign it: tools/sign-release.sh sign $OUT)"
+fi
 
 # ---- ADF ----
 if command -v xdftool >/dev/null 2>&1; then

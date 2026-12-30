@@ -24,15 +24,17 @@ AMIGA_SRC := src/amiga/os_amiga.c src/amiga/libs.c src/amiga/bsdsocket.c src/ami
              src/amiga/main.c src/amiga/selftest.c src/amiga/bench.c
 LIBS      := bsdsocket riptide usergroup
 HDRS      := $(wildcard include/rt/*.h src/amiga/*.h src/amiga/os/*.h src/core/*.h src/amiga/cmd/*.h src/amiga/prefs/*.h \
-               src/apps/speedtest/*.h) tests/amiga/rtcheck_body.h
+               src/apps/speedtest/*.h src/apps/update/*.h) tests/amiga/rtcheck_body.h
 # network tools (src/amiga/cmd), each linked with cmdlib.o
 NETTOOLS  := ping ip ifconfig route arp netstat traceroute host sysctl hostname nc ftp rtdiag
 # speedtest: src/amiga/cmd/speedtest.c (shim) + the portable src/apps/speedtest
-TOOLS     := $(NETTOOLS) speedtest
+TOOLS     := $(NETTOOLS) speedtest rtupdate
 ST_SRC    := st_main st_xml st_http st_util
+# rtupdate: src/amiga/cmd/rtupdate.c + the portable src/apps/update
+UP_SRC    := up_sha up_ed25519 up_lha up_release up_key
 # test programs linked like the tools (tests/amiga): a minimal FTP server for
 # the ftp test, a minimal speedtest HTTP server for the speedtest test
-TESTTOOLS := ftpd-test httpd-test netbench udpblast
+TESTTOOLS := ftpd-test httpd-test netbench udpblast rtupdate-testkey
 # RiptidePrefs (src/amiga/prefs): preferences editor for riptide.conf (MUI and GadTools)
 PREFS_SRC := riptideprefs conf_edit prefs_fields prefs_io gt_prefs mui_main mui_classes mui_theme mui_lang mui_util \
              mui_status prefs_status status_amiga mui_counters prefs_counters prefs_driver driver_amiga
@@ -120,6 +122,15 @@ $(addsuffix .elf,$(addprefix $(BUILD)/,$(NETTOOLS))): $(BUILD)/%.elf: $(BUILD)/a
 ST_OBJ  := $(BUILD)/amiga/cmd/speedtest.o $(patsubst %,$(BUILD)/apps/speedtest/%.o,$(ST_SRC))
 $(BUILD)/speedtest.elf: $(ST_OBJ) $(TOOL_LIB) src/amiga/link.ld
 	$(LD) $(LDFLAGS) -o $@ $(TOOL_LIB) $(ST_OBJ) $(LIBGCC)
+UP_OBJ  := $(BUILD)/amiga/cmd/rtupdate.o $(patsubst %,$(BUILD)/apps/update/%.o,$(UP_SRC))
+$(BUILD)/rtupdate.elf: $(UP_OBJ) $(TOOL_LIB) src/amiga/link.ld
+	$(LD) $(LDFLAGS) -o $@ $(TOOL_LIB) $(UP_OBJ) $(LIBGCC)
+# rtupdate trusting RFC 8032's test key, for tests/amiga/run_fsuae_rtupdate.sh only
+UP_TOBJ := $(filter-out %/up_key.o,$(UP_OBJ)) $(BUILD)/apps/update/up_key_test.o
+$(BUILD)/apps/update/up_key_test.o: src/apps/update/up_key.c $(HDRS)
+	$(CC) $(CFLAGS) -DUP_TEST_KEY -c -o $@ $<
+$(BUILD)/rtupdate-testkey.elf: $(UP_TOBJ) $(TOOL_LIB) src/amiga/link.ld
+	$(LD) $(LDFLAGS) -o $@ $(TOOL_LIB) $(UP_TOBJ) $(LIBGCC)
 $(BUILD)/ftpd-test.elf: $(BUILD)/tests/ftpd_test.o $(TOOL_LIB) src/amiga/link.ld
 	$(LD) $(LDFLAGS) -o $@ $(TOOL_LIB) $< $(LIBGCC)
 $(BUILD)/httpd-test.elf: $(BUILD)/tests/httpd_test.o $(TOOL_LIB) src/amiga/link.ld
@@ -195,6 +206,14 @@ $(BUILD)/amiga/cmd/cmdlib_basic.o: src/amiga/cmd/cmdlib.c $(HDRS) $(GEN_H)
 	$(VC) $(CFLAGS) -DCL_BASIC -c -o $@ $<
 $(BUILD)/speedtest: $(ST_OBJ) $(BUILD)/amiga/cmd/cmdlib_basic.o $(BUILD)/core/printf.o
 	$(VC) -o $@ $(ST_OBJ) $(BUILD)/amiga/cmd/cmdlib_basic.o $(BUILD)/core/printf.o -lamiga
+UP_OBJ  := $(BUILD)/amiga/cmd/rtupdate.o $(patsubst %,$(BUILD)/apps/update/%.o,$(UP_SRC))
+$(BUILD)/rtupdate: $(UP_OBJ) $(TOOL_LIB)
+	$(VC) -o $@ $(UP_OBJ) $(TOOL_LIB) -lamiga
+UP_TOBJ := $(filter-out %/up_key.o,$(UP_OBJ)) $(BUILD)/apps/update/up_key_test.o
+$(BUILD)/apps/update/up_key_test.o: src/apps/update/up_key.c $(HDRS)
+	$(VC) $(CFLAGS) -DUP_TEST_KEY -c -o $@ $<
+$(BUILD)/rtupdate-testkey: $(UP_TOBJ) $(TOOL_LIB)
+	$(VC) -o $@ $(UP_TOBJ) $(TOOL_LIB) -lamiga
 $(BUILD)/ftpd-test: $(BUILD)/tests/ftpd_test.o $(TOOL_LIB)
 	$(VC) -o $@ $< $(TOOL_LIB) -lamiga
 $(BUILD)/httpd-test: $(BUILD)/tests/httpd_test.o $(TOOL_LIB)
@@ -255,6 +274,7 @@ check: all sdk-check
 	$(PYTHON) tests/amiga/test_hunk.py $(BUILD)/Riptide $(BUILD)/rtcheck $(addprefix $(BUILD)/,$(TOOLS) $(TESTTOOLS)) $(BUILD)/RiptidePrefs $(SDK_BIN)
 	tests/amiga/run_vamos.sh $(BUILD)/Riptide
 	tests/amiga/run_vamos_prefs.sh $(BUILD)/RiptidePrefs
+	tests/amiga/run_vamos_rtupdate.sh $(BUILD)
 
 # ------------------------------------------------------------ package ----
 # build/package/Riptide/ (Install_Riptide, icons, C/, Docs/, SDK/, ReadMe),

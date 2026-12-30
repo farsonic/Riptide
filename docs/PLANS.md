@@ -207,6 +207,16 @@ Riptide POLICY OFF|ON                    everything allowed / the policy
 
 ## 2. One-click upgrade
 
+**Status (0.43):** steps 3-5 are done. `rtupdate FILE=` checks the
+signature and checksum, unpacks with its own LHA reader and runs the
+installer (`src/apps/update`, `src/amiga/cmd/rtupdate.c`, tests `t_update`,
+`tests/amiga/run_vamos_rtupdate.sh` and `run_fsuae_rtupdate.sh`; a
+signature takes about 25 s on a 14 MHz 68020); `tools/sign-release.sh` and
+`SHA256SUMS` from mkpackage are the release side. Still open: steps 1-2
+(HTTPS on AmiSSL, about 3 days), the restart in step 6, and the
+RiptidePrefs button. The unpacker's -lh6-/-lh7- path is untested: nothing
+here writes those.
+
 ### What it is
 
 A **Check for update** button on RiptidePrefs' About page and a command
@@ -229,8 +239,8 @@ upgrade path, which keeps `riptide.conf`.
    broken download, but both files come from the same place, so the
    release also carries `SHA256SUMS.sig`, an Ed25519 signature made with
    a key kept off GitHub; the public key is built into Riptide. A bad
-   signature stops the upgrade. (Ed25519 verification is about 1,000
-   lines of portable C and checks in well under a second on a 68020.)
+   signature stops the upgrade. (Ed25519 verification is about 500
+   lines of portable C; see the status above for how long it takes.)
 4. **Unpack** with Riptide's own small LHA (lh5) reader, so no `lha`
    command is needed, into `T:Riptide-update/`.
 5. **Install** by running the archive's `Install_Riptide` with the

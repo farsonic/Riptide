@@ -204,6 +204,7 @@
   (P_DEL (tackon #rm-bin "ping6"))
   (P_DEL (tackon #rm-bin "traceroute6"))
   (P_DEL (tackon #rm-bin "rtdiag"))
+  (P_DEL (tackon #rm-bin "rtupdate"))
   (if (NOT (= #old-prefs ""))
   (
     (P_DEL (tackon #old-prefs "RiptidePrefs"))
@@ -423,7 +424,8 @@
       (help (cat "Riptide and rtcheck are always installed.\n\n"
                  "Network tools: ip, ifconfig, route, arp, netstat, ping, "
                  "traceroute, host, sysctl, hostname, nc, ftp, speedtest "
-                 "and rtdiag (diagnostics for bug reports).\n\n"
+                 "rtdiag (diagnostics for bug reports) and rtupdate "
+                 "(checks and installs a newer release).\n\n"
                  "Documentation: Riptide.guide (the guide book), AMIGA.md "
                  "(the full reference), COMPARISON.md, README.md and the "
                  "licence.\n\n"
@@ -493,14 +495,14 @@
     (choices "ping6" "traceroute6")
     (optional "force")))
 
-; rtdiag: diagnostics for bug reports
+; rtdiag: diagnostics for bug reports; rtupdate: newer releases
 (if (IN #opts 0)
   (copyfiles
-    (prompt "Copying rtdiag")
+    (prompt "Copying rtdiag and rtupdate")
     (help @copyfiles-help)
     (source (tackon #pkg "C"))
     (dest #bindir)
-    (choices "rtdiag")
+    (choices "rtdiag" "rtupdate")
     (optional "force")))
 
 (if (IN #opts 3)
