@@ -52,6 +52,9 @@ const struct rp_page rp_pages[RP_NPAGES] = {
 	{ "Firewall: Log", "Log", "Empty: the log stays in Riptide POLICY LOG",
 	  "Where the security policy's log goes besides memory: a file that starts afresh when it gets big, "
 	  "and a syslog server." },
+	{ "Firewall: Report", "Report", "The running Riptide's: Riptide POLICY REPORT",
+	  "What the firewall has done since Riptide started: how much it let through and turned away, the "
+	  "rules by use, who was turned away most, and what is worth a look." },
 	{ "Advanced: Connecting", "Connecting", "Empty or Default: Riptide's built-in value",
 	  "Fast Open, and how long and how often Riptide tries to reach a server." },
 	{ "Advanced: Ports", "Ports", "Empty or Default: Riptide's built-in value",

@@ -457,9 +457,9 @@ fast links, and some of their behaviour is now known to be unsafe.
 
 ## Firewall
 
-The Firewall heading has five pages: **Policy**, **Rules**, **Zones**,
-**Apps** and **Log**. They're all explained in [The firewall](#the-firewall)
-below, so here's just how they work.
+The Firewall heading has six pages: **Policy**, **Rules**, **Zones**,
+**Apps**, **Log** and **Report**. They're all explained in
+[The firewall](#the-firewall) below, so here's just how they work.
 
 ![The Rules page](guide-img/prefs-rules.png)
 
@@ -481,6 +481,17 @@ On **Policy** you set the four defaults: what happens to whatever no
 rule decides, going out and coming in, for IPv4 and IPv6. **Zones** and
 **Apps** are lists you add to like the others. **Log** is where the log
 goes besides memory: a file, a syslog server, or both.
+
+![The Report page](guide-img/prefs-report.png)
+
+**Report** has no settings. It asks the running Riptide what the
+firewall has been up to: how much it let through and turned away, your
+rules from most used to least (with a little bar so the busy ones stand
+out), which programs and addresses got turned away most, and a short
+list of things worth a look: a rule that can never match, rules nothing
+has used yet, connections to addresses no DNS lookup gave, inbound
+traffic let in by default. **Refresh** asks again. It's the same text as
+`Riptide POLICY REPORT` in a Shell, and ARexx scripts can read it too.
 
 ## Advanced pages
 

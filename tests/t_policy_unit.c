@@ -907,6 +907,65 @@ static void test_hostnames(void)
 	reset();
 }
 
+/* "policy report": totals, rules by use, who was turned away, warnings */
+static void test_report(void)
+{
+	struct rt_sockaddr_in d = t_sa(PEER, 80);
+	int fd, i;
+
+	reset();
+	CHECK(cmd("policy zero") == 0);
+	CHECK(cmd("policy report") == 0 && strstr(out, "Since policy zero, 0h 00m ago:") &&
+	      strstr(out, "0 allowed, 0 denied, 0 dropped") && strstr(out, "IPv4 connections no rule covers are let in:"));
+	CHECK(cfg("policy ipv4 out deny name=\"No spy\" program=spy") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"Spy port\" program=spy port=80") == 0);
+	CHECK(cfg("policy ipv4 out allow name=\"Unused\" program=nothing") == 0);
+	CHECK(cfg("policy ipv4 in default deny") == 0 && cfg("policy ipv6 in default drop") == 0);
+	for (i = 0; i < 3; i++) {
+		fd = sock("spy", RT_SOCK_STREAM);
+		CHECK(rt_api_connect(&ctx, fd, &d, sizeof(d)) == -RT_EACCES);
+		rt_api_close(&ctx, fd);
+	}
+	CHECK(cmd("policy report") == 0);
+	if (getenv("SHOW_REPORT"))
+		fprintf(stderr, "%s", out);
+	CHECK(strstr(out, "Security report: firewall on, 3 rules, 0 zones\n") != NULL);
+	CHECK(strstr(out, "0 allowed, 3 denied, 0 dropped") != NULL);
+	/* most used first, with a bar */
+	CHECK(strstr(out, "most used first, with their hits:\n   1 No spy         deny  IPv4 out      3 ########\n") ||
+	      (fprintf(stderr, "%s", out), 0));
+	CHECK(strstr(out, "programs: spy 3") && strstr(out, "going to: 10.10.0.2 3"));
+	CHECK(strstr(out, "! Rule 2 \"Spy port\" never matches:\n    rule 1 \"No spy\" takes it all.\n") != NULL);
+	CHECK(strstr(out, "- Not used yet: \"Unused\"") != NULL);
+	CHECK(!strstr(out, "connections no rule covers are let in"));
+	CHECK(strstr(out, "- The log is kept only in memory") != NULL);
+	CHECK(cmd("policy off") == 0 && cmd("policy report") == 0 && strstr(out, "firewall OFF") &&
+	      strstr(out, "! The firewall is off"));
+	/* nothing wider than 50 columns: both editors show that much */
+	{
+		const char *p = out;
+		int w = 0, widest = 0;
+		for (; *p; p++)
+			if (*p == '\n') {
+				if (w > widest)
+					widest = w;
+				w = 0;
+			} else {
+				w++;
+			}
+		CHECK(widest <= 50 || (fprintf(stderr, "widest line %d\n", widest), 0));
+	}
+	/* many unused rules wrap */
+	for (i = 0; i < 8; i++) {
+		char l[100];
+		rt_snprintf(l, sizeof(l), "policy ipv4 out allow name=\"Unused rule %d\" program=x%d", i, i);
+		CHECK(cfg(l) == 0);
+	}
+	CHECK(cmd("policy report") == 0 && strstr(out, "- Not used yet: \"Unused\", \"Unused rule 0\",\n    \"Unused rule 1\""));
+	CHECK(cmd("policy report extra") < 0);
+	reset();
+}
+
 /* a rule that can never match: one above takes everything it would */
 static void test_shadowed(void)
 {
@@ -1335,6 +1394,7 @@ int main(void)
 	test_no_dns();
 	test_shadowed();
 	test_hostnames();
+	test_report();
 	test_export();
 
 	rt_ctx_destroy(&ctx);

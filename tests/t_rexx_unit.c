@@ -100,6 +100,7 @@ static void test_readonly(void)
 	CHECK(passes("POLICY SESSIONS proto=tcp sort=bytes limit=5"));
 	CHECK(passes("POLICY TEST out AmiFTP 192.0.2.7 21/tcp"));
 	CHECK(passes("POLICY APPS"));
+	CHECK(passes("POLICY REPORT"));
 	CHECK(passes("NTP"));
 	CHECK(passes("NTP STATUS"));
 	CHECK(passes("DNS STATUS"));
@@ -124,6 +125,8 @@ static void test_readonly(void)
 	CHECK(refused("POLICY SESSIONS proto=tcp clear"));
 	CHECK(refused("POLICY DNSLOG OFF"));
 	CHECK(refused("POLICY LOGFILE RAM:x"));
+	CHECK(refused("POLICY LOG SAVE RAM:x"));
+	CHECK(refused("POLICY REPORT x"));
 	CHECK(refused("ZONE Lab eth0"));
 	CHECK(refused("ZONE Lab"));
 	CHECK(refused("NTP SYNC"));

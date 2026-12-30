@@ -916,6 +916,16 @@ nothing. That's for the rules and defaults without a `log=` of their own;
 one with `log=` keeps it. Handy when you want to watch one network
 closely without a `log=all` on every rule.
 
+`policy report` (0.43) sums it up: decisions allowed, denied and dropped
+since Riptide started (or since `policy zero`), sessions and those to
+addresses no DNS lookup gave, the rules by hits with a bar, the four
+defaults, the programs and addresses turned away most (from the log in
+memory), and what is worth a look (a rule that can never match, rules
+not used yet, inbound let in by default with no zone of its own, a log
+file that can't be written, lost log entries). RiptidePrefs shows the
+same text on its Firewall: Report page, and ARexx scripts may read it
+in read-only mode. It fits 50 columns.
+
 `policy log save FILE` (0.43) writes the whole log in memory to a file,
 as `policy log` shows it; `policy log save FILE kv` writes it as the
 log file below has it, one `key=value` line per entry. Handy for a bug
@@ -2808,7 +2818,7 @@ but never change it.
 
 | `arexx` | |
 |---|---|
-| `readonly` (default) | `STATUS`, `VERSION`, `ONLINE`, `GETHOSTNAME`, `GETADDRESS`, `AREXX`, `LASTERROR`, `HELP`, and these queries: `POLICY` (bare, `STATUS`, `LOG [N]`, `SESSIONS` with filters but not `clear`, `TEST`, `APPS`), `NTP`/`DNS`/`MDNS` (bare or `STATUS`), `TIMEZONE`, `BACKGROUND` and `ZONE` (bare), `CAPTURE STATUS`, `PROFILE SHOW`, `DEBUG STATUS|SHOW|CATEGORIES` and `SYSCTL NAME` (no `=`). Everything else gets RC 10 with "refused: ARexx is read only" |
+| `readonly` (default) | `STATUS`, `VERSION`, `ONLINE`, `GETHOSTNAME`, `GETADDRESS`, `AREXX`, `LASTERROR`, `HELP`, and these queries: `POLICY` (bare, `STATUS`, `LOG [N]`, `SESSIONS` with filters but not `clear`, `TEST`, `APPS`, `REPORT`; not `LOG SAVE`, which writes a file), `NTP`/`DNS`/`MDNS` (bare or `STATUS`), `TIMEZONE`, `BACKGROUND` and `ZONE` (bare), `CAPTURE STATUS`, `PROFILE SHOW`, `DEBUG STATUS|SHOW|CATEGORIES` and `SYSCTL NAME` (no `=`). Everything else gets RC 10 with "refused: ARexx is read only" |
 | `on` | everything `Riptide` can do, including `POLICY OFF`, `IFCONFIG`, `ROUTE`, `QUIT` and `RESTART [file]` |
 | `off` | every ARexx message gets RC 10 ("ARexx is off") |
 

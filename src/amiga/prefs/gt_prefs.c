@@ -35,7 +35,7 @@ struct Library *GadToolsBase;
 
 /* gadget IDs: fields are 100 + index */
 enum { G_PAGE = 1, G_SAVE, G_USE, G_APPLY, G_CANCEL, G_LIST, G_LINE, G_ADD, G_REPL, G_DEL, G_NOTE, G_STAT,
-       G_HIGHER, G_LOWER };
+       G_HIGHER, G_LOWER, G_REPORT, G_REFRESH };
 #define G_FIELD 100
 
 /* ---- state ---- */
@@ -144,6 +144,50 @@ static void build_list(void)
 		onodes[i].ln_Name = (char *)rp_list_at(page, i);
 		AddTail(&olist, &onodes[i]);
 	}
+}
+
+/* Firewall: Report: the running Riptide's "policy report", one line a
+ * node, read when the page is shown and on Refresh */
+static struct List rlist;
+static struct Node *rnodes;
+static char *rtext;
+
+static void rep_free(void)
+{
+	if (rnodes)
+		FreeVec(rnodes);
+	if (rtext)
+		FreeVec(rtext);
+	rnodes = NULL;
+	rtext = NULL;
+}
+
+static void rep_load(void)
+{
+	char *p;
+	int n = 1, i, ok;
+
+	rep_free();
+	rlist.lh_Head = (struct Node *)&rlist.lh_Tail;
+	rlist.lh_Tail = NULL;
+	rlist.lh_TailPred = (struct Node *)&rlist.lh_Head;
+	if (!(rtext = AllocVec(RP_REPORT_LEN, MEMF_ANY | MEMF_CLEAR)))
+		return;
+	ok = rp_report_fetch(rtext, RP_REPORT_LEN);
+	for (p = rtext; *p; p++)
+		if (*p == '\n')
+			n++;
+	if (!(rnodes = AllocVec(sizeof(struct Node) * (ULONG)n, MEMF_ANY | MEMF_CLEAR)))
+		return;
+	for (p = rtext, i = 0; *p && i < n; i++) {
+		char *e = strchr(p, '\n');
+		if (e)
+			*e = 0;
+		rnodes[i].ln_Name = p;
+		AddTail(&rlist, &rnodes[i]);
+		p = e ? e + 1 : p + strlen(p);
+	}
+	rp_log("report: %d lines%s", i, ok ? "" : " (none from Riptide)");
 }
 
 /* pixel width of a label without its '_' */
@@ -350,6 +394,21 @@ static int build(void)
 			g = mk(TEXT_KIND, g, G_STAT + ST_ROWS + i, NULL, 0, x0, y, lw + fw, rowh, t);
 			y += ystep;
 		}
+	} else if (page == P_REPORT) {
+		int lh = (NROWS - 2) * ystep - 4;
+		if (!rtext)
+			rep_load();
+		t[0].ti_Tag = GTLV_Labels;
+		t[0].ti_Data = (ULONG)&rlist;
+		t[1].ti_Tag = GTLV_ReadOnly;
+		t[1].ti_Data = TRUE;
+		t[2].ti_Tag = TAG_DONE;
+		g = mk(LISTVIEW_KIND, g, G_REPORT, NULL, 0, x0, y, lw + fw, lh, t);
+		y += lh + 4;
+		t[0].ti_Tag = GT_Underscore;
+		t[0].ti_Data = '_';
+		t[1].ti_Tag = TAG_DONE;
+		g = mk(BUTTON_KIND, g, G_REFRESH, "_Refresh", PLACETEXT_IN, x0, y, textw("_Refresh") + 4 * cw, rowh, t);
 	} else if (page == P_STATUS) {
 		/* text gadgets, filled by st_refresh() */
 		memset(g_stat, 0, sizeof(g_stat));
@@ -430,6 +489,8 @@ static int show_page(int p)
 	if (p != page) {
 		osel = -1;
 		linebuf[0] = 0;
+		if (p == P_REPORT)
+			rep_free();        /* read again when shown */
 	}
 	page = p;
 	return build();
@@ -640,6 +701,9 @@ static int event_loop(void)
 					other_edit(id);
 				} else if (id == G_HIGHER || id == G_LOWER) {
 					list_move(id == G_HIGHER ? -1 : 1);
+				} else if (id == G_REFRESH) {
+					rep_free();
+					build();
 				} else if (id >= G_FIELD && id < G_FIELD + rp_nfields) {
 					const struct rp_field *f = &rp_fields[id - G_FIELD];
 					if (f->type == F_CHECK || f->type == F_CYCLE) {
@@ -668,6 +732,11 @@ static int event_loop(void)
 						list_move(k == 'v' ? -1 : 1);
 						break;
 					}
+				}
+				if (page == P_REPORT && k == 'r') {
+					rep_free();
+					build();
+					break;
 				}
 				for (i = 0; i < rp_nfields; i++)
 					if (fgad[i] && rp_fkey(i) == k)
@@ -770,6 +839,7 @@ out:
 	FreeGadgets(glist);
 	glist = NULL;
 	free_nodes();
+	rep_free();
 	if (vi)
 		FreeVisualInfo(vi);
 	if (scr)

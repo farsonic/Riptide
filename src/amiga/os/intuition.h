@@ -177,6 +177,7 @@ struct WBStartup {
 #define GTCB_Checked       (GT_TagBase + 4)
 #define GTLV_Top           (GT_TagBase + 5)
 #define GTLV_Labels        (GT_TagBase + 6)
+#define GTLV_ReadOnly      (GT_TagBase + 7)
 #define GTTX_Text          (GT_TagBase + 11)
 #define GTCY_Labels        (GT_TagBase + 14)
 #define GTCY_Active        (GT_TagBase + 15)

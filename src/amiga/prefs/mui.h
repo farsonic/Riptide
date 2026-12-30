@@ -261,6 +261,10 @@ struct MUIP_CreateShortHelp { ULONG MethodID; LONG mx; LONG my; };
 #define MUIV_Listview_DragType_Immediate 1
 #define MUIM_List_InsertSingle       0x804254d5UL
 #define MUIM_List_Jump               0x8042baabUL
+#define MUIA_Font                    0x8042be50UL
+#define MUIV_Font_Fixed              (-4L)
+#define MUIA_Listview_Input          0x8042682dUL
+#define MUIV_Frame_ReadList          5
 #define MUIM_FindUData               0x8042c196UL
 #define MUIM_Window_AddEventHandler  0x804203b7UL
 #define MUIM_Window_RemEventHandler  0x8042679eUL

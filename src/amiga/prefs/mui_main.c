@@ -1219,12 +1219,66 @@ static Object *about_page(void)
 	return grp;
 }
 
+/* Firewall: Report: the running Riptide's "policy report", in a fixed
+ * font (it has columns and bars), read when the page is shown and on
+ * Refresh */
+static Object *rep_list;
+
+static void report_fill(void)
+{
+	char *t, *p, *e;
+	int n = 0, ok;
+
+	if (!rep_list || !(t = rp_alloc(RP_REPORT_LEN)))
+		return;
+	ok = rp_report_fetch(t, RP_REPORT_LEN);
+	mui_set(rep_list, MUIA_List_Quiet, TRUE);
+	mui_do(rep_list, MUIM_List_Clear);
+	for (p = t; *p; p = e) {
+		e = strchr(p, '\n');
+		if (e)
+			*e++ = 0;
+		else
+			e = p + strlen(p);
+		mui_do(rep_list, MUIM_List_InsertSingle, (ULONG)p, MUIV_List_Insert_Bottom);
+		n++;
+	}
+	mui_set(rep_list, MUIA_List_Quiet, FALSE);
+	rp_log("report: %d lines%s", n, ok ? "" : " (none from Riptide)");
+	rp_free(t);
+}
+
+static Object *report_page(void)
+{
+	Object *lv, *btn, *note;
+	ULONG in = theme_compact() ? 4 : 10;
+
+	rep_list = mui_new(MUIC_List, MUIA_Frame, MUIV_Frame_ReadList, MUIA_Font, MUIV_Font_Fixed,
+	                   MUIA_List_ConstructHook, MUIV_List_ConstructHook_String, MUIA_List_DestructHook,
+	                   MUIV_List_DestructHook_String, TAGEND);
+	lv = rep_list ? mui_new(MUIC_Listview, MUIA_Listview_List, (ULONG)rep_list, MUIA_Listview_Input, FALSE,
+	                        MUIA_CycleChain, 1, TAGEND) : NULL;
+	btn = button(tr("_Refresh"));
+	note = label(rp_pages[P_REPORT].note, QL_NOTE);
+	if (!lv || !btn || !note)
+		return NULL;
+	mui_set(btn, MUIA_ShortHelp, (ULONG)tr("Read the report from Riptide again."));
+	mui_do(btn, MUIM_Notify, MUIA_Pressed, FALSE, (ULONG)app, 2, MUIM_Application_ReturnID, ID_REPORT);
+	if (page == P_REPORT)
+		report_fill();             /* started on this page */
+	return mui_new(MUIC_Group, MUIA_InnerLeft, 12, MUIA_InnerRight, 12, MUIA_InnerTop, in, MUIA_InnerBottom,
+	               in - 2, MUIA_Group_VertSpacing, theme_compact() ? 2 : 4, MUIA_Group_Child, (ULONG)lv,
+	               MUIA_Group_Child, (ULONG)hgroup2(btn, rect()), MUIA_Group_Child, (ULONG)note, TAGEND);
+}
+
 static Object *build_page(int p)
 {
 	Object *body, *filler, *note;
 
 	if (p == P_ABOUT)
 		return about_page();
+	if (p == P_REPORT)
+		return report_page();
 	if (p == P_STATUS) {
 		ULONG in = theme_compact() ? 4 : 10;
 		body = status_page_build(app, ID_STATUS_CONN, ID_STATUS_UPD);
@@ -2099,8 +2153,13 @@ static int command(ULONG id)
 		mui_do(win, MUIM_Window_ToFront);
 		mui_set(win, MUIA_Window_Activate, TRUE);
 		return 0;
+	case ID_REPORT:
+		report_fill();
+		return 0;
 	case ID_PAGE:
 		page = (int)mui_get(nav, MUIA_Nav_Active);
+		if (page == P_REPORT)
+			report_fill();
 		/* a card may have been renamed or its driver changed: the list of
 		 * cards and the names the forms offer follow */
 		harvest_card(0);

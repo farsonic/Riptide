@@ -96,7 +96,8 @@ static int readonly_ok(int argc, char **argv)
 	int i;
 
 	if (!strcmp(v, "policy")) {
-		if (argc == 1 || is(argv[1], "status") || is(argv[1], "apps") || is(argv[1], "test"))
+		if (argc == 1 || is(argv[1], "status") || is(argv[1], "apps") || is(argv[1], "test") ||
+		    (argc == 2 && is(argv[1], "report")))
 			return 1;
 		if (is(argv[1], "log"))
 			return argc == 2 || (argc == 3 && is_number(argv[2]));

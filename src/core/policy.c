@@ -228,6 +228,9 @@ static int no_dns_expected(const rt_in6_addr *a, u16 rport)
 static s16 sess_hash[POL_SESSH];
 static int sess_n;
 static u32 sess_dropped;            /* not tracked: the table was full */
+static u32 sess_total, sess_nodns;  /* sessions since start (or "policy zero"), those without a lookup */
+static u32 stats_ms;                /* rt_now_ms() at "policy zero" */
+static u8 stats_zeroed;             /* 0: since start */
 static u32 sess_interim_s = 300;    /* 0: no interim entries */
 static u32 sess_udpidle_s = 60;
 static u32 sess_tick_ms;
@@ -942,6 +945,9 @@ int rt_policy_sess_open(const void *key, int proto, int dir, const char *prog, c
 	rt_strlcpy(s->app, app_of(rule >= 0 ? &rules[rule] : NULL, (u8)proto, dir == RT_POL_IN ? lport : rport),
 	           sizeof(s->app));
 	s->no_dns = name_of(raddr, s->host, sizeof(s->host)) < 0 && dir == RT_POL_OUT && !no_dns_expected(raddr, rport);
+	sess_total++;
+	if (s->no_dns)
+		sess_nodns++;
 	s->sid = sess_next_id++;
 	if (!sess_next_id)
 		sess_next_id = 1;
@@ -2073,6 +2079,236 @@ static void status(char *o, u32 len)
 		rt_strlcpy(o + len - 24, "\n(listing cut short)\n", 24);
 }
 
+/* ---- "policy report": the security report (RiptidePrefs' Report page) ---- */
+
+#define REP_TOP 5
+struct rep_top {
+	char key[48];
+	u32  n;
+};
+
+static void top_add(struct rep_top *t, const char *key, u32 n)
+{
+	int i, low = 0;
+
+	for (i = 0; i < REP_TOP; i++)
+		if (t[i].n && !strcmp(t[i].key, key)) {
+			t[i].n += n;
+			return;
+		}
+	for (i = 1; i < REP_TOP; i++)
+		if (t[i].n < t[low].n)
+			low = i;
+	if (t[low].n < n || !t[low].n) {
+		rt_strlcpy(t[low].key, key, sizeof(t[low].key));
+		t[low].n = n;
+	}
+}
+
+/* the report fits 50 columns (both editors show that much): an item
+ * that would go past it starts a new line, indented */
+#define REP_COLS 50
+static u32 rep_item(char *o, u32 len, u32 k, u32 *line, const char *sep, const char *item)
+{
+	u32 w = (u32)strlen(sep) + (u32)strlen(item);
+
+	if (k - *line + w > REP_COLS && k - *line > 6) {
+		k = cat(o, len, k, "%s\n", sep[0] == ',' ? "," : "");
+		*line = k;
+		k = cat(o, len, k, "    %s", item);
+		return k;
+	}
+	return cat(o, len, k, "%s%s", sep, item);
+}
+
+static u32 top_line(char *o, u32 len, u32 k, const char *what, struct rep_top *t)
+{
+	int i, j, any = 0;
+	u32 line = k;
+	char item[64];
+
+	for (i = 0; i < REP_TOP; i++) {
+		int best = -1;
+		for (j = 0; j < REP_TOP; j++)
+			if (t[j].n && (best < 0 || t[j].n > t[best].n))
+				best = j;
+		if (best < 0)
+			break;
+		rt_snprintf(item, sizeof(item), "%s %lu", t[best].key, (unsigned long)t[best].n);
+		k = rep_item(o, len, k, &line, any ? ", " : what, item);
+		t[best].n = 0;
+		any = 1;
+	}
+	return any ? cat(o, len, k, "\n") : k;
+}
+
+static u32 bar(char *o, u32 len, u32 k, u32 n, u32 max)
+{
+	u32 w = max ? (u32)(((u64)n * 8u + max - 1u) / max) : 0;
+
+	if (w)
+		k = cat(o, len, k, " ");
+	while (w-- && k < len)
+		k = cat(o, len, k, "#");
+	return k;
+}
+
+static u32 rep_rule(char *o, u32 len, u32 k, int num, const char *name, int action, int v6, int dir, u32 hits,
+                    u32 max)
+{
+	static const char *const dirs[2] = { "out", "in" };
+
+	if (num)
+		k = cat(o, len, k, "  %2d %-14.14s", num, name);
+	else
+		k = cat(o, len, k, "     %-14.14s", name);
+	k = cat(o, len, k, " %-5s %s %-3s %6lu", action_names[action], v6 ? "IPv6" : "IPv4", dirs[dir],
+	        (unsigned long)hits);
+	k = bar(o, len, k, hits, max);
+	return cat(o, len, k, "\n");
+}
+
+static void report(char *o, u32 len)
+{
+	struct rep_top progs[REP_TOP], to[REP_TOP], from[REP_TOP];
+	u32 k = 0, tot[3] = { 0, 0, 0 }, max = 0, n, i, line;
+	int v, d, j, nshadow = 0, nunused = 0, warn = 0;
+	char a[48];
+
+	k = cat(o, len, k, "Security report: firewall %s, %d rule%s, %d zone%s\n", pol_on ? "on" : "OFF", nrules,
+	        nrules == 1 ? "" : "s", nzones, nzones == 1 ? "" : "s");
+	for (j = 0; j < nrules; j++) {
+		tot[rules[j].action] += rules[j].hits;
+		if (rules[j].hits > max)
+			max = rules[j].hits;
+	}
+	for (v = 0; v < 2; v++)
+		for (d = 0; d < 2; d++) {
+			tot[defs[v][d].action] += defs[v][d].hits;
+			if (defs[v][d].hits > max)
+				max = defs[v][d].hits;
+		}
+	if (stats_zeroed) {
+		u32 m = (rt_now_ms() - stats_ms) / 60000u;
+		k = cat(o, len, k, "Since policy zero, %luh %02lum ago:\n", (unsigned long)(m / 60u), (unsigned long)(m % 60u));
+	} else {
+		k = cat(o, len, k, "Since Riptide started:\n");
+	}
+	k = cat(o, len, k, "  %lu allowed, %lu denied, %lu dropped\n", (unsigned long)tot[RT_POL_ALLOW],
+	        (unsigned long)tot[RT_POL_DENY], (unsigned long)tot[RT_POL_DROP]);
+	k = cat(o, len, k, "  %lu sessions, %d open now\n", (unsigned long)sess_total, sess_n);
+	k = cat(o, len, k, "  %lu went to addresses no DNS lookup gave\n", (unsigned long)sess_nodns);
+	if (sess_dropped)
+		k = cat(o, len, k, "  %lu not tracked: the table (%d) was full\n", (unsigned long)sess_dropped, POL_SESSN);
+
+	/* the rules by hits, then the defaults */
+	k = cat(o, len, k, "\nRules, most used first, with their hits:\n");
+	{
+		u8 done[RT_POL_MAXRULES];
+		memset(done, 0, sizeof(done));
+		for (n = 0; n < (u32)nrules && k < len; n++) {
+			int best = -1;
+			for (j = 0; j < nrules; j++)
+				if (!done[j] && (best < 0 || rules[j].hits > rules[best].hits))
+					best = j;
+			if (best < 0)
+				break;
+			done[best] = 1;
+			k = rep_rule(o, len, k, rule_number(best), rules[best].name, rules[best].action, rules[best].v6,
+			             rules[best].dir, rules[best].hits, max);
+		}
+	}
+	for (v = 0; v < 2; v++)
+		for (d = 0; d < 2; d++)
+			k = rep_rule(o, len, k, 0, "default", defs[v][d].action, v, d, defs[v][d].hits, max);
+
+	/* who was turned away most, from the log in memory */
+	memset(progs, 0, sizeof(progs));
+	memset(to, 0, sizeof(to));
+	memset(from, 0, sizeof(from));
+	for (i = 0; i < plog_count; i++) {
+		const struct pol_log *e = &plog[(plog_head + POL_LOGN - plog_count + i) % POL_LOGN];
+		u32 c = 1u + e->repeat;
+		if (e->event != POL_EV_DECIDE || e->action == RT_POL_ALLOW)
+			continue;
+		put_addr(a, sizeof(a), 0, &e->raddr);
+		if (e->dir == RT_POL_OUT) {
+			top_add(progs, e->prog[0] ? e->prog : "-", c);
+			top_add(to, e->host[0] ? e->host : a, c);
+		} else {
+			top_add(from, a, c);
+		}
+	}
+	k = cat(o, len, k, "\nTurned away most (the log in memory, %lu entr%s):\n", (unsigned long)plog_count,
+	        plog_count == 1 ? "y" : "ies");
+	n = k;
+	k = top_line(o, len, k, "  programs: ", progs);
+	k = top_line(o, len, k, "  going to: ", to);
+	k = top_line(o, len, k, "  coming from: ", from);
+	if (k == n)
+		k = cat(o, len, k, "  nothing\n");
+
+	/* things worth a look */
+	k = cat(o, len, k, "\nWorth a look:\n");
+	if (!pol_on) {
+		k = cat(o, len, k, "  ! The firewall is off: everything is allowed\n    (policy on turns it on).\n");
+		warn++;
+	}
+	for (j = 0, n = 0; j < nzones; j++)
+		if (zones[j].in != ZONE_IN_UNSET)
+			n++;               /* zones with an inbound default of their own */
+	for (v = 0; v < 2; v++)
+		if (pol_on && defs[v][RT_POL_IN].action == RT_POL_ALLOW && !n) {
+			k = cat(o, len, k, "  ! %s connections no rule covers are let in:\n"
+			                   "    fine behind a router; on an open network\n"
+			                   "    set the inbound default to deny.\n", v ? "IPv6" : "IPv4");
+			warn++;
+		}
+	for (j = 0; j < nrules && k < len; j++) {
+		int by = shadowed_by(j);
+		if (by >= 0) {
+			k = cat(o, len, k, "  ! Rule %d \"%s\" never matches:\n    rule %d \"%s\" takes it all.\n",
+			        rule_number(j), rules[j].name, rule_number(by), rules[by].name);
+			nshadow++;
+		} else if (!rules[j].hits && !rules[j].disabled) {
+			nunused++;
+		}
+	}
+	if (nunused) {
+		int first = 1;
+		line = k;
+		k = cat(o, len, k, "  - Not used yet:");
+		for (j = 0; j < nrules && k < len; j++)
+			if (shadowed_by(j) < 0 && !rules[j].hits && !rules[j].disabled) {
+				rt_snprintf(a, sizeof(a), "\"%s\"", rules[j].name);
+				k = rep_item(o, len, k, &line, first ? " " : ", ", a);
+				first = 0;
+			}
+		k = cat(o, len, k, "\n");
+	}
+	if (sess_nodns) {
+		k = cat(o, len, k, "  ! %lu connection%s went to addresses no DNS\n"
+		                   "    lookup gave: see policy sessions.\n", (unsigned long)sess_nodns,
+		        sess_nodns == 1 ? "" : "s");
+		warn++;
+	}
+	if (!lf.path[0] && !sl.on)
+		k = cat(o, len, k, "  - The log is kept only in memory: a log file\n    or syslog keeps it.\n");
+	if (lf.failed) {
+		k = cat(o, len, k, "  ! The log file cannot be written:\n    %s\n", lf.path);
+		warn++;
+	}
+	if (plog_lost) {
+		k = cat(o, len, k, "  ! %lu log entries were lost: they came\n    faster than they could go out.\n",
+		        (unsigned long)plog_lost);
+		warn++;
+	}
+	if (!warn && !nshadow)
+		k = cat(o, len, k, "  Nothing: all looks well.\n");
+	if (len > 24 && k + 1 >= len)
+		rt_strlcpy(o + len - 24, "\n(report cut short)\n", 24);
+}
+
 static const char *proto_name(u8 p)
 {
 	return p == RT_IPPROTO_TCP ? "TCP" : p == RT_IPPROTO_UDP ? "UDP" : p == RT_IPPROTO_ICMP ? "ICMP" :
@@ -3169,7 +3405,7 @@ static void apps_list(char *o, u32 len)
 int rt_policy_command(int argc, char **argv, char *out, u32 outlen)
 {
 	static const char usage[] = "usage: policy ipv4|ipv6 out|in ... | on | off | flush | status | "
-	                            "log [N|clear|save FILE [kv]] | zero | test ... | app NAME ... | apps | "
+	                            "log [N|clear|save FILE [kv]] | report | zero | test ... | app NAME ... | apps | "
 	                            "logfile PATH|off [size=KB] [keep=N] | "
 	                            "syslog HOST[:PORT]|off [facility=local0-7] | dnslog on|off";
 	int i;
@@ -3199,6 +3435,9 @@ int rt_policy_command(int argc, char **argv, char *out, u32 outlen)
 			rules[i].hits = rules[i].last = 0;
 		defs[0][0].hits = defs[0][1].hits = defs[1][0].hits = defs[1][1].hits = 0;
 		defs[0][0].last = defs[0][1].last = defs[1][0].last = defs[1][1].last = 0;
+		sess_total = sess_nodns = sess_dropped = 0;
+		stats_ms = rt_now_ms();
+		stats_zeroed = 1;
 		return 0;
 	}
 	if (!rt_strcasecmp(argv[1], "log")) {
@@ -3227,6 +3466,10 @@ int rt_policy_command(int argc, char **argv, char *out, u32 outlen)
 		return app_cmd(argc, argv, out, outlen);
 	if (!rt_strcasecmp(argv[1], "sessions"))
 		return sess_cmd(argc, argv, out, outlen);
+	if (argc == 2 && !rt_strcasecmp(argv[1], "report")) {
+		report(out, outlen);
+		return 0;
+	}
 	if (!rt_strcasecmp(argv[1], "dnslog") && argc == 3 &&
 	    (!rt_strcasecmp(argv[2], "on") || !rt_strcasecmp(argv[2], "off"))) {
 		dns_log_on = !rt_strcasecmp(argv[2], "on");

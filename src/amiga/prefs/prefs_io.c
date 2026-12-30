@@ -176,6 +176,21 @@ int rp_store(int save)
 	return r;
 }
 
+/* ---- the security report (Firewall: Report) ---- */
+int rp_report_fetch(char *buf, int len)
+{
+	int r = cl_command("policy report", 0);
+	const char *rep = cl_reply();
+
+	if (r == 0 && rep && rep[0]) {
+		rt_strlcpy(buf, rep, (size_t)len);
+		return 1;
+	}
+	rt_strlcpy(buf, FindPort((CONST_STRPTR)RIPTIDE_PORTNAME) ? "Riptide did not send a report: is it older "
+	           "than 0.43?" : "Riptide is not running: start it to see its report.", (size_t)len);
+	return 0;
+}
+
 /* ---- apply to the running stack ---- */
 struct apply_state {
 	int n, failed;

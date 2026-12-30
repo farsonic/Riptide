@@ -22,6 +22,7 @@ enum {
 	P_SEC, P_PRULE, P_ZONE,     /* Firewall: the policy's defaults, rules, zones */
 	P_APP,                      /* its apps: named sets of ports */
 	P_PLOG,                     /* and where its log goes */
+	P_REPORT,                   /* what it has done ("policy report"), no settings */
 	P_CONN, P_PORTS, P_KA, P_BG, P_MEM, P_HE, P_QOS, P_QRULE, P_NEIGH, P_OTHER,
 	P_COUNTERS,                 /* Riptide's counts, no settings */
 	P_STATUS,                   /* live state, no settings (shown second) */

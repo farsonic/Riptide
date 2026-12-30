@@ -53,6 +53,10 @@ void rp_eprefs_set(const char *key, int v);
 void rp_eprefs_save(void);
 
 void *rp_read_file(const char *path, long *len);
+/* The running Riptide's security report ("policy report") into buf, or a
+ * line saying why there is none. 1 when Riptide answered. */
+#define RP_REPORT_LEN 12288
+int  rp_report_fetch(char *buf, int len);
 
 /* One editor at a time: the public port RP_PORTNAME belongs to the
  * editor that is open. rp_single_start() makes it, or, when another
