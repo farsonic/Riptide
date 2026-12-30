@@ -175,6 +175,12 @@ void rt_inet_order_dest(const rt_in6_addr *a, const u32 *scope, int n, u8 *order
 int  rt_inet_have_addr(int family);
 /* IPv6 MTU of the link (RA MTU option or the interface MTU). */
 u32  rt_ip6_link_mtu(const struct rt_netif *nif);
+/* The NAT64 prefix a router advertised (RFC 8781 PREF64) on nif (NULL:
+ * the first interface that has one): its length (32..96) and seconds
+ * left, or 0 when there is none. Lock held. */
+int  rt_ip6_pref64(const struct rt_netif *nif, rt_in6_addr *pfx, u32 *left_s, const struct rt_netif **from);
+/* Is a an IPv4-embedded address in a known NAT64 prefix? Lock held. */
+int  rt_ip6_is_nat64(const rt_in6_addr *a);
 
 /* ---- routing ---- */
 #define RT_RTF_RA       0x80000  /* learned from router advertisements (not a BSD flag) */

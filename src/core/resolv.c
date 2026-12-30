@@ -910,6 +910,20 @@ static void servers_order(struct dns_server *sv, int n)
 	rt_inet_order_dest(a, scope, n, order);
 	for (i = 0; i < n; i++)
 		sv[i] = t[order[i]];
+	/* RFC 10001 4.3: not an IPv4-embedded address in the NAT64 prefix
+	 * (RFC 8781 PREF64) while there is another server: those go last */
+	{
+		int k = 0;
+		for (i = 0; i < n; i++)
+			if (!rt_ip6_is_nat64(&sv[i].addr))
+				t[k++] = sv[i];
+		if (k && k < n) {
+			for (i = 0; i < n; i++)
+				if (rt_ip6_is_nat64(&sv[i].addr))
+					t[k++] = sv[i];
+			memcpy(sv, t, (u32)n * sizeof(*sv));
+		}
+	}
 }
 
 /* the servers in the order lookups ask them (tests, diagnostics); lock
@@ -2648,6 +2662,19 @@ int rt_dns_command(int argc, char **argv, char *out, u32 outlen)
 			            np, nn, (long)dns_neg_maxttl, nf, (long)dns_fail_max,
 			            (unsigned long)dns_stat_hits, (unsigned long)dns_stat_neg_hits,
 			            (unsigned long)dns_stat_fail_hits);
+		}
+		{
+			rt_in6_addr p;
+			u32 left;
+			const struct rt_netif *from;
+			char b[RT_INET6_ADDRSTRLEN];
+			int pl = rt_ip6_pref64(NULL, &p, &left, &from);
+			if (pl) {
+				i = (int)strlen(out);
+				rt_snprintf(out + i, outlen > (u32)i ? outlen - (u32)i : 0,
+				            "NAT64 prefix %s/%d from a router on %s (%lu s left); servers in it go last\n",
+				            rt_inet6_ntop(&p, b, sizeof(b)), pl, from->name, (unsigned long)left);
+			}
 		}
 		return 0;
 	}

@@ -1649,7 +1649,14 @@ servers found without EDNS0 and the fragmented answers not used.
 Servers are asked in RFC 6724 order (RFC 10001): one without a route
 last, an IPv6 server before an IPv4 one, one in the site's own ULA
 prefix first, otherwise in the order configured or learned;
-`sysctl dns.server_order=0` keeps the configured order always. Run time: `Riptide DNS EDNS_SIZE 0`, `Riptide DNS TCP OFF`,
+`sysctl dns.server_order=0` keeps the configured order always.
+On an IPv6-only network with NAT64, the router can tell hosts its NAT64
+prefix in its router advertisements (PREF64,
+[RFC 8781](https://www.rfc-editor.org/rfc/rfc8781)). Riptide keeps it
+per interface (0.43, shown by `Riptide DNS`) and asks a server whose
+address sits inside that prefix, an IPv4 server reached through the
+NAT64, after the others, as RFC 10001 4.3 says; when it's the only one it
+is still used. Run time: `Riptide DNS EDNS_SIZE 0`, `Riptide DNS TCP OFF`,
 `Riptide DNS` for the status; RiptidePrefs has both on the Names page.
 
 The raw BIND calls behave as BIND's without `RES_USE_EDNS0`: `res_send()`

@@ -1534,6 +1534,42 @@ int rt_ip6_select_source(const rt_in6_addr *dst, const struct rt_netif *oif, rt_
 	return 0;
 }
 
+int rt_ip6_pref64(const struct rt_netif *nif, rt_in6_addr *pfx, u32 *left_s, const struct rt_netif **from)
+{
+	struct rt_netif *n;
+
+	for (n = rt_netif_list(); n; n = n->next) {
+		const struct ip6_if *ifp = ip6_ifp(n);
+		u32 left;
+		if ((nif && n != nif) || !ifp || !ifp->pref64_until)
+			continue;
+		left = secs_left(ifp->pref64_until);
+		if (!left)
+			continue;
+		if (pfx)
+			*pfx = ifp->pref64;
+		if (left_s)
+			*left_s = left;
+		if (from)
+			*from = n;
+		return ifp->pref64_len;
+	}
+	return 0;
+}
+
+int rt_ip6_is_nat64(const rt_in6_addr *a)
+{
+	struct rt_netif *n;
+
+	for (n = rt_netif_list(); n; n = n->next) {
+		const struct ip6_if *ifp = ip6_ifp(n);
+		if (ifp && ifp->pref64_until && secs_left(ifp->pref64_until) &&
+		    rt_in6_prefix_eq(a, &ifp->pref64, ifp->pref64_len))
+			return 1;
+	}
+	return 0;
+}
+
 void ip6_if_init(void)
 {
 }

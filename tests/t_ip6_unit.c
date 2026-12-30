@@ -1824,6 +1824,85 @@ static void test_rule55(void)
 	rt_unlock();
 }
 
+/* RFC 8781 PREF64 in RAs; RFC 10001 4.3: servers in it asked last */
+static void put_pref64(u8 *m, u32 *n, u16 life, int plc, const char *pfx, int len)
+{
+	rt_in6_addr p = A(pfx);
+
+	m[*n] = 38;
+	m[*n + 1] = (u8)len;
+	rt_put_be16(m + *n + 2, (u16)((life / 8u) << 3 | (u16)plc));
+	memcpy(m + *n + 4, p.b, 12);
+	*n += 16;
+}
+
+static void test_pref64(void)
+{
+	u8 m[200];
+	u32 n, left;
+	rt_in6_addr p, sv[4];
+	const struct rt_netif *from;
+	char out[1024];
+	char *argv[2] = { "dns", "status" };
+
+	rt_lock();
+	CHECK(rt_ip6_pref64(NULL, NULL, NULL, NULL) == 0);
+	rt_unlock();
+	/* a wrong length and an undefined PLC are ignored */
+	n = build_ra(m, 1800, 0, 0, NULL, 0, 0, 0, 0);
+	put_pref64(m, &n, 1800, 0, "64:ff9b::", 3);
+	n += 8;                              /* the third 8 bytes, zero */
+	deliver(&eth1, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	n = build_ra(m, 1800, 0, 0, NULL, 0, 0, 0, 0);
+	put_pref64(m, &n, 1800, 6, "64:ff9b::", 2);
+	deliver(&eth1, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(rt_ip6_pref64(NULL, NULL, NULL, NULL) == 0);
+	rt_unlock();
+	/* 2001:db8:64::/96 (PLC 0) for 1800 s */
+	n = build_ra(m, 1800, 0, 0, NULL, 0, 0, 0, 0);
+	put_pref64(m, &n, 1800, 0, "2001:db8:64::", 2);
+	deliver(&eth1, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(rt_ip6_pref64(NULL, &p, &left, &from) == 96 && rt_in6_eq(&p, P("2001:db8:64::")) &&
+	      left == 1800 && from == &eth1);
+	CHECK(rt_ip6_pref64(&eth0, NULL, NULL, NULL) == 0);
+	CHECK(rt_ip6_is_nat64(P("2001:db8:64::c000:235")) && !rt_ip6_is_nat64(P("2001:db8:65::1")));
+	/* the IPv4-embedded server goes after the other, though RFC 6724
+	 * alone would ask it first (same /64 as nothing, longer match) */
+	CHECK(rt_dns_add_server6(P("2001:db8:64::c000:235"), 0, 600, RT_DNS_SRC_RA) == 0);
+	CHECK(rt_dns_add_server6(P("2001:db9::53"), 0, 600, RT_DNS_SRC_RA) == 0);
+	CHECK(dns_servers_in_order(sv, 4) == 2 && rt_in6_eq(&sv[0], P("2001:db9::53")) &&
+	      rt_in6_eq(&sv[1], P("2001:db8:64::c000:235")));
+	CHECK(rt_dns_command(2, argv, out, sizeof(out)) == 0 &&
+	      strstr(out, "NAT64 prefix 2001:db8:64::/96 from a router on eth1 (1800 s left)") != NULL);
+	/* the only server: still used */
+	rt_dns_remove_server6(P("2001:db9::53"));
+	CHECK(dns_servers_in_order(sv, 4) == 1 && rt_in6_eq(&sv[0], P("2001:db8:64::c000:235")));
+	rt_dns_remove_server6(P("2001:db8:64::c000:235"));
+	rt_unlock();
+	/* a /64 one (PLC 1) replaces it; lifetime 0 for it withdraws it */
+	n = build_ra(m, 1800, 0, 0, NULL, 0, 0, 0, 0);
+	put_pref64(m, &n, 600, 1, "2001:db8:6464:1::", 2);
+	deliver(&eth1, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(rt_ip6_pref64(&eth1, &p, NULL, NULL) == 64 && rt_in6_eq(&p, P("2001:db8:6464:1::")));
+	rt_unlock();
+	advance(601000);
+	rt_lock();
+	CHECK(rt_ip6_pref64(NULL, NULL, NULL, NULL) == 0);      /* expired */
+	rt_unlock();
+	n = build_ra(m, 1800, 0, 0, NULL, 0, 0, 0, 0);
+	put_pref64(m, &n, 600, 1, "2001:db8:6464:1::", 2);
+	deliver(&eth1, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	n = build_ra(m, 1800, 0, 0, NULL, 0, 0, 0, 0);
+	put_pref64(m, &n, 0, 1, "2001:db8:6464:1::", 2);
+	deliver(&eth1, mkicmp(&rtr_ll, P("ff02::1"), 255, m, n), rtr_mac);
+	rt_lock();
+	CHECK(rt_ip6_pref64(NULL, NULL, NULL, NULL) == 0);
+	rt_unlock();
+}
+
 static u32 build_ra_ula(u8 *m, u8 flags, const char *rio, int rio_plen, u32 rio_life,
                         const char *pio, u32 pio_life)
 {
@@ -2206,6 +2285,7 @@ int main(void)
 	test_fuzz();
 	test_rs_backoff();
 	test_rule55();
+	test_pref64();
 	rt_lock();
 	rt_netif_remove(&eth0);
 	rt_netif_remove(&eth1);

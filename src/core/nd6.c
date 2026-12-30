@@ -48,6 +48,7 @@
 #define ND_OPT_ROUTE    24
 #define ND_OPT_RDNSS    25
 #define ND_OPT_DNSSL    31
+#define ND_OPT_PREF64   38      /* RFC 8781 */
 
 struct nd6_entry {
 	struct nd6_entry *next;
@@ -758,6 +759,28 @@ static void ra_input(struct rt_netif *nif, const struct rt_ip6hdr *ip6, const u8
 				route6_ra_update(&pfx, plen, NULL, nif, valid, 0);
 			if (opt[3] & 0x40)
 				in6_slaac_prefix(nif, &pfx, plen, valid, prefl, &ip6->src);
+		} else if (opt[0] == ND_OPT_PREF64) {
+			/* RFC 8781 4: length 2, PLC 0..5, lifetime in 8 s units */
+			static const u8 plens[6] = { 96, 64, 56, 48, 40, 32 };
+			u16 sl = rt_get_be16(opt + 2);
+			u32 life = (u32)(sl >> 3) * 8u;
+			int plc = sl & 7;
+			rt_in6_addr pfx;
+			if (ol != 16 || plc > 5)
+				continue;
+			memset(&pfx, 0, sizeof(pfx));
+			memcpy(pfx.b, opt + 4, 12);
+			rt_in6_mask(&pfx, &pfx, plens[plc]);
+			if (life) {
+				ifp->pref64 = pfx;
+				ifp->pref64_len = plens[plc];
+				ifp->pref64_until = rt_ip6_seconds() + life;
+				if (!ifp->pref64_until)
+					ifp->pref64_until = 1;
+			} else if (ifp->pref64_until && ifp->pref64_len == plens[plc] &&
+			           rt_in6_eq(&ifp->pref64, &pfx)) {
+				ifp->pref64_until = 0;   /* "SHOULD NOT be used anymore" */
+			}
 		} else if (opt[0] == ND_OPT_ROUTE && ol >= 8 && ol <= 24) {
 			int plen = opt[2];
 			s8 rp;

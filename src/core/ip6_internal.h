@@ -69,6 +69,10 @@ struct ip6_if {
 	u8  dhcp6_started;
 	u8  nd;                     /* uses neighbour discovery (Ethernet) */
 	u8  iid_eui64[8];           /* modified EUI-64 interface identifier */
+	/* RFC 8781 PREF64 from the last RA that had one */
+	rt_in6_addr pref64;
+	u32 pref64_until;           /* rt_ip6_seconds() deadline, 0 = none */
+	u8  pref64_len;
 };
 
 static inline struct ip6_if *ip6_ifp(const struct rt_netif *nif)
