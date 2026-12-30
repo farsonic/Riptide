@@ -6,7 +6,7 @@
 #ifndef RT_VERSION_H
 #define RT_VERSION_H
 
-#define RIPTIDE_VERSION_STRING "0.42"
+#define RIPTIDE_VERSION_STRING "0.43"
 #define RIPTIDE_DATE           "30.12.2026"
 
 #endif
