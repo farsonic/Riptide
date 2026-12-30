@@ -985,16 +985,126 @@ firewall's log can read Riptide's.
 
 ### Watching it on a PC
 
-If you've got a PC with Docker, the Riptide source has a ready-made
-Elasticsearch and Kibana setup in `tools/elk`. One command (`make
-elk-up`) starts it, you point Riptide's syslog at the PC, and you get a
-dashboard: a world map of where your connections go, which countries
-and networks, which programs use the most, what got blocked, the names
-looked up and the websites visited. Each entry is filled in with the
-country and the network of the other end, and the ID that Zeek,
-Suricata and Elastic Security use for the same connection, so it lines
-up with their logs too. Its README has the details. It's meant for your
-own network, so don't put it on the Internet.
+A log is handy, but a picture of a week of it is better. If you've got a
+PC with Docker, the Riptide source has a ready-made Elasticsearch,
+Logstash and Kibana setup (the "ELK stack") in `tools/elk`. Riptide sends
+its log to the PC, the PC fills in where each address is and who owns
+it, and Kibana draws it.
+
+You need a PC on your own network with Docker and Docker Compose, about
+3 GB of memory to spare, and the Riptide source. Then:
+
+1. **Start it on the PC.** From the top of the Riptide source:
+
+   ```
+   make elk-up
+   ```
+
+   The first time, Docker fetches Elastic's images (about 1.5 GB), so
+   give it a few minutes. After that it starts in about a minute, and it
+   keeps running until you say `make elk-down`. The log stays on the PC
+   between runs.
+
+2. **Point Riptide at it.** On the Amiga, with your PC's address:
+
+   ```
+   1> Riptide POLICY SYSLOG 192.168.1.10:5514
+   ```
+
+   or put `policy syslog 192.168.1.10:5514` in the settings file, or
+   type it on the Firewall's Log page. Port 5514, not syslog's usual 514,
+   so nothing on the PC needs to run as root. If the PC has a firewall
+   of its own, let UDP 5514 in.
+
+3. **Say what to log.** What no rule decides going out is logged
+   anyway. For the rest, give the rules you care about `log=all`:
+
+   ```
+   policy ipv4 out allow name="Web" app=web log=all
+   policy ipv4 in allow name="FTP from home" zone=Home app=ftp log=all
+   ```
+
+4. **Open Kibana** in a browser on the PC:
+   <http://localhost:5601/app/dashboards#/view/rt-dashboard> (or the PC's
+   address instead of `localhost` from another machine). Set the time at
+   the top right to the last hour or the last week.
+
+Each entry is one line of `key=value` pairs, the way commercial
+firewalls send theirs. Here's a secure web connection ending (one line
+really; wrapped here to fit):
+
+```
+<134>1 2026-12-30T22:15:47+00:00 amiga1200 Riptide - end - event=end
+  action=allow fw_action=permit session_id=5 dir=out rule="Browsers"
+  app=web family=ipv4 proto=TCP src=100.64.0.1 sport=59654
+  dst=151.101.0.1 dport=443 dst_host=aminet.net src_zone=Amiga
+  dst_zone=Internet if=ppp0 program=IBrowse reason=tcp-fin duration=22
+  bytes_sent=4073 bytes_received=15400 packets_sent=25
+  packets_received=12 state=closed rtt_us=20077 retransmits=0
+  tls_sni=aminet.net
+```
+
+That's IBrowse fetching from aminet.net for 22 seconds, let through by
+the rule called "Browsers": 4 KB up, 15 KB down, a 20 ms round trip, no
+resends, closed normally. The other kinds of line are `start`, `interim`
+(every five minutes for a long one), `dns` (a name looked up, with the
+answer and how long it took), and `deny` or `drop` (something turned
+away, with the rule that did it). They're sent as standard syslog
+([RFC 5424](https://www.rfc-editor.org/rfc/rfc5424)) over UDP, so any
+syslog server or SIEM can take them too, not just this one.
+
+On the PC, Logstash adds to each entry: the country, city and network
+(the AS, such as "Google LLC") of the other end, the standard Elastic
+names for every field so Kibana's own Security and Maps apps understand
+them, and the Community ID, the connection's fingerprint that Zeek and
+Suricata use, so you can line Riptide's entries up with theirs.
+
+![The top of the Riptide dashboard in Kibana](guide-img/elk-dashboard.png)
+
+The dashboard starts with what's using the network (sessions by app),
+how the connections ended, and which zone talked to which. The map shows
+where the other ends are: green for the servers your programs went
+out to, blue for others connecting in, red for what was blocked. Next to it, the
+countries, and the countries the blocked attempts came from. Further
+down there are bytes in and out by app over time, the busiest
+destinations and networks, and a table of everything blocked, with the
+rule that did it.
+
+![Names looked up, websites visited, and connections with no lookup](guide-img/elk-names.png)
+
+These panels are where you find out what your programs actually do. The
+names each program looked up, the websites (the TLS server name) each
+one visited, by bytes, and the connections made straight to an address
+with no lookup at all. On the Internet that last one is worth a look:
+it's a program with an address built in.
+
+![One log entry, opened in Discover](guide-img/elk-entry.png)
+
+At the bottom is the session log itself. Click the arrow on any entry
+to see every field, which is how you'd chase one odd connection.
+Discover (in Kibana's menu) does the same with searching, such as
+`process.name:IBrowse and destination.geo.country_name:China`.
+
+(The pictures come from `make elk-check`, which runs Riptide's own code
+on the PC with pretend programs and pretend addresses, so the names and
+places are made up.)
+
+If nothing arrives:
+
+* `Riptide POLICY` on the Amiga should list the syslog server. Is the
+  address right, and the port 5514?
+* Is the Amiga's clock right? Kibana shows the last hour by default,
+  so entries stamped a day ago won't show. Riptide's own time setting
+  (the Time page) sorts that out.
+* On the PC, `docker logs elk-logstash-1` shows what Logstash got.
+* `make elk-check` sends test traffic from the PC itself and says
+  which fields arrived. If that works, the problem is between the
+  Amiga and the PC.
+
+Security is off in this setup (no passwords), because it's meant for a
+PC on your own network. Don't put it on the Internet. Its README in
+`tools/elk` has the details: the containers, the fields, and how to
+change the dashboard.
 
 ## What it doesn't do
 
