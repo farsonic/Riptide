@@ -443,6 +443,33 @@ fast links, and some of their behaviour is now known to be unsafe.
   down a little before anything is lost, rather than after. Fewer
   resends, smoother transfers.
 
+## Firewall
+
+The Firewall heading has five pages: **Policy**, **Rules**, **Zones**,
+**Apps** and **Log**. They're all explained in [The firewall](#the-firewall)
+below, so here's just how they work.
+
+![The Rules page](guide-img/prefs-rules.png)
+
+The Rules page looks like a firewall's policy table: one line per rule,
+read from the top, with the four defaults in italics at the bottom. **Add**
+and **Edit** open the rule window. **Move up** and **Move down** change
+the order, or drag a line where you want it (in the MUI editor). Order
+matters: the first rule that matches decides.
+
+![A rule being edited](guide-img/prefs-rule-window.png)
+
+The rule window is laid out the way you'd say it out loud: who it's
+from (Source), where it's going (Destination), what it is (Service) and
+what to do (Action). Leave a field empty and it matches anything. The
+**»** buttons next to Zone and Apps list the zones and apps you've got;
+pick one and it goes in the field.
+
+On **Policy** you set the four defaults: what happens to whatever no
+rule decides, going out and coming in, for IPv4 and IPv6. **Zones** and
+**Apps** are lists you add to like the others. **Log** is where the log
+goes besides memory: a file, a syslog server, or both.
+
 ## Advanced pages
 
 Everything from here on has good defaults, and empty or Default always
@@ -655,6 +682,7 @@ the short version:
 | Packet capture | ECN, Fast Open, Happy Eyeballs |
 | The debug log, the verbose one most of all | Keepalive, NTP |
 | The profiler | DNS cache, EDNS, DNS over TCP |
+| Logging every session (`log=all`) on a busy rule | The firewall's rules and session table |
 | `speedtest` itself (it's measuring the CPU as much as the line) | IPv6 with nothing to do |
 
 If a download seems slow, close RiptidePrefs (or leave the Status page)
@@ -670,6 +698,243 @@ status`, `Riptide DEBUG STATUS`) before blaming the network.
 It's a speedtest.net test, with the same options as the well-known
 speedtest-cli. `speedtest --simple` gives just the three numbers.
 `speedtest --list` shows the servers near you.
+
+# The firewall
+
+Riptide has a firewall built in. It's the kind of security policy you
+get on a Palo Alto or a FortiGate box at work, cut down to what one
+machine needs: it decides which programs on your Amiga may connect
+where, and who on the network may connect to your Amiga. It doesn't
+route, it doesn't do NAT, it doesn't share your connection. It looks
+after this one computer.
+
+Why would an Amiga want one? A few reasons:
+
+* **Old programs talk to old places.** Plenty of Amiga software was
+  written when the Internet was a friendlier place. Some of it phones
+  home to servers that now belong to someone else entirely. A rule can
+  stop that, and the log tells you it tried.
+* **Servers you forgot you were running.** An FTP server or a Telnet
+  daemon is fine at home and a bad idea on a hotel's WiFi or a
+  dial-up line. Zones let you trust one network and not the other.
+* **Seeing what's going on.** Even if you allow everything, the firewall
+  can log every connection: which program, where to, how much, how long.
+  That's handy when something's slow, or when you just want to know.
+
+It's off until you add a rule or change a default, and then it costs
+very little (see [what it costs](#what-it-costs)).
+
+## Rules, and how they're read
+
+A rule says: *this kind of traffic gets this action*. You can match on
+the program, the other end's address, the protocol and port (or an
+**app**, which is a name for a set of ports), and the **zone**. Leave
+something out and it matches anything.
+
+The rules are read from the top and **the first one that matches
+decides**. Whatever no rule matches gets the default at the bottom.
+IPv4 and IPv6 each have their own rules and defaults, one set going out
+and one coming in. That's exactly how commercial firewalls do it, so if
+you've used one, you already know how this works.
+
+There are three actions:
+
+* **Allow** lets it through.
+* **Deny** says no, politely. A program on the Amiga gets an error
+  straight away ("permission denied") and nothing is sent. Someone
+  connecting in gets a reset, so they know straight away it's closed.
+* **Drop** says nothing at all. Going out, nothing is sent and the
+  program's connection times out; coming in, the other side hears nothing, as if your Amiga wasn't
+  there. With the inbound default on drop, a port scan sees nothing at
+  all, closed ports included.
+
+Here's a sensible start for an Amiga at home, in the settings file or
+typed after `Riptide`:
+
+```
+zone Home eth0 in=allow
+policy ipv4 out deny name="No telemetry" program=Tracker log=all
+policy ipv4 in allow name="Ping" app=ping
+policy ipv4 in default deny
+policy ipv6 in default deny
+```
+
+Everything goes out except the program called Tracker. The home network
+can reach the Amiga. Anyone else gets turned away, except for pings.
+
+Not sure what a rule will do? Ask:
+
+```
+1> Riptide POLICY TEST out AmiFTP 192.0.2.7 21/tcp
+1> Riptide POLICY TEST in - 192.0.2.7 23/tcp ppp0
+```
+
+It tells you which rule (or default) would decide, without sending
+anything. `Riptide POLICY` lists your rules with how many times each has
+matched, which is the quickest way to find a rule that never does
+anything.
+
+## Zones
+
+A zone is a name for one or more interfaces: `Home` for your Ethernet,
+`Public` for the WiFi or the dial-up. Rules can say `zone=Home`, and a
+zone can have its own inbound default:
+
+```
+zone Home eth0 in=allow
+zone Public ppp0 in=drop
+```
+
+This is the same idea as Windows asking whether a new network is
+Private or Public. Your home network gets in; on the public one your
+Amiga goes quiet. Any interface you haven't put in a zone is in the zone
+called `Other`.
+
+## Apps
+
+Nobody wants to remember that mail is ports 25, 110, 143, 465, 587, 993
+and 995. So Riptide has apps: `web`, `mail`, `ftp`, `ssh`, `dns`, `irc`,
+`smb` and 30-odd more, and a rule can just say `app=mail`. You can make
+your own, for a game say:
+
+```
+policy app Games tcp/27015 udp/27015-27030
+policy ipv4 out allow name="Play" program=Quake* app=Games,ping
+```
+
+`Riptide POLICY APPS` lists them all.
+
+## Sessions
+
+The firewall is *stateful*. It checks a connection once, when it
+starts, and from then on it keeps it in a table of sessions, along with
+the replies. It doesn't look at every packet. That's how real firewalls
+work too, and it's why it costs so little.
+
+```
+1> Riptide POLICY SESSIONS
+sessions: 3 of 128 (interim every 300 s, UDP idle 60 s)
+#41 TCP out established 10.0.0.15:49152 -> 93.184.216.34:443
+    (www.example.com) IBrowse "Web" web Home 312s
+    sent 18311 received 2204811
+#43 TCP in  established 10.0.0.15:21 <- 10.0.0.7:51003
+    ftpd "FTP from the lab" ftp Lab 4s sent 512 received 88
+#44 UDP out open 10.0.0.15:5000 -> 203.0.113.12:27015
+    quake "Games" Games Home 90s sent 14402 received 51230
+```
+
+(Each session is one line on screen; they're wrapped here to fit.)
+
+That's every open connection: who, where to, which rule let it through,
+and how much has gone each way. On a busy machine you can narrow it
+down, the same way you would with `show session` on a firewall:
+
+```
+1> Riptide POLICY SESSIONS program=AWeb*
+1> Riptide POLICY SESSIONS proto=tcp dir=in
+1> Riptide POLICY SESSIONS host=*.aminet.net
+1> Riptide POLICY SESSIONS sort=bytes limit=10    ; the ten biggest
+1> Riptide POLICY SESSIONS 41                     ; one in full
+1> Riptide POLICY SESSIONS CLEAR 41               ; hang it up
+```
+
+`CLEAR` also takes the same filters (`CLEAR program=quake`) or `ALL`.
+
+UDP has no "goodbye", so a UDP conversation ends after a minute of
+quiet. And if you change a rule while things are connected, every
+session is checked again straight away. Anything the new rules don't
+allow is hung up. That's the bit people expect and plenty of simpler
+firewalls don't do.
+
+## The log
+
+The log is where the firewall earns its keep. By default it records
+what it turned away. Give a rule (or a zone) `log=all` and it records
+the sessions it lets through as well: a line when each one starts, an
+update every five minutes for long ones, and a line when it ends, with
+the bytes, the packets and why it ended.
+
+```
+1> Riptide POLICY LOG
+2026-12-30 14:05:09 deny in "default" - ICMP 192.0.2.99:0
+    -> 10.0.0.15:0 eth0 (and 2 more)
+2026-12-30 14:06:02 dns IBrowse www.example.com A+AAAA NOERROR
+    2 answers 2606:2800:21f:cb07::1 41 ms
+2026-12-30 14:11:14 allow out "Web" IBrowse TCP 10.0.0.15:49152
+    -> 93.184.216.34:443 (www.example.com) sni www.example.com
+    eth0 #41 end tcp-fin 312s, sent 18311, received 2204811
+```
+
+(Wrapped here too.) The first is someone pinging from outside, turned
+away three times. The second is IBrowse looking up a name. The third is
+a secure web connection ending normally after five minutes.
+
+Two more things go in the log while the firewall is on:
+
+* **Every name a program looks up** (the `dns` lines): which program,
+  what name, what it got back and how long it took. It's the quickest
+  way to see what a new program talks to. `Riptide POLICY DNSLOG OFF`
+  turns these off if you'd rather not keep them.
+* **Which website an HTTPS connection is for.** A secure connection's
+  first message names the site it wants (that's SNI,
+  [RFC 6066](https://www.rfc-editor.org/rfc/rfc6066)), so the log can
+  say `www.example.com` even when the address belongs to a big shared
+  network that hosts thousands of sites. Riptide only reads that one
+  name and changes nothing.
+
+Memory holds the last 320 entries. To keep more, send them to a file
+that starts afresh when it gets big, or to a syslog server, on the
+Firewall's Log page or like this:
+
+```
+policy logfile RAM:firewall.log size=256 keep=3
+policy syslog 192.168.1.10
+```
+
+What goes to syslog is laid out the way commercial firewalls send
+theirs (`key=value` pairs: the addresses and ports, the program, the
+rule, the zones, the bytes, the TCP state), so anything that reads a
+firewall's log can read Riptide's.
+
+### Watching it on a PC
+
+If you've got a PC with Docker, the Riptide source has a ready-made
+Elasticsearch and Kibana setup in `tools/elk`. One command (`make
+elk-up`) starts it, you point Riptide's syslog at the PC, and you get a
+dashboard: a world map of where your connections go, which countries
+and networks, which programs use the most, what got blocked, the names
+looked up and the websites visited. Each entry is filled in with the
+country and the network of the other end, and the ID that Zeek,
+Suricata and Elastic Security use for the same connection, so it lines
+up with their logs too. Its README has the details. It's meant for your
+own network, so don't put it on the Internet.
+
+## What it doesn't do
+
+It's worth knowing the edges:
+
+* **It's not a router firewall.** It looks after the Amiga it runs on,
+  nothing behind it.
+* **Riptide's own traffic isn't checked**: getting an address (DHCP),
+  name lookups, the clock. Blocking those would just break things.
+* **A program that connects to a plain IP address doesn't make a DNS
+  line**, because there was no lookup. The connection is still checked
+  and logged like any other; it's just not in the DNS lines.
+* **DNS hidden inside HTTPS or TLS** (DNS over HTTPS, DNS over TLS) can't
+  be read. You'll see the connection, not the names. Few Amiga programs
+  do this.
+* **Sessions are only logged if you ask.** Without `log=all` on a rule
+  or zone, allowed connections show up in `POLICY SESSIONS` but don't go
+  in the log.
+
+## What it costs
+
+Almost nothing while it's on. A connection is checked once when it
+starts, not packet by packet. The session table takes about 22 KB and
+the log about 95 KB, and both only when the firewall first needs them.
+Logging to a file or syslog costs a little for each entry, so `log=all`
+on a busy rule is the one thing that shows up. A syslog server is
+cheaper than a file on a slow disk.
 
 # The command-line tools
 
@@ -874,6 +1139,7 @@ about:
 | [RFC 4862](https://www.rfc-editor.org/rfc/rfc4862) | IPv6 addresses from the router (SLAAC), duplicate checks |
 | [RFC 5905](https://www.rfc-editor.org/rfc/rfc5905) | NTP: network time |
 | [RFC 6056](https://www.rfc-editor.org/rfc/rfc6056) | unpredictable local ports |
+| [RFC 6066](https://www.rfc-editor.org/rfc/rfc6066) | TLS extensions, including the site name (SNI) the firewall logs |
 | [RFC 6762](https://www.rfc-editor.org/rfc/rfc6762) | mDNS: .local names |
 | [RFC 6817](https://www.rfc-editor.org/rfc/rfc6817) | LEDBAT: background transfers |
 | [RFC 6891](https://www.rfc-editor.org/rfc/rfc6891) | EDNS(0): bigger DNS answers |
