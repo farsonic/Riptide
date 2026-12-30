@@ -49,6 +49,7 @@ struct rt_socket;
 #define RT_POL_LOG_OFF    0
 #define RT_POL_LOG_DENIED 1
 #define RT_POL_LOG_ALL    2
+#define RT_POL_LOG_UNSET  3     /* a rule or default without log=: its zone's, else denied */
 
 #define RT_POL_MAXRULES 64
 #define RT_POL_MAXZONES 8
@@ -76,6 +77,15 @@ int  rt_policy_stealth(int v6);
 
 int  rt_policy_command(int argc, char **argv, char *out, u32 outlen);
 int  rt_zone_command(int argc, char **argv, char *out, u32 outlen);
+/* the log entries to the log file and syslog (policy logfile, policy
+ * syslog): from rt_stack_poll(), with the lock, which it drops while it
+ * writes the file. Returns ms until it wants to run again
+ * (RT_TIMER_NONE: nothing waiting). */
+u32  rt_policy_flush(void);
+/* how many rules and zones (besides Amiga) there are, and whether it is on */
+int  rt_policy_nrules(void);
+int  rt_policy_nzones(void);
+int  rt_policy_on(void);
 /* the zone an interface is in (0 = "Amiga", the default zone) */
 int  rt_policy_zone_of(const struct rt_netif *nif);
 void rt_policy_reset(void);

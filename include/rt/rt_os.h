@@ -73,6 +73,11 @@ void rt_chacha20_block(const u32 key[8], u32 counter, const u32 nonce[3], u8 out
 void *rt_file_create(const char *path);
 int   rt_file_write(void *f, const void *p, u32 n);
 int   rt_file_close(void *f);
+/* For log files: open for writing at the end (made when missing, others
+ * may read it meanwhile); rename and delete (0, or -1) */
+void *rt_file_append(const char *path);
+int   rt_file_rename(const char *from, const char *to);
+int   rt_file_delete(const char *path);
 
 /* Logging. level: 0=err 1=warn 2=info 3=debug */
 #define RT_LOG_ERR   0

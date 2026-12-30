@@ -166,6 +166,17 @@ static long num(const char *s)
 	return (long)v;
 }
 
+/* a number from lo to hi (decimal) into *v: 1, or 0 */
+static int num_in(const char *s, long lo, long hi, long *v)
+{
+	long x = num(s);
+
+	if (x == RP_UNSET || x < lo || x > hi || (*s == '0' && s[1]))
+		return 0;
+	*v = x;
+	return 1;
+}
+
 /* tokens from..n-1 as written, separated by one space */
 static void join_raw(const struct toks *tk, int from, char *out, size_t size)
 {
@@ -354,6 +365,36 @@ static int list_take(struct rp_line **slot, char *base, int n, size_t len, struc
 	return 0;
 }
 
+/* the security policy's words */
+static const char *const pol_actions[] = { "allow", "deny", "drop" };
+static const char *const pol_logs[] = { "off", "denied", "all" };
+
+static int pol_action(const char *s)
+{
+	int i;
+
+	for (i = 0; i < 3; i++)
+		if (eq(s, pol_actions[i]))
+			return i;
+	return -1;
+}
+
+static int pol_log(const char *s)
+{
+	int i;
+
+	for (i = 0; i < 3; i++)
+		if (eq(s, pol_logs[i]))
+			return i;
+	if (eq(s, "no"))
+		return 0;
+	if (eq(s, "deny"))
+		return 1;
+	if (eq(s, "on"))
+		return 2;
+	return -1;
+}
+
 /* "route add ..." that is not a card's default route: its entry "DEST
  * [via GW] [dev IF] [metric N] [TYPE]" into e, or 0 when the line says
  * something the editor does not keep (mtu, src ...) */
@@ -444,6 +485,10 @@ static void model_defaults(struct rp_model *m)
 	m->quickack = m->delack_segs = m->delack_ms = RP_UNSET;
 	m->ipv4 = 1;
 	m->qos = -1;
+	m->pol_on = -1;
+	for (i = 0; i < 4; i++)
+		m->pol_def[i] = m->pol_dlog[i] = -1;
+	m->pol_lfsize = m->pol_lfkeep = m->pol_slfac = RP_UNSET;
 	for (i = 0; i < RP_NSC; i++)
 		m->sc[i] = RP_UNSET;
 }
@@ -712,6 +757,59 @@ static void parse_line(struct rp_conf *c, struct rp_line *l, struct toks *tk)
 			if (route_entry(tk, e, sizeof(e)))
 				list_take(c->l_sroute, m->route[0], RP_NROUTE, RP_ROUTELEN, l, e);
 		}
+	} else if (eq(k, "zone") && (tk->n == 3 || tk->n == 4)) {
+		char e[RP_ZONELEN];
+		rt_snprintf(e, sizeof(e), "%s %s%s%s", tk->t[1], tk->t[2], tk->n == 4 ? " " : "", tk->n == 4 ? tk->t[3] : "");
+		if (rp_valid_zone(e))
+			list_take(c->l_zone, m->zone[0], RP_NZONE, RP_ZONELEN, l, e);
+	} else if (eq(k, "policy") && tk->n == 2 && (eq(tk->t[1], "on") || eq(tk->t[1], "off")) && !c->l_polon) {
+		c->l_polon = l;
+		m->pol_on = eq(tk->t[1], "on");
+	} else if (eq(k, "policy") && tk->n >= 5 && tk->n <= 6 && eq(tk->t[3], "default")) {
+		int v6 = eq(tk->t[1], "ipv6"), in = eq(tk->t[2], "in"), a = pol_action(tk->t[4]), lg = -1;
+		if (tk->n == 6 && !rt_strncasecmp(tk->t[5], "log=", 4))
+			lg = pol_log(tk->t[5] + 4);
+		if ((v6 || eq(tk->t[1], "ipv4")) && (in || eq(tk->t[2], "out")) && a >= 0 && (tk->n == 5 || lg >= 0) &&
+		    !c->l_poldef[v6 * 2 + in]) {
+			c->l_poldef[v6 * 2 + in] = l;
+			m->pol_def[v6 * 2 + in] = a;
+			m->pol_dlog[v6 * 2 + in] = lg;
+		}
+	} else if (eq(k, "policy") && tk->n >= 3 && eq(tk->t[1], "logfile") && !c->l_pollf) {
+		long sz = RP_UNSET, kp = RP_UNSET;
+		int ok = 1;
+		for (i = 3; i < tk->n; i++) {
+			if (!rt_strncasecmp(tk->t[i], "size=", 5))
+				ok &= num_in(tk->t[i] + 5, 4, 65536, &sz);
+			else if (!rt_strncasecmp(tk->t[i], "keep=", 5))
+				ok &= num_in(tk->t[i] + 5, 0, 9, &kp);
+			else
+				ok = 0;
+		}
+		if (ok && (eq(tk->t[2], "off") ? tk->n == 3 : rp_valid_logpath(tk->t[2]))) {
+			c->l_pollf = l;
+			copy(m->pol_lfpath, eq(tk->t[2], "off") ? "" : tk->t[2], sizeof(m->pol_lfpath));
+			m->pol_lfsize = (int)sz;
+			m->pol_lfkeep = (int)kp;
+		}
+	} else if (eq(k, "policy") && tk->n >= 3 && tk->n <= 4 && eq(tk->t[1], "syslog") && !c->l_polsl) {
+		int fac = RP_UNSET;
+		if (tk->n == 4 && !rt_strncasecmp(tk->t[3], "facility=local", 14) && tk->t[3][14] >= '0' &&
+		    tk->t[3][14] <= '7' && !tk->t[3][15])
+			fac = tk->t[3][14] == '0' ? RP_UNSET : tk->t[3][14] - '0';
+		else if (tk->n == 4)
+			fac = -2;
+		if (fac != -2 && (eq(tk->t[2], "off") ? tk->n == 3 :
+		                  rp_valid_sysloghost(tk->t[2]) && strlen(tk->t[2]) < sizeof(m->pol_slhost))) {
+			c->l_polsl = l;
+			copy(m->pol_slhost, eq(tk->t[2], "off") ? "" : tk->t[2], sizeof(m->pol_slhost));
+			m->pol_slfac = fac;
+		}
+	} else if (eq(k, "policy") && tk->n >= 4) {
+		char e[RP_POLLEN + 8];
+		join_raw(tk, 1, e, sizeof(e));
+		if (strlen(e) < RP_POLLEN && rp_valid_policy(e))
+			list_take(c->l_pol, m->pol[0], RP_NPOL, RP_POLLEN, l, e);
 	} else if (eq(k, "host") && tk->n == 3) {
 		char e[RP_HOSTLEN];
 		rt_snprintf(e, sizeof(e), "%s %s", tk->t[1], tk->t[2]);
@@ -883,6 +981,8 @@ int rp_conf_load(struct rp_conf *c, const char *text, size_t len)
 	memcpy(c->h_host, c->orig.host, sizeof(c->h_host));
 	memcpy(c->h_neigh, c->orig.neigh, sizeof(c->h_neigh));
 	memcpy(c->h_addr6, c->orig.addr6, sizeof(c->h_addr6));
+	memcpy(c->h_zone, c->orig.zone, sizeof(c->h_zone));
+	memcpy(c->h_pol, c->orig.pol, sizeof(c->h_pol));
 	copy(c->h_ifname, c->orig.ifc[0].ifname, sizeof(c->h_ifname));
 	copy(c->h_vifname, c->orig.ifc[0].ifname, sizeof(c->h_vifname));
 	copy(c->h_a6ifname, c->orig.ifc[0].ifname, sizeof(c->h_a6ifname));
@@ -948,6 +1048,8 @@ static char *list_base(struct rp_model *m, int which, int *n, size_t *len)
 	case RP_LIST_HOST:  *n = RP_NHOST;  *len = RP_HOSTLEN;  return m->host[0];
 	case RP_LIST_NEIGH: *n = RP_NNEIGH; *len = RP_NEIGHLEN; return m->neigh[0];
 	case RP_LIST_ADDR6: *n = RP_NADDR6; *len = RP_ADDR6LEN; return m->addr6[0];
+	case RP_LIST_ZONE:  *n = RP_NZONE;  *len = RP_ZONELEN;  return m->zone[0];
+	case RP_LIST_POLICY: *n = RP_NPOL;  *len = RP_POLLEN;   return m->pol[0];
 	}
 	*n = RP_NQRULE;
 	*len = RP_LONG;
@@ -1140,6 +1242,12 @@ static void list_line(const struct rp_conf *c, int which, const char *e, char *b
 		rp_entry_if(&c->cur, e, ifn, sizeof(ifn));
 		rt_snprintf(buf, size, "ifconfig %s inet6 %s", ifn, rp_entry_body(e));
 		break;
+	case RP_LIST_ZONE:
+		rt_snprintf(buf, size, "zone %s", e);
+		break;
+	case RP_LIST_POLICY:
+		rt_snprintf(buf, size, "policy %s", e);
+		break;
 	default:
 		rt_snprintf(buf, size, "%s rule %s", RP_KW_QOS, e);
 	}
@@ -1292,6 +1400,98 @@ static int sync_iface(struct rp_conf *c, int k)
 	return r;
 }
 
+/* the security policy's lines: the zones, then the switch and the
+ * defaults, then the rules (new ones at the end of the file when there
+ * were none) */
+static struct rp_line *pol_last(struct rp_conf *c)
+{
+	struct rp_line *a = NULL;
+	int i;
+
+	for (i = 0; i < RP_NZONE; i++)
+		if (c->l_zone[i])
+			a = c->l_zone[i];
+	if (c->l_polon)
+		a = c->l_polon;
+	for (i = 0; i < 4; i++)
+		if (c->l_poldef[i])
+			a = c->l_poldef[i];
+	if (c->l_pollf)
+		a = c->l_pollf;
+	if (c->l_polsl)
+		a = c->l_polsl;
+	return a;
+}
+
+/* "policy logfile ..." and "policy syslog ..." of the model ("... off"
+ * when there is none: what a running stack is told) */
+static void pol_logfile_line(const struct rp_model *n, char *buf, size_t len)
+{
+	char sz[16] = "", kp[16] = "";
+
+	if (!n->pol_lfpath[0]) {
+		rt_snprintf(buf, len, "policy logfile off");
+		return;
+	}
+	if (n->pol_lfsize != RP_UNSET)
+		rt_snprintf(sz, sizeof(sz), " size=%d", n->pol_lfsize);
+	if (n->pol_lfkeep != RP_UNSET)
+		rt_snprintf(kp, sizeof(kp), " keep=%d", n->pol_lfkeep);
+	rt_snprintf(buf, len, "policy logfile %s%s%s", n->pol_lfpath, sz, kp);
+}
+
+static void pol_syslog_line(const struct rp_model *n, char *buf, size_t len)
+{
+	if (!n->pol_slhost[0])
+		rt_snprintf(buf, len, "policy syslog off");
+	else if (n->pol_slfac >= 1 && n->pol_slfac <= 7)
+		rt_snprintf(buf, len, "policy syslog %s facility=local%d", n->pol_slhost, n->pol_slfac);
+	else
+		rt_snprintf(buf, len, "policy syslog %s", n->pol_slhost);
+}
+
+static int sync_policy(struct rp_conf *c)
+{
+	static const char *const fam[2] = { "ipv4", "ipv6" }, *const dir[2] = { "out", "in" };
+	const struct rp_model *o = &c->orig, *n = &c->cur;
+	struct rp_line *anchor = NULL;
+	char buf[LINEMAX];
+	int i, r = 0;
+
+	/* new zones before the first rule, so the rules can name them */
+	for (i = 0; i < RP_NZONE; i++)
+		if (c->l_zone[i])
+			anchor = c->l_zone[i];
+	if (!anchor && c->l_pol[0] && c->l_pol[0]->prev)
+		anchor = c->l_pol[0]->prev;
+	r |= sync_list(c, RP_LIST_ZONE, c->l_zone, c->h_zone[0], n->zone[0], RP_NZONE, RP_ZONELEN, anchor);
+	if (o->pol_on != n->pol_on) {
+		rt_snprintf(buf, sizeof(buf), "policy %s", n->pol_on ? "on" : "off");
+		r |= put(c, &c->l_polon, pol_last(c), n->pol_on < 0 ? NULL : buf);
+	}
+	for (i = 0; i < 4; i++)
+		if (o->pol_def[i] != n->pol_def[i] || o->pol_dlog[i] != n->pol_dlog[i]) {
+			int a = n->pol_def[i] < 0 ? 0 : n->pol_def[i];
+			rt_snprintf(buf, sizeof(buf), "policy %s %s default %s%s%s", fam[i / 2], dir[i % 2], pol_actions[a],
+			            n->pol_dlog[i] >= 0 ? " log=" : "", n->pol_dlog[i] >= 0 ? pol_logs[n->pol_dlog[i]] : "");
+			r |= put(c, &c->l_poldef[i], pol_last(c),
+			         n->pol_def[i] < 0 && n->pol_dlog[i] < 0 ? NULL : buf);
+		}
+	if (str_changed(o->pol_lfpath, n->pol_lfpath) || o->pol_lfsize != n->pol_lfsize || o->pol_lfkeep != n->pol_lfkeep) {
+		pol_logfile_line(n, buf, sizeof(buf));
+		r |= put(c, &c->l_pollf, pol_last(c), n->pol_lfpath[0] ? buf : NULL);
+	}
+	if (str_changed(o->pol_slhost, n->pol_slhost) || o->pol_slfac != n->pol_slfac) {
+		pol_syslog_line(n, buf, sizeof(buf));
+		r |= put(c, &c->l_polsl, pol_last(c), n->pol_slhost[0] ? buf : NULL);
+	}
+	/* a rule put first goes where the first one is: the order is the
+	 * order of the file */
+	anchor = c->l_pol[0] ? c->l_pol[0]->prev : pol_last(c);
+	r |= sync_list(c, RP_LIST_POLICY, c->l_pol, c->h_pol[0], n->pol[0], RP_NPOL, RP_POLLEN, anchor);
+	return r;
+}
+
 /* bring the lines in line with c->cur */
 static int sync_lines(struct rp_conf *c)
 {
@@ -1399,6 +1599,7 @@ static int sync_lines(struct rp_conf *c)
 		if (c->l_dns[i])
 			anchor = c->l_dns[i];
 	r |= sync_list(c, RP_LIST_HOST, c->l_host, c->h_host[0], n->host[0], RP_NHOST, RP_HOSTLEN, anchor);
+	r |= sync_policy(c);
 	return r ? -1 : 0;
 }
 
@@ -1475,6 +1676,17 @@ static int is_bound(const struct rp_conf *c, const struct rp_line *l)
 			return 1;
 	for (i = 0; i < RP_NVLAN; i++)
 		if (l == c->l_vlan[i])
+			return 1;
+	for (i = 0; i < RP_NZONE; i++)
+		if (l == c->l_zone[i])
+			return 1;
+	for (i = 0; i < RP_NPOL; i++)
+		if (l == c->l_pol[i])
+			return 1;
+	if (l == c->l_polon || l == c->l_pollf || l == c->l_polsl)
+		return 1;
+	for (i = 0; i < 4; i++)
+		if (l == c->l_poldef[i])
 			return 1;
 	return 0;
 }
@@ -1594,6 +1806,24 @@ int rp_list_add(struct rp_conf *c, int which, const char *text)
 	memset(e, 0, size);
 	copy(e, text, size);
 	return 0;
+}
+
+int rp_list_move(struct rp_conf *c, int which, int i, int dir)
+{
+	int n, j = i + dir;
+	size_t size;
+	char *a, *b, t[RP_POLLEN];
+
+	if ((dir != 1 && dir != -1) || i < 0 || j < 0 || j >= rp_list_count(c, which))
+		return -1;
+	a = list_entry(&c->cur, which, i, &n, &size);
+	b = list_entry(&c->cur, which, j, &n, &size);
+	if (!a || !b || size > sizeof(t))
+		return -1;
+	memcpy(t, a, size);
+	memcpy(a, b, size);
+	memcpy(b, t, size);
+	return j;
 }
 
 /* ---- interfaces of the model ---- */
@@ -2384,6 +2614,12 @@ static int vlan_made(const struct rp_model *o, const struct rp_model *n, const c
 	return 0;
 }
 
+static int policy_changed(const struct rp_model *o, const struct rp_model *n)
+{
+	return list_changed(o, n, RP_LIST_ZONE) || list_changed(o, n, RP_LIST_POLICY) || o->pol_on != n->pol_on ||
+	       memcmp(o->pol_def, n->pol_def, sizeof(o->pol_def)) || memcmp(o->pol_dlog, n->pol_dlog, sizeof(o->pol_dlog));
+}
+
 int rp_live_commands(const struct rp_conf *c, void (*fn)(const char *line, void *arg), void *arg)
 {
 	const struct rp_model *o = c->have_applied ? &c->applied : &c->orig, *n = &c->cur;
@@ -2478,6 +2714,45 @@ int rp_live_commands(const struct rp_conf *c, void (*fn)(const char *line, void 
 			rt_snprintf(buf, sizeof(buf), "%s rule %s", RP_KW_QOS, n->qrule[i]);
 			fn(buf, arg);
 		}
+	}
+	if (policy_changed(o, n)) {
+		static const char *const fam[2] = { "ipv4", "ipv6" }, *const dir[2] = { "out", "in" };
+		/* all of it again: no rules, the zones, the defaults, the rules */
+		fn("policy flush", arg);
+		for (i = 0; i < RP_NZONE && o->zone[i][0]; i++)
+			if (!list_has(n, RP_LIST_ZONE, o->zone[i])) {
+				size_t k = 0;
+				while (o->zone[i][k] && o->zone[i][k] != ' ')
+					k++;
+				rt_snprintf(buf, sizeof(buf), "zone %.*s", (int)k, o->zone[i]);
+				fn(buf, arg);
+			}
+		for (i = 0; i < RP_NZONE && n->zone[i][0]; i++) {
+			rt_snprintf(buf, sizeof(buf), "zone %s", n->zone[i]);
+			fn(buf, arg);
+		}
+		for (i = 0; i < 4; i++)
+			if (n->pol_def[i] >= 0 || n->pol_dlog[i] >= 0) {
+				rt_snprintf(buf, sizeof(buf), "policy %s %s default %s%s%s", fam[i / 2], dir[i % 2],
+				            pol_actions[n->pol_def[i] < 0 ? 0 : n->pol_def[i]], n->pol_dlog[i] >= 0 ? " log=" : "",
+				            n->pol_dlog[i] >= 0 ? pol_logs[n->pol_dlog[i]] : "");
+				fn(buf, arg);
+			}
+		for (i = 0; i < RP_NPOL && n->pol[i][0]; i++) {
+			rt_snprintf(buf, sizeof(buf), "policy %s", n->pol[i]);
+			fn(buf, arg);
+		}
+		if (n->pol_on != o->pol_on)
+			fn(n->pol_on == 0 ? "policy off" : "policy on", arg);
+	}
+	/* the log's outputs: not touched by "policy flush" */
+	if (str_changed(o->pol_lfpath, n->pol_lfpath) || o->pol_lfsize != n->pol_lfsize || o->pol_lfkeep != n->pol_lfkeep) {
+		pol_logfile_line(n, buf, sizeof(buf));
+		fn(buf, arg);
+	}
+	if (str_changed(o->pol_slhost, n->pol_slhost) || o->pol_slfac != n->pol_slfac) {
+		pol_syslog_line(n, buf, sizeof(buf));
+		fn(buf, arg);
 	}
 	same0 = !str_changed(o->ifc[0].ifname, n->ifc[0].ifname);
 	/* removed addresses first (from interfaces the stack has) */
@@ -2637,4 +2912,287 @@ int rp_live_commands(const struct rp_conf *c, void (*fn)(const char *line, void 
 	      list_changed(o, n, RP_LIST_ADDR6)) && str_changed(o->ifc[0].ifname, n->ifc[0].ifname)))
 		restart = 1;
 	return restart;
+}
+
+/* ---- the security policy ---- */
+
+int rp_pol_words(const char *s, char (*w)[RP_POLLEN], int max)
+{
+	int n = 0;
+
+	for (;;) {
+		size_t k = 0;
+		int q = 0;
+		while (is_space(*s))
+			s++;
+		if (!*s)
+			return n;
+		if (n >= max)
+			return -1;
+		for (; *s && (q || !is_space(*s)); s++) {
+			if (*s == '"')
+				q = !q;
+			else if (k + 1 < RP_POLLEN)
+				w[n][k++] = *s;
+		}
+		w[n++][k] = 0;
+		if (q)
+			return -1;
+	}
+}
+
+/* a zone's name: letters, digits, - and _, not Amiga or any */
+static int pol_zone_name(const char *s)
+{
+	size_t i, n = strlen(s);
+
+	if (!n || n > 15 || eq(s, "Amiga") || eq(s, "any"))
+		return 0;
+	for (i = 0; i < n; i++)
+		if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') ||
+		      s[i] == '-' || s[i] == '_'))
+			return 0;
+	return 1;
+}
+
+/* interface names (may end in or hold *), commas between */
+static int pol_if_list(const char *s)
+{
+	size_t n = strlen(s), i;
+
+	if (!n || n > 63 || s[0] == ',' || s[n - 1] == ',')
+		return 0;
+	for (i = 0; i < n; i++)
+		if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') ||
+		      s[i] == '.' || s[i] == '*' || s[i] == '?' || s[i] == '_' || s[i] == '-' ||
+		      (s[i] == ',' && s[i + 1] != ',')))
+			return 0;
+	return 1;
+}
+
+int rp_valid_zone(const char *s)
+{
+	char a[RP_ZONELEN], b[RP_ZONELEN], l[16], x[4];
+
+	if (strlen(s) >= RP_ZONELEN || !next_word(&s, a, sizeof(a)) || !next_word(&s, b, sizeof(b)))
+		return 0;
+	/* and its log=, if any */
+	if (next_word(&s, l, sizeof(l)) && (next_word(&s, x, sizeof(x)) || rt_strncasecmp(l, "log=", 4) ||
+	                                    pol_log(l + 4) < 0))
+		return 0;
+	return pol_zone_name(a) && pol_if_list(b);
+}
+
+/* a file for the policy log: a name without spaces, quotes or ';' */
+int rp_valid_logpath(const char *s)
+{
+	size_t i, n = strlen(s);
+
+	if (!n || n >= RP_STR || eq(s, "off"))
+		return 0;
+	for (i = 0; i < n; i++)
+		if (s[i] <= ' ' || s[i] == '"' || s[i] == ';' || s[i] == '#')
+			return 0;
+	return s[n - 1] != ':' && s[n - 1] != '/';
+}
+
+/* ADDRESS, ADDRESS:PORT or [IPV6]:PORT */
+int rp_valid_sysloghost(const char *s)
+{
+	char h[RP_ADDR];
+	const char *p = NULL, *e;
+	size_t n;
+	long port;
+
+	if (s[0] == '[') {
+		e = strchr(s, ']');
+		if (!e || (e[1] && e[1] != ':'))
+			return 0;
+		n = (size_t)(e - s - 1);
+		p = e[1] ? e + 2 : NULL;
+		s++;
+	} else if ((e = strchr(s, ':')) != NULL && !strchr(e + 1, ':')) {
+		n = (size_t)(e - s);
+		p = e + 1;
+	} else {
+		n = strlen(s);
+	}
+	if (!n || n >= sizeof(h))
+		return 0;
+	memcpy(h, s, n);
+	h[n] = 0;
+	if (p && !num_in(p, 1, 65535, &port))
+		return 0;
+	return rp_valid_ip(h);
+}
+
+static const char *const pol_services[] = {
+	"ftp", "ssh", "telnet", "smtp", "dns", "domain", "http", "pop3", "ntp", "imap", "https", "submission",
+	"imaps", "pop3s", "irc", "mdns"
+};
+
+/* a port number or service name of s (up to its end, '-' or ','): its
+ * length, or 0 */
+static size_t pol_port(const char *s, long *v)
+{
+	size_t i, n;
+
+	if (*s >= '0' && *s <= '9') {
+		long x = 0;
+		for (i = 0; s[i] >= '0' && s[i] <= '9' && i < 6; i++)
+			x = x * 10 + (s[i] - '0');
+		if (x < 1 || x > 65535)
+			return 0;
+		*v = x;
+		return i;
+	}
+	for (i = 0; i < sizeof(pol_services) / sizeof(pol_services[0]); i++) {
+		n = strlen(pol_services[i]);
+		if (!rt_strncasecmp(s, pol_services[i], n) && (!s[n] || s[n] == ',' || s[n] == '-')) {
+			*v = 1000000 + (long)i;   /* a name: no order to check */
+			return n;
+		}
+	}
+	return 0;
+}
+
+static int pol_ports(const char *s)
+{
+	int cnt = 0;
+
+	if (eq(s, "any"))
+		return 1;
+	while (*s) {
+		long a, b;
+		size_t k = pol_port(s, &a);
+		if (!k || ++cnt > 8)
+			return 0;
+		s += k;
+		if (*s == '-') {
+			k = pol_port(s + 1, &b);
+			if (!k || (a < 1000000 && b < 1000000 && b < a))
+				return 0;
+			s += 1 + k;
+		}
+		if (*s == ',')
+			s++;
+		else if (*s)
+			return 0;
+	}
+	return cnt > 0;
+}
+
+/* A.B.C.D (already checked) as a number for comparing */
+static unsigned long pol_v4(const char *s)
+{
+	unsigned long v = 0;
+
+	while (*s) {
+		unsigned long o = 0;
+		while (*s >= '0' && *s <= '9')
+			o = o * 10 + (unsigned long)(*s++ - '0');
+		v = v << 8 | o;
+		if (*s == '.')
+			s++;
+		else
+			break;
+	}
+	return v & 0xffffffffUL;
+}
+
+static int pol_addr(int v6, const char *s)
+{
+	return v6 ? rp_valid_ip6(s, 0) && strchr(s, ':') : rp_valid_ip4(s, 0);
+}
+
+/* addresses, prefixes A/N and ranges A-B, commas between (at most 8) */
+static int pol_addrs(int v6, const char *s)
+{
+	char item[RP_POLLEN];
+	int cnt = 0;
+
+	while (*s) {
+		size_t k = 0;
+		char *dash;
+		for (; *s && *s != ','; s++)
+			if (k + 1 < sizeof(item))
+				item[k++] = *s;
+		item[k] = 0;
+		if (*s == ',')
+			s++;
+		if (!k || ++cnt > 8)
+			return 0;
+		if (eq(item, "any"))
+			continue;
+		if (strchr(item, '/')) {
+			if (!(v6 ? rp_valid_ip6(item, 1) : rp_valid_ip4(item, 1)))
+				return 0;
+			continue;
+		}
+		if ((dash = strchr(item, '-')) != NULL) {
+			*dash = 0;
+			if (!pol_addr(v6, item) || !pol_addr(v6, dash + 1))
+				return 0;
+			if (!v6 && pol_v4(item) > pol_v4(dash + 1))
+				return 0;
+			continue;
+		}
+		if (!pol_addr(v6, item))
+			return 0;
+	}
+	return cnt > 0;
+}
+
+int rp_valid_policy(const char *s)
+{
+	static char w[24][RP_POLLEN];      /* one caller at a time (the editor, the host tests) */
+	int n = rp_pol_words(s, w, 24), i, v6, proto = 0, ports = 0;
+
+	if (n < 3 || strlen(s) >= RP_POLLEN)
+		return 0;
+	if (!eq(w[0], "ipv4") && !eq(w[0], "ipv6"))
+		return 0;
+	v6 = eq(w[0], "ipv6");
+	if ((!eq(w[1], "out") && !eq(w[1], "in")) || pol_action(w[2]) < 0)
+		return 0;
+	for (i = 3; i < n; i++) {
+		const char *v = strchr(w[i], '=');
+		size_t kl = v ? (size_t)(v - w[i]) : strlen(w[i]);
+		if (!v) {
+			if (!eq(w[i], "disabled"))
+				return 0;
+			continue;
+		}
+		v++;
+		if (kl == 4 && !rt_strncasecmp(w[i], "name", 4)) {
+			if (!v[0] || strlen(v) > 31)
+				return 0;
+		} else if (kl == 7 && !rt_strncasecmp(w[i], "program", 7)) {
+			if (!v[0] || strlen(v) > 47 || strchr(v, ' '))
+				return 0;
+		} else if (kl == 4 && !rt_strncasecmp(w[i], "zone", 4)) {
+			if (!eq(v, "any") && !eq(v, "Amiga") && !pol_zone_name(v))
+				return 0;
+		} else if ((kl == 7 && !rt_strncasecmp(w[i], "address", 7)) || (kl == 4 && !rt_strncasecmp(w[i], "addr", 4))) {
+			if (!pol_addrs(v6, v))
+				return 0;
+		} else if (kl == 5 && !rt_strncasecmp(w[i], "proto", 5)) {
+			if (eq(v, "tcp") || eq(v, "udp"))
+				proto = 1;
+			else if (eq(v, "icmp") || eq(v, "icmpv6") || eq(v, "ping"))
+				proto = 2;
+			else if (!eq(v, "any"))
+				return 0;
+		} else if ((kl == 4 && !rt_strncasecmp(w[i], "port", 4)) || (kl == 5 && !rt_strncasecmp(w[i], "sport", 5))) {
+			if (!pol_ports(v))
+				return 0;
+			ports = !eq(v, "any");
+		} else if (kl == 3 && !rt_strncasecmp(w[i], "log", 3)) {
+			if (pol_log(v) < 0)
+				return 0;
+		} else {
+			return 0;
+		}
+	}
+	return !(ports && proto == 2);
 }

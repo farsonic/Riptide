@@ -1059,6 +1059,56 @@ void *rt_file_create(const char *path)
 	return fh ? (void *)fh : NULL;
 }
 
+void *rt_file_append(const char *path)
+{
+	struct Process *me = (struct Process *)FindTask(NULL);
+	APTR win;
+	BPTR fh;
+
+	if (me->pr_Task.tc_Node.ln_Type != NT_PROCESS)
+		return NULL;
+	win = me->pr_WindowPtr;
+	me->pr_WindowPtr = (APTR)-1;
+	/* a shared lock: Type and More can read the log while Riptide writes */
+	fh = Open((CONST_STRPTR)path, MODE_READWRITE);
+	me->pr_WindowPtr = win;
+	if (fh && Seek(fh, 0, OFFSET_END) < 0) {
+		Close(fh);
+		fh = 0;
+	}
+	return fh ? (void *)fh : NULL;
+}
+
+int rt_file_rename(const char *from, const char *to)
+{
+	struct Process *me = (struct Process *)FindTask(NULL);
+	APTR win;
+	LONG r;
+
+	if (me->pr_Task.tc_Node.ln_Type != NT_PROCESS)
+		return -1;              /* dos.library needs a process */
+	win = me->pr_WindowPtr;
+	me->pr_WindowPtr = (APTR)-1;
+	r = Rename((CONST_STRPTR)from, (CONST_STRPTR)to);
+	me->pr_WindowPtr = win;
+	return r ? 0 : -1;
+}
+
+int rt_file_delete(const char *path)
+{
+	struct Process *me = (struct Process *)FindTask(NULL);
+	APTR win;
+	LONG r;
+
+	if (me->pr_Task.tc_Node.ln_Type != NT_PROCESS)
+		return -1;              /* dos.library needs a process */
+	win = me->pr_WindowPtr;
+	me->pr_WindowPtr = (APTR)-1;
+	r = DeleteFile((CONST_STRPTR)path);
+	me->pr_WindowPtr = win;
+	return r ? 0 : -1;
+}
+
 int rt_file_write(void *f, const void *p, u32 n)
 {
 	return Write((BPTR)f, (APTR)p, (LONG)n) == (LONG)n ? 0 : -1;

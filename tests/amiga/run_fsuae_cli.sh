@@ -243,6 +243,15 @@ rtdiag_t|rtdiag -o DH0:T/rd1 -t 2
 rtdiag_i|rtdiag -o DH0:T/rd2 -i lo0 -s 64 -v ping -c 1 127.0.0.1
 BG|tbreak 2 C rtdiag
 rtdiag_brk|rtdiag -o DH0:T/rd3 -t 60
+pol_lf|Riptide POLICY logfile DH0:out/policy.log size=4 keep=1
+pol_zone|Riptide ZONE Net eth0 log=all
+pol_rule|Riptide POLICY ipv4 out deny name=Nope address=10.0.2.99 proto=tcp
+pol_nc|nc -d -w 2 10.0.2.99 80
+pol_wait|ping -c 12 127.0.0.1
+pol_show|Riptide POLICY
+pol_log|Riptide POLICY LOG
+pol_lf_off|Riptide POLICY logfile off
+pol_flush|Riptide POLICY FLUSH
 rt_status|Riptide STATUS
 CMDS
 {
@@ -461,6 +470,15 @@ expect sc_h '^Usage:'
 # ---- nc: the file came through each way
 for f in nc_4 nc_T nc_I; do expect $f '^interface eth0 device=uaenet\.device'; done
 expect nc_L 'Connection refused'
+# the security policy's log in a file: written by the stack's process
+# through dos.library, an entry once its 10 s for repeats are over
+expect pol_show '^zone Net eth0 log=all' 'log file DH0:out/policy\.log \(rotated at 4 KB, 1 kept\)' 'name="Nope"'
+expect pol_log 'deny out "Nope" nc TCP -> 10\.0\.2\.99:80'
+if ! grep -Eq 'action=deny dir=out rule="Nope" family=ipv4 proto=TCP src=- dst=10\.0\.2\.99 dport=80 if=eth0 zone=Net program=nc count=1$' "$dh0/out/policy.log" 2>/dev/null; then
+	echo "FAIL policy.log: no key=value line for the denied nc"
+	sed 's/^/  | /' "$dh0/out/policy.log" 2>/dev/null
+	fails=$((fails + 1))
+fi
 expect nc_h '^usage: nc'
 expect nc_help '^usage: nc'
 expect ftp_help '[Uu]sage: ftp'

@@ -33,6 +33,10 @@ static char *fhelp[NF];                  /* bubble texts, allocated */
 static const char *cyl[NF][8];           /* translated cycle labels */
 static Object *lst[RP_NPAGES], *lline[RP_NPAGES], *lbtn[RP_NPAGES][3], *lhelp_obj[RP_NPAGES][4];
 static char *lhelp[RP_NPAGES][4];
+/* Move up and Move down of the ordered list page (rp_page_ordered) */
+static Object *lmove[2];
+static char *lmovehelp[2];
+static int lmove_page = -1;
 /* the forms of the list pages (prefs_fields.c's rp_lfields[]) */
 static Object *lfobj[RP_NLFIELDS_MAX], *lflab[RP_NLFIELDS_MAX];
 static char *lfhelp[RP_NLFIELDS_MAX];
@@ -195,6 +199,9 @@ static long mui_request(const char *text, const char *buttons)
 	for (i = 0; i < RP_NPAGES * 3; i++)
 		if (lbtn[i / 3][i % 3])
 			mui_set(lbtn[i / 3][i % 3], MUIA_Selected, FALSE);
+	for (i = 0; i < 2; i++)
+		if (lmove[i])
+			mui_set(lmove[i], MUIA_Selected, FALSE);
 	mui_set(win, MUIA_Window_Sleep, TRUE);
 	mui_set(dlg, MUIA_Window_Open, TRUE);
 	rp_log("message: %s", text);
@@ -292,7 +299,10 @@ static void form_disabled(int p)
 				mui_set(lfobj[i], MUIA_QLabel_Text, (ULONG)lv.tx[i]);
 			if (mui_get(lfobj[i], MUIA_Disabled) != dis) {
 				mui_set(lfobj[i], MUIA_Disabled, dis);
-				mui_set(lflab[i], MUIA_Disabled, dis);
+				/* in the rule window a ghosted label vanishes into
+				 * the window's background: it stays as it is */
+				if (!rp_page_window(p))
+					mui_set(lflab[i], MUIA_Disabled, dis);
 			}
 		}
 }
@@ -329,9 +339,104 @@ static void form_read(int p)
 	rp_lform_update(p, &lv, form_names(p));
 }
 
+/* ---- the security rules as a firewall shows them: columns, a title row,
+ * the defaults at the bottom ---- */
+static struct Hook pol_hook;
+static const char *pol_titles[RP_PCOLS];
+/* the list holds "N\tENTRY" for a rule and "\1K" for default K (v6*2+in) */
+#define POL_DEFROW 1
+
+static void pol_default_cols(int k, char (*col)[RP_PCOLW])
+{
+	static const char *const act[3] = { "Allow", "Deny", "Drop" };
+	static const char *const logs[3] = { "log denied", "no log", "log all" };
+	int a = rp_cfg.cur.pol_def[k], lg = rp_cfg.cur.pol_dlog[k], in = k & 1;
+
+	rt_strlcpy(col[0], "", RP_PCOLW);
+	rt_strlcpy(col[1], tr("Default"), RP_PCOLW);
+	rt_snprintf(col[2], RP_PCOLW, "%s %s", k >= 2 ? "IPv6" : "IPv4", in ? "in" : "out");
+	rt_strlcpy(col[3], in ? "any" : tr("This Amiga"), RP_PCOLW);
+	rt_strlcpy(col[4], "any", RP_PCOLW);
+	rt_strlcpy(col[5], in ? tr("This Amiga") : "any", RP_PCOLW);
+	rt_strlcpy(col[6], "any", RP_PCOLW);
+	rt_strlcpy(col[7], tr(act[a >= 0 && a < 3 ? a : 0]), RP_PCOLW);
+	rt_strlcpy(col[8], lg >= 0 && lg < 3 ? tr(logs[lg]) : "", RP_PCOLW);
+}
+
+/* Nine columns need a wide screen: below POL_WIDE pixels the list shows
+ * #, Name, Type, Action and the rule in words (MUI 3.8's lists neither
+ * scroll sideways nor clip a column to a share) */
+#define POL_WIDE 1000
+static int scr_width = 640;
+#define POL_NARROW (scr_width < POL_WIDE)
+static const int pol_narrow_cols[4] = { 0, 1, 2, 7 };
+
+/* MUI asks for a row's cells (entry NULL: the titles) */
+DISPATCHER(pol_display)
+{
+	static char col[RP_PCOLS][RP_PCOLW], cell[RP_PCOLS][RP_PCOLW + 4], rule[RP_PCOLW];
+	char **array = (char **)obj;
+	const char *entry = (const char *)msg, *tab;
+	int i, italic;
+	if (!cl && !entry)
+		return 0;               /* (cl is MUI's hook: not used) */
+	if (!entry) {
+		if (POL_NARROW) {
+			for (i = 0; i < 4; i++)
+				array[i] = (char *)pol_titles[pol_narrow_cols[i]];
+			array[4] = (char *)tr("Rule");
+		} else {
+			for (i = 0; i < RP_PCOLS; i++)
+				array[i] = (char *)pol_titles[i];
+		}
+		return 0;
+	}
+	tab = NULL;
+	if (entry[0] == POL_DEFROW) {
+		pol_default_cols(entry[1] - '0', col);
+		italic = 1;                     /* the defaults: as a firewall greys its own */
+	} else {
+		tab = strchr(entry, '\t');
+		tab = tab ? tab + 1 : entry;
+		rp_pol_cols((int)rt_strtoul(entry, NULL, 10), tab, col);
+		italic = !strncmp(col[8], "disabled", 8);
+	}
+	if (POL_NARROW) {
+		for (i = 0; i < 4; i++) {
+			rt_snprintf(cell[i], sizeof(cell[i]), "%s%s", italic ? "\033i" : "", col[pol_narrow_cols[i]]);
+			array[i] = cell[i];
+		}
+		const char *r = rule;
+		if (tab) {
+			/* "IPv4 out: Allow "Web" ...": Type and Action have the start */
+			rp_list_row(P_PRULE, tab, form_names(P_PRULE), rule, sizeof(rule) - 2);
+			if ((r = strchr(rule, ':')) != NULL) {
+				for (r++; *r == ' '; r++)
+					;
+				while (*r && *r != ' ')
+					r++;
+				while (*r == ' ')
+					r++;
+			} else {
+				r = rule;
+			}
+		} else {
+			rt_strlcpy(rule, tr("everything else"), sizeof(rule));
+		}
+		rt_snprintf(cell[4], sizeof(cell[4]), "%s%s", italic ? "\033i" : "", r);
+		array[4] = cell[4];
+		return 0;
+	}
+	for (i = 0; i < RP_PCOLS; i++) {
+		rt_snprintf(cell[i], sizeof(cell[i]), "%s%s", italic ? "\033i" : "", col[i]);
+		array[i] = cell[i];
+	}
+	return 0;
+}
+
 static void fill_list(int p)
 {
-	char row[160];
+	char row[RP_POLLEN + 8];
 	int i, n = rp_list_n(p);
 
 	if (!lst[p])
@@ -340,12 +445,23 @@ static void fill_list(int p)
 	mui_do(lst[p], MUIM_List_Clear);
 	for (i = 0; i < n; i++) {
 		const char *e = rp_list_at(p, i);
-		if (has_form(p)) {
+		if (rp_page_window(p)) {
+			rt_snprintf(row, sizeof(row), "%d\t%s", i, e);
+			e = row;
+		} else if (has_form(p)) {
 			rp_list_row(p, e, form_names(p), row, sizeof(row));
 			e = row;
 		}
 		mui_do(lst[p], MUIM_List_InsertSingle, (ULONG)e, MUIV_List_Insert_Bottom);
 	}
+	if (rp_page_window(p))
+		for (i = 0; i < 4; i++) {
+			/* the defaults: IPv4 out and in, IPv6 out and in */
+			row[0] = POL_DEFROW;
+			row[1] = (char)('0' + i);
+			row[2] = 0;
+			mui_do(lst[p], MUIM_List_InsertSingle, (ULONG)row, MUIV_List_Insert_Bottom);
+		}
 	mui_set(lst[p], MUIA_List_Quiet, FALSE);
 }
 
@@ -579,10 +695,16 @@ static void go_page(int p)
 
 /* the text of the string fields into the model; -1 (and the field shown
  * with a message) on a bad number */
+static int rule_sync(int p);
+
 static int harvest(void)
 {
 	char err[80], msg[200], name[48];
 	int i;
+
+	/* rules dragged into a new order and nothing clicked since */
+	if (lst[P_PRULE] && rule_sync(P_PRULE))
+		fill_list(P_PRULE);
 
 	for (i = 0; i < rp_nfields; i++) {
 		const struct rp_field *f = &rp_fields[i];
@@ -833,7 +955,7 @@ static Object *lform_gadget(int i)
 /* The form of a list page: a label and a row per field, the fields
  * marked LF_SAMEROW on the row of the one before with their own label.
  * A row of strings fills the width; cycles keep their size. */
-static Object *lform_build(int p)
+static Object *lform_rows(int p, int from, int to)
 {
 	Object *cols = mui_new(MUIC_Group, MUIA_Group_Columns, 2, MUIA_Group_HorizSpacing, 8,
 	                       MUIA_Group_VertSpacing, theme_compact() ? 1 : 3, MUIA_VertWeight, 0, TAGEND);
@@ -841,13 +963,13 @@ static Object *lform_build(int p)
 
 	if (!cols)
 		return NULL;
-	for (i = 0; i < rp_nlfields; i++) {
+	for (i = from; i <= to; i++) {
 		const struct rp_lfield *f = &rp_lfields[i];
 		Object *row, *r;
 		int last = i, fills = 0;
 		if (f->page != p || (f->flags & LF_SAMEROW))
 			continue;
-		while (last + 1 < rp_nlfields && rp_lfields[last + 1].page == p && (rp_lfields[last + 1].flags & LF_SAMEROW))
+		while (last + 1 <= to && rp_lfields[last + 1].page == p && (rp_lfields[last + 1].flags & LF_SAMEROW))
 			last++;
 		row = mui_new(MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_Group_Spacing, 8, TAGEND);
 		if (!row)
@@ -879,6 +1001,15 @@ static Object *lform_build(int p)
 		mui_do(cols, OM_ADDMEMBER, (ULONG)lflab[i]);
 		mui_do(cols, OM_ADDMEMBER, (ULONG)row);
 	}
+	return cols;
+}
+
+static Object *lform_build(int p)
+{
+	Object *cols = lform_rows(p, 0, rp_nlfields - 1);
+
+	if (!cols)
+		return NULL;
 	if (page_dyn(p) >= 0) {
 		struct rp_lnames nm;
 		rp_lform_names(&rp_cfg.cur, p, &nm);
@@ -906,16 +1037,49 @@ static Object *list_page(int p)
 		"Puts the settings below in place of the entry chosen in the list.",
 		"Removes the entry chosen in the list.",
 	};
-	const char *const *hp = has_form(p) ? fhelps : helps;
+	static const char *const wnames[3] = { "A_dd...", "Ed_it...", "D_elete" };
+	static const char *const whelps[4] = {
+		"The rules, checked from the top; the first that matches decides, the defaults at the bottom "
+		"take the rest. Double-click a rule to edit it.",
+		"Opens a new rule; it goes below the rule chosen (or at the end).",
+		"Opens the rule chosen, to change it.",
+		"Removes the rule chosen.",
+	};
+	const char *const *hp = rp_page_window(p) ? whelps : has_form(p) ? fhelps : helps;
+	const char *const *bn = rp_page_window(p) ? wnames : names;
 	Object *lvo, *row, *btns, *l;
 	int k;
 
-	lst[p] = mui_new(MUIC_List, MUIA_Frame, MUIV_Frame_InputList, MUIA_List_ConstructHook,
-	                 MUIV_List_ConstructHook_String, MUIA_List_DestructHook, MUIV_List_DestructHook_String, TAGEND);
-	lvo = mui_new(MUIC_Listview, MUIA_Listview_List, (ULONG)lst[p], MUIA_CycleChain, 1, TAGEND);
+	if (rp_page_window(p)) {
+		/* # Name Type | Source | Source port/app | Destination | Dest. port/app | Action | Options */
+		static const char wide[] = "P=\033r BAR,BAR,BAR,BAR,BAR,BAR,BAR,BAR,";
+		static const char narrow[] = "P=\033r BAR,BAR,BAR,BAR,";
+		const char *fmt = POL_NARROW ? narrow : wide;
+		for (k = 0; k < RP_PCOLS; k++)
+			pol_titles[k] = tr(rp_pol_coltitles[k]);
+		pol_hook.h_Entry = (ULONG (*)(void))DISPATCHER_REF(pol_display);
+		lst[p] = mui_new(MUIC_List, MUIA_Frame, MUIV_Frame_InputList, MUIA_List_ConstructHook,
+		                 MUIV_List_ConstructHook_String, MUIA_List_DestructHook, MUIV_List_DestructHook_String,
+		                 MUIA_List_DisplayHook, (ULONG)&pol_hook, MUIA_List_Format, (ULONG)fmt, MUIA_List_Title,
+		                 TRUE, MUIA_List_DragSortable, TRUE, TAGEND);
+	} else {
+		lst[p] = mui_new(MUIC_List, MUIA_Frame, MUIV_Frame_InputList, MUIA_List_ConstructHook,
+		                 MUIV_List_ConstructHook_String, MUIA_List_DestructHook, MUIV_List_DestructHook_String,
+		                 TAGEND);
+	}
+	/* the rules are dragged into their order */
+	lvo = mui_new(MUIC_Listview, MUIA_Listview_List, (ULONG)lst[p], MUIA_CycleChain, 1,
+	              rp_page_window(p) ? MUIA_Listview_DragType : TAG_IGNORE, MUIV_Listview_DragType_Immediate, TAGEND);
 	if (!lvo)
 		return NULL;
-	if (has_form(p)) {
+	if (rp_page_window(p)) {
+		/* the rule opens in a window of its own */
+		row = rect();
+		if (row)
+			mui_set(row, MUIA_VertWeight, 0);
+		mui_do(lvo, MUIM_Notify, MUIA_Listview_DoubleClick, MUIV_EveryTime, (ULONG)app, 2,
+		       MUIM_Application_ReturnID, ID_LIST + p * 4 + LIST_REPL);
+	} else if (has_form(p)) {
 		row = lform_build(p);
 	} else {
 		lline[p] = mui_make(MUIO_String, (ULONG)tr("_Line"), RP_LONG * 2);
@@ -927,7 +1091,9 @@ static Object *list_page(int p)
 		if (row)
 			mui_set(row, MUIA_Group_Spacing, 8);
 	}
-	btns = mui_new(MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_Group_SameSize, TRUE, MUIA_VertWeight, 0, TAGEND);
+	/* five buttons the width of "Move down" do not fit a 640-pixel screen */
+	btns = mui_new(MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_Group_SameSize, !rp_page_ordered(p), MUIA_VertWeight, 0,
+	               TAGEND);
 	if (!row || !btns)
 		return NULL;
 	lhelp[p][0] = bubble_dup("List", hp[0]);
@@ -937,11 +1103,11 @@ static Object *list_page(int p)
 		char name[16];
 		const char *s;
 		int n = 0;
-		lbtn[p][k] = button(names[k]);
+		lbtn[p][k] = button(bn[k]);
 		if (!lbtn[p][k])
 			return NULL;
-		for (s = names[k]; *s && n < (int)sizeof(name) - 1; s++)
-			if (*s != '_')
+		for (s = bn[k]; *s && n < (int)sizeof(name) - 1; s++)
+			if (*s != '_' && *s != '.')
 				name[n++] = *s;
 		name[n] = 0;
 		lhelp[p][k + 1] = bubble_dup(name, hp[k + 1]);
@@ -950,6 +1116,24 @@ static Object *list_page(int p)
 		mui_do(btns, OM_ADDMEMBER, (ULONG)lbtn[p][k]);
 		mui_do(lbtn[p][k], MUIM_Notify, MUIA_Pressed, FALSE, (ULONG)app, 2, MUIM_Application_ReturnID,
 		       ID_LIST + p * 4 + LIST_ADD + k);
+	}
+	if (rp_page_ordered(p)) {
+		static const char *const mnames[2] = { "Mo_ve up", "Move do_wn" };
+		static const char *const mhelps[2] = {
+			"Moves the entry chosen one place up: it is checked before the one above it.",
+			"Moves the entry chosen one place down: it is checked after the one below it.",
+		};
+		for (k = 0; k < 2; k++) {
+			lmove[k] = button(mnames[k]);
+			if (!lmove[k])
+				return NULL;
+			lmovehelp[k] = bubble_dup(k ? "Move down" : "Move up", mhelps[k]);
+			mui_set(lmove[k], MUIA_ShortHelp, (ULONG)lmovehelp[k]);
+			mui_do(btns, OM_ADDMEMBER, (ULONG)lmove[k]);
+			mui_do(lmove[k], MUIM_Notify, MUIA_Pressed, FALSE, (ULONG)app, 2, MUIM_Application_ReturnID,
+			       ID_LMOVE + k);
+		}
+		lmove_page = p;
 	}
 	mui_do(lst[p], MUIM_Notify, MUIA_List_Active, MUIV_EveryTime, (ULONG)app, 2, MUIM_Application_ReturnID,
 	       ID_LIST + p * 4 + LIST_SEL);
@@ -1136,6 +1320,8 @@ static int build_window(const char *pubscreen)
 	}
 	win = mui_new(MUIC_Window, MUIA_Window_Title, (ULONG)tr(RP_TITLE), MUIA_Window_ID, 0x52505246UL /* RPRF */,
 	              MUIA_Window_Menustrip, (ULONG)strip, MUIA_Window_RootObject, (ULONG)root,
+	              /* room for the rules' columns (MUI keeps a size the user chose) */
+	              POL_NARROW ? TAG_IGNORE : MUIA_Window_Width, (ULONG)MUIV_Window_Width_Screen(80),
 	              pubscreen ? MUIA_Window_PublicScreen : TAG_IGNORE, (ULONG)pubscreen, TAGEND);
 	if (!win) {
 		rp_log("window object");
@@ -1309,14 +1495,273 @@ static void form_complain(int fi, const char *err)
 	rp_message(msg);
 }
 
+/* ---- the rule window: Add... and Edit... of a page whose form has a
+ * window of its own (rp_page_window) ---- */
+static const struct {
+	const char *title;
+	int from, to;
+} rule_groups[4] = {
+	{ "General", LP_NAME, LP_STATE },
+	{ "Source", LP_SZONE, LP_SPORT },
+	{ "Destination", LP_DZONE, LP_DPORT },
+	{ "Service and action", LP_PROTO, LP_LOG },
+};
+
+static void rule_forget(int p)
+{
+	int i;
+
+	for (i = 0; i < rp_nlfields; i++)
+		if (rp_lfields[i].page == p) {
+			lfobj[i] = lflab[i] = NULL;
+			rp_free(lfhelp[i]);
+			lfhelp[i] = NULL;
+		}
+}
+
+/* the rule window for entry idx (-1: a new one, below entry below);
+ * returns the entry's index after OK, or -1 */
+static int rule_window(int p, int idx, int below)
+{
+	static char wtitle[48];
+	Object *dlg, *root, *row, *ok, *cancel, *g, *r, *sides = NULL;
+	int compact = theme_compact();
+	ULONG sigs = 0;
+	char entry[RP_POLLEN], err[160], msg[300], name[48];
+	int i, fi, res = -1, n = rp_list_n(p);
+
+	rp_lform_get(p, idx >= 0 ? rp_list_at(p, idx) : NULL, form_names(p), &lv);
+	if (idx < 0 && below >= 0 && below < n) {
+		/* a new rule starts as the family and direction of the one above */
+		struct rp_lvals near;
+		rp_lform_get(p, rp_list_at(p, below), form_names(p), &near);
+		lv.cy[LP_FAM] = near.cy[LP_FAM];
+		lv.cy[LP_DIR] = near.cy[LP_DIR];
+		rp_lform_update(p, &lv, form_names(p));
+	}
+	root = mui_new(MUIC_Group, MUIA_Group_Spacing, compact ? 2 : 6, MUIA_InnerLeft, compact ? 4 : 10,
+	               MUIA_InnerRight, compact ? 4 : 10, MUIA_InnerTop, compact ? 2 : 8, MUIA_InnerBottom,
+	               compact ? 2 : 8, TAGEND);
+	/* a 256-line screen has no room for four groups one under the other:
+	 * Source and Destination side by side */
+	if (root && compact && !(sides = mui_new(MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_Group_Spacing, 4, TAGEND))) {
+		MUI_DisposeObject(root);
+		root = NULL;
+	}
+	if (!root)
+		return -1;
+	for (i = 0; i < 4; i++) {
+		g = lform_rows(p, rule_groups[i].from, rule_groups[i].to);
+		r = g ? mui_new(MUIC_Group, MUIA_Frame, MUIV_Frame_Group, MUIA_FrameTitle, (ULONG)tr(rule_groups[i].title),
+		                MUIA_Group_Child, (ULONG)g, TAGEND) : NULL;
+		if (!r) {
+			if (sides && i <= 2)
+				MUI_DisposeObject(sides);   /* not in root yet */
+			MUI_DisposeObject(root);
+			rule_forget(p);
+			return -1;
+		}
+		if (sides && (i == 1 || i == 2)) {
+			mui_do(sides, OM_ADDMEMBER, (ULONG)r);
+			if (i == 2)
+				mui_do(root, OM_ADDMEMBER, (ULONG)sides);
+		} else {
+			mui_do(root, OM_ADDMEMBER, (ULONG)r);
+		}
+	}
+	if (!theme_tips())
+		for (i = 0; i < rp_nlfields; i++)
+			if (lfobj[i] && rp_lfields[i].page == p) {
+				mui_set(lfobj[i], MUIA_ShortHelp, 0);
+				mui_set(lflab[i], MUIA_ShortHelp, 0);
+			}
+	/* OK (Return) and Cancel (Esc), right */
+	row = mui_new(MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_Group_Spacing, 8, TAGEND);
+	ok = mui_newc(qbutton_mcc, MUIA_QButton_Label, (ULONG)tr("OK"), MUIA_InputMode, MUIV_InputMode_RelVerify,
+	              MUIA_CycleChain, 1, MUIA_QButton_Key, 0x44, MUIA_QButton_ID, ID_RULE_OK, MUIA_HorizWeight, 0, TAGEND);
+	cancel = mui_newc(qbutton_mcc, MUIA_QButton_Label, (ULONG)tr("Cancel"), MUIA_InputMode, MUIV_InputMode_RelVerify,
+	                  MUIA_CycleChain, 1, MUIA_QButton_Key, 0x45, MUIA_QButton_ID, ID_RULE_CANCEL, MUIA_HorizWeight,
+	                  0, TAGEND);
+	if (!row || !ok || !cancel || !(r = rect())) {
+		MUI_DisposeObject(root);
+		rule_forget(p);
+		return -1;
+	}
+	mui_do(row, OM_ADDMEMBER, (ULONG)r);
+	mui_do(row, OM_ADDMEMBER, (ULONG)ok);
+	mui_do(row, OM_ADDMEMBER, (ULONG)cancel);
+	mui_do(root, OM_ADDMEMBER, (ULONG)row);
+	mui_do(ok, MUIM_Notify, MUIA_Pressed, FALSE, (ULONG)app, 2, MUIM_Application_ReturnID, ID_RULE_OK);
+	mui_do(cancel, MUIM_Notify, MUIA_Pressed, FALSE, (ULONG)app, 2, MUIM_Application_ReturnID, ID_RULE_CANCEL);
+	if (idx >= 0)
+		rt_snprintf(wtitle, sizeof(wtitle), "%s %d", tr("Security rule"), idx + 1);
+	else
+		rt_strlcpy(wtitle, tr("New security rule"), sizeof(wtitle));
+	dlg = mui_new(MUIC_Window, MUIA_Window_Title, (ULONG)wtitle, MUIA_Window_RootObject, (ULONG)root,
+	              MUIA_Window_RefWindow, (ULONG)win, MUIA_Window_LeftEdge, MUIV_Window_LeftEdge_Centered,
+	              MUIA_Window_TopEdge, MUIV_Window_TopEdge_Centered, MUIA_Window_Activate, TRUE,
+	              pubname ? MUIA_Window_PublicScreen : TAG_IGNORE, (ULONG)pubname, TAGEND);
+	if (!dlg) {
+		MUI_DisposeObject(root);
+		rule_forget(p);
+		return -1;
+	}
+	mui_do(app, OM_ADDMEMBER, (ULONG)dlg);
+	/* Return in a text field is OK, as in a requester (the field has the
+	 * key first: the button never sees it) */
+	for (i = 0; i < rp_nlfields; i++)
+		if (lfobj[i] && rp_lfields[i].page == p && rp_lfields[i].type != LF_CYCLE &&
+		    rp_lfields[i].type != LF_INFO)
+			mui_do(lfobj[i], MUIM_Notify, MUIA_String_Acknowledge, MUIV_EveryTime, (ULONG)app, 2,
+			       MUIM_Application_ReturnID, ID_RULE_OK);
+	mui_do(dlg, MUIM_Notify, MUIA_Window_CloseRequest, TRUE, (ULONG)app, 2, MUIM_Application_ReturnID,
+	       ID_RULE_CANCEL);
+	for (i = 0; i < 3; i++)
+		if (lbtn[p][i])
+			mui_set(lbtn[p][i], MUIA_Selected, FALSE);
+	form_show(p);
+	mui_set(win, MUIA_Window_Sleep, TRUE);
+	mui_set(dlg, MUIA_Window_Open, TRUE);
+	if (lfobj[LP_NAME])
+		mui_set(dlg, MUIA_Window_ActiveObject, (ULONG)lfobj[LP_NAME]);
+	rp_log("rule window: %d", idx);
+	for (;;) {
+		LONG id = (LONG)mui_do(app, MUIM_Application_NewInput, (ULONG)&sigs);
+		if (id >= (LONG)ID_LFIELD && id < (LONG)ID_LFIELD + rp_nlfields) {
+			/* the direction moves what was typed to the other side */
+			form_read(p);
+			form_show(p);
+		} else if (id == ID_RULE_OK) {
+			form_read(p);
+			if (rp_lform_put(p, &lv, form_names(p), entry, sizeof(entry), &fi, err, sizeof(err)) < 0) {
+				rp_lflabel(fi, name, sizeof(name));
+				rt_snprintf(msg, sizeof(msg), "%s: %s", tr(name), tr(err));
+				rp_message(msg);
+				mui_set(win, MUIA_Window_Sleep, TRUE);
+				if (lfobj[fi])
+					mui_set(dlg, MUIA_Window_ActiveObject, (ULONG)lfobj[fi]);
+				continue;
+			}
+			if (idx >= 0) {
+				res = rp_list_edit(p, idx, entry);
+			} else {
+				res = rp_list_edit(p, -1, entry);
+				/* below the rule chosen, as a firewall inserts */
+				while (res >= 0 && below >= 0 && res > below + 1) {
+					int m = rp_list_moveat(p, res, -1);
+					if (m < 0)
+						break;
+					res = m;
+				}
+			}
+			if (res == -2) {
+				mui_set(win, MUIA_Window_Sleep, TRUE);
+				continue;
+			}
+			break;
+		} else if (id == ID_RULE_CANCEL || !mui_get(dlg, MUIA_Window_Open)) {
+			break;
+		}
+		if (sigs)
+			sigs = Wait(sigs);
+	}
+	rp_log("rule window answered %d", res);
+	mui_set(dlg, MUIA_Window_Open, FALSE);
+	mui_do(app, OM_REMMEMBER, (ULONG)dlg);
+	MUI_DisposeObject(dlg);
+	rule_forget(p);
+	mui_set(win, MUIA_Window_Sleep, FALSE);
+	redraw_window();
+	return res;
+}
+
+/* a rule dragged to another place: MUI has moved its row; the rules
+ * take the rows' order (each row starts with the rule's index before) */
+static int rule_sync(int p)
+{
+	int n = rp_list_n(p), ids[RP_LIST_MAXN], order[RP_LIST_MAXN], m = 0, i, j, t, moved = 0;
+	ULONG rows = mui_get(lst[p], MUIA_List_Entries);
+
+	for (i = 0; i < (int)rows && m < n; i++) {
+		char *e = NULL;
+		mui_do(lst[p], MUIM_List_GetEntry, (ULONG)i, (ULONG)&e);
+		if (e && e[0] != POL_DEFROW)
+			order[m++] = (int)rt_strtoul(e, NULL, 10);
+	}
+	if (m != n)
+		return 0;
+	for (i = 0; i < n; i++)
+		ids[i] = i;
+	for (t = 0; t < n; t++) {
+		for (j = t; j < n && ids[j] != order[t]; j++)
+			;
+		for (; j > t && j < n; j--) {
+			if (rp_list_moveat(p, j, -1) < 0)
+				return moved;
+			i = ids[j - 1];
+			ids[j - 1] = ids[j];
+			ids[j] = i;
+			moved = 1;
+		}
+	}
+	/* or a rule dropped among the defaults: they go back to the bottom */
+	for (i = 0; i < (int)rows && !moved; i++) {
+		char *e = NULL;
+		mui_do(lst[p], MUIM_List_GetEntry, (ULONG)i, (ULONG)&e);
+		moved = e && (e[0] == POL_DEFROW) != (i >= n);
+	}
+	return moved;
+}
+
+/* the window pages' buttons: Add..., Edit... (or a double-click), Delete */
+static void rule_cmd(int p, int op)
+{
+	int sel, n = rp_list_n(p), r;
+
+	if (rule_sync(p)) {
+		/* renumbered, the rule dragged still chosen */
+		sel = (int)(LONG)mui_get(lst[p], MUIA_List_Active);
+		fill_list(p);
+		if (sel >= 0)
+			mui_nnset(lst[p], MUIA_List_Active, (ULONG)(sel < n ? sel : n - 1));
+		show_status();
+	}
+	sel = (int)(LONG)mui_get(lst[p], MUIA_List_Active);
+	if (op == LIST_SEL)
+		return;
+	if (sel >= n && op != LIST_ADD) {
+		/* a default: it is set on the Security policy page */
+		if (op == LIST_REPL)
+			go_page(P_SEC);
+		return;
+	}
+	if (op == LIST_ADD)
+		r = rule_window(p, -1, sel >= 0 && sel < n ? sel : n - 1);
+	else if (op == LIST_REPL && sel >= 0)
+		r = rule_window(p, sel, -1);
+	else if (op == LIST_DEL && sel >= 0)
+		r = rp_list_edit(p, sel, NULL);
+	else
+		return;
+	fill_list(p);
+	if (r >= 0 || op == LIST_DEL)
+		mui_nnset(lst[p], MUIA_List_Active, r >= 0 ? (ULONG)r : (ULONG)MUIV_List_Active_Off);
+	else if (sel >= 0)
+		mui_nnset(lst[p], MUIA_List_Active, (ULONG)sel);
+}
+
 /* the Add, Replace and Delete buttons of a list page, and choosing an
  * entry in its list */
 static void list_cmd(int p, int op)
 {
 	int sel = (int)(LONG)mui_get(lst[p], MUIA_List_Active), r, fi;
 	const char *text;
-	char entry[RP_LONG], err[160];
+	char entry[RP_POLLEN], err[160];
 
+	if (rp_page_window(p)) {
+		rule_cmd(p, op);
+		return;
+	}
 	if (op == LIST_SEL) {
 		if (sel >= 0 && rp_list_at(p, sel)) {
 			if (has_form(p)) {
@@ -1357,6 +1802,22 @@ static void list_cmd(int p, int op)
 	mui_nnset(lst[p], MUIA_List_Active, r >= 0 ? (ULONG)r : (ULONG)MUIV_List_Active_Off);
 	if (p == P_VLAN)
 		names_show();         /* the addresses may go on the new VLAN */
+}
+
+/* Move up and Move down: the entry chosen moves, and stays chosen */
+static void list_move(int p, int dir)
+{
+	int sel = (int)(LONG)mui_get(lst[p], MUIA_List_Active), r;
+
+	/* the defaults stay at the bottom */
+	if (rp_page_window(p) && rule_sync(p)) {
+		fill_list(p);
+		mui_nnset(lst[p], MUIA_List_Active, (ULONG)sel);
+	}
+	if (sel < 0 || sel >= rp_list_n(p) || (r = rp_list_moveat(p, sel, dir)) < 0)
+		return;
+	fill_list(p);
+	mui_nnset(lst[p], MUIA_List_Active, (ULONG)r);
 }
 
 /* New card and Remove card on the Interface page */
@@ -1430,6 +1891,8 @@ static int command(ULONG id)
 			rp_fset(&rp_cfg.cur, i, mui_get(fobj[i], MUIA_Selected) != 0);
 		else if (f->type == F_CYCLE)
 			rp_fset(&rp_cfg.cur, i, f->cyv[mui_get(fobj[i], MUIA_Cycle_Active)]);
+		if (f->page == P_SEC)
+			fill_list(P_PRULE);         /* its default rows */
 		update_disabled();
 		show_status();
 		return 0;
@@ -1439,6 +1902,11 @@ static int command(ULONG id)
 		int p = rp_lfields[id - ID_LFIELD].page;
 		form_read(p);
 		form_disabled(p);
+		return 0;
+	}
+	if ((id == ID_LMOVE || id == ID_LMOVE + 1) && lmove_page >= 0) {
+		list_move(lmove_page, id == ID_LMOVE ? -1 : 1);
+		show_status();
 		return 0;
 	}
 	if (id >= ID_LIST && id < ID_LIST + RP_NPAGES * 4) {
@@ -1647,6 +2115,7 @@ int mui_run(const struct rp_gui_args *a)
 			rp_log("screen %ldx%ld, bar %ld, font %ld", (long)s->Width, (long)s->Height, (long)s->BarHeight,
 			       (long)s->Font->ta_YSize);
 			theme_set_compact(s->Height < 400);
+			scr_width = s->Width;
 			UnlockPubScreen(NULL, s);
 		}
 	}

@@ -322,6 +322,19 @@ static void test_match(void)
 	CHECK(test_is("out x 2001:db9::5 443/tcp", "allow by the IPv6"));
 	CHECK(test_is("out x fd00::80 443/tcp", "deny by rule \"Doc\""));
 	CHECK(test_is("out x fd00::100 443/tcp", "allow by the IPv6"));
+	/* source ports: the remote's coming in, ours going out */
+	CHECK(cfg("policy ipv4 in allow name=\"DNS replies\" proto=udp sport=domain") == 0);
+	CHECK(cfg("policy ipv4 in deny name=\"Low\" proto=tcp sport=1-1023 port=22") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"Not from 123\" sport=123 proto=udp") == 0);
+	CHECK(test_is("in - 198.51.100.1 53:4000/udp", "allow by rule \"DNS replies\""));
+	CHECK(test_is("in - 198.51.100.1 4000:53/udp", "allow by the IPv4 inbound default"));
+	CHECK(test_is("in sshd 198.51.100.1 1000:ssh/tcp", "deny by rule \"Low\""));
+	CHECK(test_is("in sshd 198.51.100.1 1024:ssh/tcp", "allow by the IPv4 inbound default"));
+	CHECK(test_is("out ntpd 198.51.100.1 ntp:6000/udp", "deny by rule \"Not from 123\""));
+	CHECK(test_is("out ntpd 198.51.100.1 5005/udp", "deny by rule \"UDP out\""));
+	CHECK(cmd("policy") == 0 && strstr(out, "proto=tcp sport=1-1023 port=22") && strstr(out, "sport=53"));
+	CHECK(cfg("policy ipv4 in allow proto=icmp sport=5") < 0 && cfg("policy ipv4 in allow sport=0") < 0);
+	CHECK(test_is("in - 198.51.100.1 http/tcp", "allow by the IPv4 inbound default"));   /* a name before / */
 	/* flush: rules and defaults gone */
 	CHECK(cmd("policy flush") == 0 && rt_policy_active == 0);
 }
@@ -395,6 +408,20 @@ static void test_outbound(void)
 	fd = sock("wget", RT_SOCK_STREAM);
 	CHECK(rt_api_connect(&ctx, fd, &self, sizeof(self)) != -RT_EACCES);
 	rt_api_close(&ctx, fd);
+	/* a source port going out: known once the socket is bound */
+	CHECK(cfg("policy ipv4 out allow name=\"NTP\" program=sntp proto=udp sport=123 port=123") == 0);
+	{
+		struct rt_sockaddr_in b = t_sa(0, 123), n = t_sa(PEER, 123);
+		fd = sock("sntp", RT_SOCK_DGRAM);
+		CHECK(rt_api_sendto(&ctx, fd, "q", 1, 0, &n, sizeof(n)) == -RT_EACCES);   /* any port */
+		rt_api_close(&ctx, fd);
+		fd = sock("sntp", RT_SOCK_DGRAM);
+		CHECK(rt_api_bind(&ctx, fd, &b, sizeof(b)) == 0);
+		CHECK(rt_api_sendto(&ctx, fd, "q", 1, 0, &n, sizeof(n)) == 1);
+		rt_api_close(&ctx, fd);
+		poll_stack();
+		drain();
+	}
 	/* Riptide's own sockets (no program): always */
 	fd = sock("", RT_SOCK_STREAM);
 	CHECK(rt_api_connect(&ctx, fd, &d, sizeof(d)) == -RT_EINPROGRESS);
@@ -428,7 +455,7 @@ static void test_outbound(void)
 	CHECK(rt_api_connect(&ctx, fd, &d, sizeof(d)) == -RT_EACCES);
 	rt_api_close(&ctx, fd);
 	CHECK(cmd("policy log") == 0 && strstr(out, "(and 1 more)"));
-	CHECK(cmd("policy log 1") == 0 && strstr(out, "(the last 1 of 4)") && strstr(out, "(and 1 more)") &&
+	CHECK(cmd("policy log 1") == 0 && strstr(out, "(the last 1 of 5)") && strstr(out, "(and 1 more)") &&
 	      !strstr(out, "Quiet"));
 	CHECK(cmd("policy log x") < 0);
 	CHECK(cmd("policy log clear") == 0 && cmd("policy log") == 0 && strstr(out, "empty"));
@@ -460,10 +487,12 @@ static void test_inbound(void)
 	CHECK(cfg("policy ipv4 in default drop") == 0);
 	inject_syn(40002, 21);
 	CHECK(sent(RT_IPPROTO_TCP, 0) == 0);
-	/* a rule for the listening program and port */
-	CHECK(cfg("policy ipv4 in allow name=\"FTP\" program=ftpd proto=tcp port=21") == 0);
+	/* a rule for the listening program and port, from some ports only */
+	CHECK(cfg("policy ipv4 in allow name=\"FTP\" program=ftpd proto=tcp sport=40003-40009 port=21") == 0);
 	inject_syn(40003, 21);
 	CHECK(sent(RT_IPPROTO_TCP, F_SYN | F_ACK) == 1);
+	inject_syn(40010, 21);
+	CHECK(sent(RT_IPPROTO_TCP, 0) == 0);
 	rt_api_close(&ctx, fd);
 	poll_stack();
 	drain();
@@ -515,6 +544,160 @@ static void test_inbound(void)
 	reset();
 }
 
+static int file_has(const char *path, const char *want)
+{
+	static char buf[16384];
+	FILE *f = fopen(path, "rb");
+	size_t n;
+
+	if (!f)
+		return 0;
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[n] = 0;
+	return strstr(buf, want) != NULL;
+}
+
+static int file_exists(const char *path)
+{
+	FILE *f = fopen(path, "rb");
+
+	if (f)
+		fclose(f);
+	return f != NULL;
+}
+
+/* the payload of the next UDP datagram to port, into buf */
+static int udp_to(u16 port, char *buf, u32 len)
+{
+	struct rt_buf *b;
+	int found = 0;
+
+	for (;;) {
+		rt_lock();
+		b = rt_bufq_dequeue(&capq);
+		rt_unlock();
+		if (!b)
+			return found;
+		if (!found && b->len >= 28 && (b->data[0] >> 4) == 4 && b->data[9] == RT_IPPROTO_UDP) {
+			u32 ihl = (u32)(b->data[0] & 15) * 4, n = b->len - ihl - 8;
+			if (rt_get_be16(b->data + ihl + 2) == port) {
+				if (n >= len)
+					n = len - 1;
+				memcpy(buf, b->data + ihl + 8, n);
+				buf[n] = 0;
+				found = 1;
+			}
+		}
+		rt_buf_free(b);
+	}
+}
+
+/* a ping now and then (each its own log entry: repeats within 10 s fold) */
+static void pings(int n)
+{
+	while (n-- > 0) {
+		inject_echo();
+		rt_host_advance_clock(11000);
+		poll_stack();
+	}
+}
+
+/* the zones' log=, and the log to a rotated file and to syslog */
+static void test_export(void)
+{
+	static const char lp[] = "build/host/t_policy_log.txt";
+	char path[64], msg[512];
+	FILE *f;
+	int i;
+
+	reset();
+	for (i = 0; i < 4; i++) {
+		rt_snprintf(path, sizeof(path), i ? "%s.%d" : "%s", lp, i);
+		remove(path);
+	}
+	f = fopen(lp, "wb");
+	CHECK(f != NULL);
+	if (f) {
+		fputs("old\n", f);
+		fclose(f);
+	}
+	/* a zone that logs everything: rules without log= follow it */
+	CHECK(cfg("zone Lab tun* log=all") == 0);
+	CHECK(cfg("zone Bad tun* log=loud") < 0);
+	CHECK(cmd("policy ipv4 in default deny") == 0 && cmd("policy ipv4 in allow name=Ping proto=icmp") == 0);
+	CHECK(rt_policy_active == 1);
+	CHECK(cmd("policy logfile build/host/t_policy_log.txt size=4 keep=2") == 0);
+	CHECK(cmd("policy logfile x size=2") < 0 && cmd("policy logfile x keep=10") < 0 && cmd("policy logfile x y") < 0);
+	CHECK(cmd("policy") == 0 && strstr(out, "zone Lab tun* log=all\n") &&
+	      strstr(out, "log file build/host/t_policy_log.txt (rotated at 4 KB, 2 kept)\n") &&
+	      strstr(out, "name=\"Ping\" proto=icmp  [hits"));
+	pings(1);
+	poll_stack();
+	CHECK(cmd("policy log") == 0 && strstr(out, "allow in \"Ping\" - ICMP 10.10.0.2:0 -> 10.10.0.1:0 tun0"));
+	/* the file there went to .1 first */
+	CHECK(file_has("build/host/t_policy_log.txt.1", "old\n"));
+	CHECK(file_has(lp, " action=allow dir=in rule=\"Ping\" family=ipv4 proto=ICMP src=10.10.0.2 dst=10.10.0.1 "
+	                   "if=tun0 zone=Lab program=- count=1\n"));
+	CHECK(!file_has(lp, "old"));
+	/* a rule's own log= comes first */
+	CHECK(cmd("policy flush") == 0 && cmd("policy ipv4 in allow name=Quiet proto=icmp log=off") == 0);
+	CHECK(cmd("policy log clear") == 0);
+	pings(1);
+	CHECK(cmd("policy log") == 0 && strstr(out, "empty"));
+	/* no zone log=: denials only */
+	CHECK(cfg("zone Lab tun*") == 0 && cmd("policy flush") == 0);
+	CHECK(cmd("policy ipv4 in allow name=Ping proto=icmp") == 0);
+	pings(1);
+	CHECK(cmd("policy log") == 0 && strstr(out, "empty"));
+	/* by size: 4 KB is about 30 lines; the oldest copy goes past keep=2 */
+	CHECK(cmd("policy ipv4 in default deny") == 0 && cmd("policy flush") == 0);
+	CHECK(cmd("policy ipv4 in default deny") == 0);
+	pings(40);
+	CHECK(file_has("build/host/t_policy_log.txt.2", "old\n"));
+	CHECK(file_has("build/host/t_policy_log.txt.1", "rule=\"Ping\""));
+	CHECK(file_has(lp, "action=deny dir=in rule=\"default\""));
+	CHECK(!file_exists("build/host/t_policy_log.txt.3"));
+	/* the same file again (Apply) carries on; another starts afresh */
+	CHECK(cmd("policy logfile build/host/t_policy_log.txt size=4 keep=2") == 0);
+	pings(1);
+	CHECK(file_has("build/host/t_policy_log.txt.2", "old\n"));
+	/* a connect is checked before its bind: no source port to give */
+	{
+		struct rt_sockaddr_in d = t_sa(PEER, 80);
+		int fd;
+		CHECK(cmd("policy ipv4 out deny name=Web proto=tcp port=80") == 0);
+		fd = sock("wget", RT_SOCK_STREAM);
+		CHECK(rt_api_connect(&ctx, fd, &d, sizeof(d)) == -RT_EACCES);
+		rt_api_close(&ctx, fd);
+		rt_host_advance_clock(11000);
+		poll_stack();
+		CHECK(file_has(lp, " action=deny dir=out rule=\"Web\" family=ipv4 proto=TCP src=- dst=10.10.0.2 dport=80 "));
+	}
+	CHECK(cmd("policy logfile off") == 0 && cmd("policy") == 0 && !strstr(out, "log file"));
+	/* syslog: RFC 5424, key=value; local3 notice = 19 * 8 + 5 */
+	CHECK(cmd("policy syslog 10.10.0.2:5140 facility=local3") == 0);
+	CHECK(cmd("policy") == 0 && strstr(out, "syslog to 10.10.0.2 port 5140, facility local3\n"));
+	drain();
+	pings(2);
+	CHECK(udp_to(5140, msg, sizeof(msg)));
+	CHECK(!strncmp(msg, "<157>1 ", 7) && strstr(msg, " Riptide - policy - action=deny dir=in rule=\"default\" "
+	                                                "family=ipv4 proto=ICMP src=10.10.0.2 dst=10.10.0.1 if=tun0 "
+	                                                "zone=Lab program=- count=1"));
+	CHECK(cmd("policy syslog 10.10.0.2") == 0 && cmd("policy") == 0 && strstr(out, "port 514, facility local0"));
+	CHECK(cmd("policy syslog [2001:db8::1]:601") == 0 && cmd("policy") == 0 && strstr(out, "2001:db8::1 port 601"));
+	CHECK(cmd("policy syslog 2001:db8::2") == 0 && cmd("policy") == 0 && strstr(out, "2001:db8::2 port 514"));
+	CHECK(cmd("policy syslog nowhere") < 0 && cmd("policy syslog 10.0.0.1:0") < 0 &&
+	      cmd("policy syslog 10.0.0.1 facility=local8") < 0 && cmd("policy syslog [::1") < 0);
+	CHECK(cmd("policy syslog off") == 0 && cmd("policy") == 0 && !strstr(out, "syslog to"));
+	for (i = 0; i < 4; i++) {
+		rt_snprintf(path, sizeof(path), i ? "%s.%d" : "%s", lp, i);
+		remove(path);
+	}
+	cfg("zone Lab");
+	reset();
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -539,6 +722,7 @@ int main(void)
 	test_zones();
 	test_outbound();
 	test_inbound();
+	test_export();
 
 	rt_ctx_destroy(&ctx);
 	printf("t_policy_unit: %d checks, %d failures\n", checks, failures);

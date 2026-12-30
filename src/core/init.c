@@ -65,6 +65,12 @@ u32 rt_stack_poll(void)
 	RT_PROF_ENTER(RT_PROF_TIMERS);
 	next = rt_timers_run(now);
 	RT_PROF_EXIT(RT_PROF_TIMERS);
+	{
+		/* the security policy's log to its file and syslog */
+		u32 f = rt_policy_flush();
+		if (f < next)
+			next = f;
+	}
 	if (more || rt_loopback_poll())
 		return 0;
 	return next;

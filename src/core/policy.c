@@ -17,6 +17,8 @@
 #define POL_MAXPORTS 8
 #define POL_LOGN     512        /* log entries (about 56 KB, allocated on first use) */
 #define POL_LOGRATE  50         /* new log entries a second at most */
+#define POL_FOLDMS   10000u     /* the same entry again within this: counted, not added */
+#define POL_FLUSHBUF 8192       /* the log file is written in blocks of up to this */
 
 struct pol_range { rt_in6_addr lo, hi; };
 struct pol_ports { u16 lo, hi; };
@@ -31,9 +33,10 @@ struct pol_rule {
 	u8  proto;                  /* 0 any, RT_IPPROTO_TCP/UDP/ICMP (ICMPv6 for v6) */
 	u8  disabled;
 	s8  zone;                   /* -1 any */
-	u8  naddr, nport;
+	u8  naddr, nport, nsport;
 	struct pol_range addr[POL_MAXADDRS];
-	struct pol_ports port[POL_MAXPORTS];
+	struct pol_ports port[POL_MAXPORTS];        /* destination ports */
+	struct pol_ports sport[POL_MAXPORTS];       /* source ports */
 	u32 hits, last;             /* last: wall clock seconds (0 = never) */
 };
 
@@ -45,6 +48,7 @@ struct pol_default {
 struct pol_zone {
 	char name[16];
 	char ifs[64];               /* "eth0,eth0.20" */
+	u8  log;                    /* for its rules and defaults without log= */
 };
 
 struct pol_log {
@@ -56,6 +60,8 @@ struct pol_log {
 	char prog[16];
 	char rule_name[24];         /* the rule as it was called then */
 	char ifname[8];
+	char zone[16];
+	u32 ms;                     /* rt_now_ms() when made: repeats fold for 10 s */
 	rt_in6_addr laddr, raddr;
 	u16 lport, rport;
 };
@@ -64,6 +70,7 @@ int rt_policy_active;
 static int pol_on = 1;
 static struct pol_rule rules[RT_POL_MAXRULES];
 static int nrules;
+static int out_sport;                       /* an outbound rule has sport= */
 static struct pol_default defs[2][2];       /* [v6][dir] */
 static struct pol_zone zones[RT_POL_MAXZONES];
 static int nzones;
@@ -71,6 +78,26 @@ static int nzones;
 static struct pol_log *plog;
 static u32 plog_head, plog_count;           /* next slot, entries kept */
 static u32 plog_rate_sec, plog_rate_n, plog_suppressed;
+/* the export to the log file and syslog: entries are numbered from the
+ * start (plog_seq: the next number); plog_out is the next to send */
+static u32 plog_seq, plog_out, plog_lost;
+static int zone_logs;                       /* a zone has log= */
+
+/* the outputs: a file that rotates at size bytes keeping keep old ones,
+ * and a syslog server (RFC 5424, key=value message) */
+static struct {
+	char path[128];
+	u32 size, keep, written;
+	u8 rotate;                  /* move the old file away before the first write */
+	u8 failed;
+} lf;
+static struct {
+	rt_in6_addr addr;
+	u16 port;
+	u8 on, facility;
+	struct rt_socket *so;
+} sl;
+static u32 flush_ms;
 
 static void update_active(void)
 {
@@ -87,12 +114,26 @@ static void update_active(void)
 		for (d = 0; d < 2; d++)
 			if (defs[v][d].action != RT_POL_ALLOW || defs[v][d].log == RT_POL_LOG_ALL)
 				rt_policy_active = 1;
+	for (v = 0; v < nzones; v++)
+		if (zones[v].log == RT_POL_LOG_ALL)
+			rt_policy_active = 1;
+}
+
+static void zones_changed(void)
+{
+	int i;
+
+	zone_logs = 0;
+	for (i = 0; i < nzones; i++)
+		if (zones[i].log != RT_POL_LOG_UNSET)
+			zone_logs = 1;
+	update_active();
 }
 
 static void defaults(void)
 {
 	memset(defs, 0, sizeof(defs));     /* everything allowed, denials logged */
-	defs[0][0].log = defs[0][1].log = defs[1][0].log = defs[1][1].log = RT_POL_LOG_DENIED;
+	defs[0][0].log = defs[0][1].log = defs[1][0].log = defs[1][1].log = RT_POL_LOG_UNSET;
 }
 
 /* ---- matching ---- */
@@ -164,14 +205,14 @@ static int addr_match(const struct pol_rule *r, const rt_in6_addr *a)
 	return 0;
 }
 
-static int port_match(const struct pol_rule *r, u16 port)
+static int ports_match(const struct pol_ports *p, int n, u16 port)
 {
 	int i;
 
-	if (!r->nport)
+	if (!n)
 		return 1;
-	for (i = 0; i < r->nport; i++)
-		if (port >= r->port[i].lo && port <= r->port[i].hi)
+	for (i = 0; i < n; i++)
+		if (port >= p[i].lo && port <= p[i].hi)
 			return 1;
 	return 0;
 }
@@ -233,10 +274,16 @@ static u32 now_s(void)
 
 static void log_add(int rule, int action, int dir, int v6, u8 proto, const char *prog,
                     const struct rt_netif *nif, const rt_in6_addr *laddr, u16 lport,
-                    const rt_in6_addr *raddr, u16 rport)
+                    const rt_in6_addr *raddr, u16 rport, int zone)
 {
 	struct pol_log *e, *last;
-	u32 t = now_s();
+	u32 t = now_s(), ms = rt_now_ms();
+
+	/* going out: the interface the route takes */
+	if (!nif && dir == RT_POL_OUT)
+		nif = route_if(v6, raddr);
+	if (zone < 0)
+		zone = rt_policy_zone_of(nif);
 
 	if (!plog && !(plog = rt_zalloc(POL_LOGN * sizeof(*plog))))
 		return;
@@ -245,15 +292,15 @@ static void log_add(int rule, int action, int dir, int v6, u8 proto, const char 
 		last = &plog[(plog_head + POL_LOGN - 1) % POL_LOGN];
 		if (last->rule == rule && last->action == action && last->dir == dir && last->proto == proto &&
 		    rport == last->rport && lport == last->lport && rt_in6_eq(raddr, &last->raddr) &&
-		    !strcmp(last->prog, prog ? base_name(prog) : "") && t - last->time < 10 &&
+		    !strcmp(last->prog, prog ? base_name(prog) : "") && ms - last->ms < POL_FOLDMS &&
 		    last->repeat < 0xffff) {
 			last->repeat++;
 			return;
 		}
 	}
 	/* a flood cannot fill the machine with logging */
-	if (t != plog_rate_sec) {
-		plog_rate_sec = t;
+	if (ms / 1000u != plog_rate_sec) {
+		plog_rate_sec = ms / 1000u;
 		plog_rate_n = 0;
 	}
 	if (++plog_rate_n > POL_LOGRATE) {
@@ -273,12 +320,15 @@ static void log_add(int rule, int action, int dir, int v6, u8 proto, const char 
 	rt_strlcpy(e->rule_name, rule >= 0 ? rules[rule].name : "default", sizeof(e->rule_name));
 	if (nif)
 		rt_strlcpy(e->ifname, nif->name, sizeof(e->ifname));
+	rt_strlcpy(e->zone, zone > 0 && zone <= nzones ? zones[zone - 1].name : "Amiga", sizeof(e->zone));
 	if (laddr)
 		e->laddr = *laddr;
 	e->raddr = *raddr;
 	e->lport = lport;
 	e->rport = rport;
+	e->ms = ms;
 	plog_head = (plog_head + 1) % POL_LOGN;
+	plog_seq++;
 	if (plog_count < POL_LOGN)
 		plog_count++;
 }
@@ -288,7 +338,7 @@ static void log_add(int rule, int action, int dir, int v6, u8 proto, const char 
 int rt_policy_check(int v6, int dir, const char *prog, u8 proto, const rt_in6_addr *raddr, u16 port,
                     const struct rt_netif *nif, const rt_in6_addr *laddr, u16 lport, u16 rport, int *rule)
 {
-	int i, zone = -1, action, log;
+	int i, zone = -1, action = RT_POL_ALLOW, log = RT_POL_LOG_UNSET;
 	u32 t;
 
 	if (rule)
@@ -303,9 +353,12 @@ int rt_policy_check(int v6, int dir, const char *prog, u8 proto, const rt_in6_ad
 			continue;
 		if (r->proto && r->proto != proto)
 			continue;
-		if (r->nport && (proto != RT_IPPROTO_TCP && proto != RT_IPPROTO_UDP))
+		if ((r->nport || r->nsport) && (proto != RT_IPPROTO_TCP && proto != RT_IPPROTO_UDP))
 			continue;
-		if (!port_match(r, port) || !addr_match(r, raddr) || !prog_match(r->program, prog))
+		/* the source port: the remote's coming in, ours going out */
+		if (!ports_match(r->port, r->nport, port) ||
+		    !ports_match(r->sport, r->nsport, dir == RT_POL_IN ? rport : lport) ||
+		    !addr_match(r, raddr) || !prog_match(r->program, prog))
 			continue;
 		if (r->zone >= 0) {
 			if (zone < 0) {
@@ -320,16 +373,32 @@ int rt_policy_check(int v6, int dir, const char *prog, u8 proto, const rt_in6_ad
 		r->last = t;
 		if (rule)
 			*rule = i;
-		if (r->log == RT_POL_LOG_ALL || (r->log == RT_POL_LOG_DENIED && r->action != RT_POL_ALLOW))
-			log_add(i, r->action, dir, v6, proto, prog, nif, laddr, lport, raddr, rport);
-		return r->action;
+		action = r->action;
+		log = r->log;
+		break;
 	}
-	action = defs[v6][dir].action;
-	log = defs[v6][dir].log;
-	defs[v6][dir].hits++;
-	defs[v6][dir].last = t;
+	if (i == nrules) {
+		action = defs[v6][dir].action;
+		log = defs[v6][dir].log;
+		defs[v6][dir].hits++;
+		defs[v6][dir].last = t;
+		i = -1;
+	}
+	/* no log= of its own: the zone's, else what it denies */
+	if (log == RT_POL_LOG_UNSET) {
+		log = RT_POL_LOG_DENIED;
+		if (zone_logs) {
+			if (zone < 0) {
+				if (!nif && dir == RT_POL_OUT)
+					nif = route_if(v6, raddr);
+				zone = rt_policy_zone_of(nif);
+			}
+			if (zone > 0 && zones[zone - 1].log != RT_POL_LOG_UNSET)
+				log = zones[zone - 1].log;
+		}
+	}
 	if (log == RT_POL_LOG_ALL || (log == RT_POL_LOG_DENIED && action != RT_POL_ALLOW))
-		log_add(-1, action, dir, v6, proto, prog, nif, laddr, lport, raddr, rport);
+		log_add(i, action, dir, v6, proto, prog, nif, laddr, lport, raddr, rport, zone);
 	return action;
 }
 
@@ -353,6 +422,7 @@ static u8 sock_proto(const struct rt_socket *so, int v6)
 int rt_policy_sock_out(struct rt_socket *so, const rt_in6_addr *raddr, u16 rport)
 {
 	int v6, a;
+	u16 lport = 0;
 
 	if (!rt_policy_active || !so || !so->prog[0])
 		return 0;
@@ -362,7 +432,13 @@ int rt_policy_sock_out(struct rt_socket *so, const rt_in6_addr *raddr, u16 rport
 	/* the destination last allowed: no second look */
 	if (so->pol_out_ok && so->pol_port == rport && rt_in6_eq(&so->pol_peer, raddr))
 		return 0;
-	a = rt_policy_check(v6, RT_POL_OUT, so->prog, sock_proto(so, v6), raddr, rport, NULL, NULL, 0, rport,
+	if (out_sport && so->ops->getname) {
+		struct rt_sockaddr_in6 la;
+		memset(&la, 0, sizeof(la));
+		if (so->ops->getname(so, &la, 0) == 0)
+			lport = rt_ntohs(la.sin6_port);
+	}
+	a = rt_policy_check(v6, RT_POL_OUT, so->prog, sock_proto(so, v6), raddr, rport, NULL, NULL, lport, rport,
 	                    NULL);
 	if (a == RT_POL_ALLOW) {
 		so->pol_peer = *raddr;
@@ -483,7 +559,7 @@ static int parse_port(const char *s, const char **end, u16 *out)
 	}
 	for (i = 0; i < RT_ARRAY_SIZE(services); i++) {
 		n = (u32)strlen(services[i].name);
-		if (!rt_strncasecmp(s, services[i].name, n) && (s[n] == 0 || s[n] == ',' || s[n] == '-')) {
+		if (!rt_strncasecmp(s, services[i].name, n) && (s[n] == 0 || s[n] == ',' || s[n] == '-' || s[n] == ':' || s[n] == '/')) {
 			*out = services[i].port;
 			*end = s + n;
 			return 0;
@@ -492,23 +568,23 @@ static int parse_port(const char *s, const char **end, u16 *out)
 	return -1;
 }
 
-static int parse_ports(const char *s, struct pol_rule *r)
+static int parse_ports(const char *s, struct pol_ports *ports, u8 *n)
 {
 	const char *e;
 
 	while (*s) {
 		struct pol_ports p;
-		if (r->nport >= POL_MAXPORTS || parse_port(s, &e, &p.lo) < 0)
+		if (*n >= POL_MAXPORTS || parse_port(s, &e, &p.lo) < 0)
 			return -1;
 		p.hi = p.lo;
 		if (*e == '-' && (parse_port(e + 1, &e, &p.hi) < 0 || p.hi < p.lo))
 			return -1;
 		if (*e && *e != ',')
 			return -1;
-		r->port[r->nport++] = p;
+		ports[(*n)++] = p;
 		s = *e ? e + 1 : e;
 	}
-	return r->nport ? 0 : -1;
+	return *n ? 0 : -1;
 }
 
 static int parse_addrs(const char *s, struct pol_rule *r)
@@ -561,11 +637,11 @@ static int parse_log(const char *s)
 }
 
 static const char *const action_names[] = { "allow", "deny", "drop" };
-static const char *const log_names[] = { "off", "denied", "all" };
+static const char *const log_names[] = { "off", "denied", "all", "as the zone" };
 
 static const char rule_usage[] =
 	"usage: policy ipv4|ipv6 out|in allow|deny|drop [name=TEXT] [program=A,B*] [zone=NAME] "
-	"[address=A,P/N,X-Y] [proto=tcp|udp|icmp] [port=P,X-Y] [log=off|denied|all] [disabled]\n"
+	"[address=A,P/N,X-Y] [proto=tcp|udp|icmp] [sport=P,X-Y] [port=P,X-Y] [log=off|denied|all] [disabled]\n"
 	"       policy ipv4|ipv6 out|in default allow|deny|drop [log=off|denied|all]";
 
 /* argv[1] ipv4|ipv6, argv[2] out|in, argv[3] action or "default" */
@@ -607,7 +683,7 @@ static int rule_line(int argc, char **argv, char *out, u32 outlen)
 	r.v6 = (u8)v6;
 	r.dir = (u8)dir;
 	r.action = (u8)a;
-	r.log = RT_POL_LOG_DENIED;
+	r.log = RT_POL_LOG_UNSET;
 	r.zone = -1;
 	for (i = 4; i < argc; i++) {
 		const char *k = argv[i], *v = strchr(k, '=');
@@ -656,8 +732,13 @@ static int rule_line(int argc, char **argv, char *out, u32 outlen)
 			else
 				goto bad;
 		} else if (kl == 4 && !rt_strncasecmp(k, "port", 4)) {
-			if (rt_strcasecmp(v, "any") && parse_ports(v, &r) < 0) {
+			if (rt_strcasecmp(v, "any") && parse_ports(v, r.port, &r.nport) < 0) {
 				rt_snprintf(out, outlen, "policy: bad port list '%s'", v);
+				return -RT_EINVAL;
+			}
+		} else if (kl == 5 && !rt_strncasecmp(k, "sport", 5)) {
+			if (rt_strcasecmp(v, "any") && parse_ports(v, r.sport, &r.nsport) < 0) {
+				rt_snprintf(out, outlen, "policy: bad source port list '%s'", v);
 				return -RT_EINVAL;
 			}
 		} else if (kl == 3 && !rt_strncasecmp(k, "log", 3)) {
@@ -669,7 +750,7 @@ static int rule_line(int argc, char **argv, char *out, u32 outlen)
 			goto bad;
 		}
 	}
-	if (r.nport && r.proto != RT_IPPROTO_TCP && r.proto != RT_IPPROTO_UDP && r.proto) {
+	if ((r.nport || r.nsport) && r.proto != RT_IPPROTO_TCP && r.proto != RT_IPPROTO_UDP && r.proto) {
 		rt_snprintf(out, outlen, "policy: ports only go with proto=tcp or proto=udp");
 		return -RT_EINVAL;
 	}
@@ -680,6 +761,8 @@ static int rule_line(int argc, char **argv, char *out, u32 outlen)
 	if (!r.name[0])
 		rt_snprintf(r.name, sizeof(r.name), "Rule %d", nrules + 1);
 	rules[nrules++] = r;
+	if (r.nsport && r.dir == RT_POL_OUT)
+		out_sport = 1;
 	update_active();
 	return 0;
 bad:
@@ -768,12 +851,17 @@ static u32 rule_text(char *o, u32 len, u32 n, const struct pol_rule *r)
 	if (r->proto)
 		n = cat(o, len, n, " proto=%s", r->proto == RT_IPPROTO_TCP ? "tcp" :
 		                      r->proto == RT_IPPROTO_UDP ? "udp" : "icmp");
+	for (i = 0; i < r->nsport && n < len; i++) {
+		n = cat(o, len, n, "%s%u", i ? "," : " sport=", (unsigned)r->sport[i].lo);
+		if (r->sport[i].hi != r->sport[i].lo)
+			n = cat(o, len, n, "-%u", (unsigned)r->sport[i].hi);
+	}
 	for (i = 0; i < r->nport && n < len; i++) {
 		n = cat(o, len, n, "%s%u", i ? "," : " port=", (unsigned)r->port[i].lo);
 		if (r->port[i].hi != r->port[i].lo)
 			n = cat(o, len, n, "-%u", (unsigned)r->port[i].hi);
 	}
-	if (r->log != RT_POL_LOG_DENIED)
+	if (r->log != RT_POL_LOG_UNSET)
 		n = cat(o, len, n, " log=%s", log_names[r->log]);
 	if (r->disabled)
 		n = cat(o, len, n, " disabled");
@@ -789,7 +877,21 @@ static void status(char *o, u32 len)
 	                      pol_on ? "on" : "off (everything allowed)", nrules, nrules == 1 ? "" : "s",
 	                      nzones, nzones == 1 ? "" : "s");
 	for (i = 0; i < nzones && k < len; i++)
-		k = cat(o, len, k, "zone %s %s\n", zones[i].name, zones[i].ifs);
+		k = cat(o, len, k, "zone %s %s%s%s\n", zones[i].name, zones[i].ifs,
+		        zones[i].log != RT_POL_LOG_UNSET ? " log=" : "",
+		        zones[i].log != RT_POL_LOG_UNSET ? log_names[zones[i].log] : "");
+	if (lf.path[0] && k < len)
+		k = cat(o, len, k, "log file %s (rotated at %lu KB, %lu kept)%s\n", lf.path,
+		        (unsigned long)(lf.size / 1024u), (unsigned long)lf.keep,
+		        lf.failed ? ": cannot write it" : "");
+	if (sl.on && k < len) {
+		k = cat(o, len, k, "syslog to ");
+		k = put_addr(o, len, k, &sl.addr);
+		k = cat(o, len, k, " port %u, facility local%u\n", (unsigned)sl.port, (unsigned)(sl.facility - 16));
+	}
+	if (plog_lost && k < len)
+		k = cat(o, len, k, "(%lu log entries not sent: they came faster than the outputs took them)\n",
+		        (unsigned long)plog_lost);
 	for (v = 0; v < 2; v++)
 		for (d = 0; d < 2; d++) {
 			int num = 0;
@@ -802,8 +904,9 @@ static void status(char *o, u32 len)
 				k = cat(o, len, k, "  [hits %lu]\n", (unsigned long)rules[i].hits);
 			}
 			k = cat(o, len, k, "    default %s, log %s  [hits %lu]\n",
-			                      action_names[defs[v][d].action], log_names[defs[v][d].log],
-			                      (unsigned long)defs[v][d].hits);
+			                      action_names[defs[v][d].action],
+			                      defs[v][d].log == RT_POL_LOG_UNSET && !zone_logs ? "denied" :
+			                      log_names[defs[v][d].log], (unsigned long)defs[v][d].hits);
 		}
 	if (len > 24 && k + 1 >= len)
 		rt_strlcpy(o + len - 24, "\n(listing cut short)\n", 24);
@@ -880,13 +983,13 @@ static void log_show(char *o, u32 len, u32 n)
 		            (unsigned long)plog_suppressed, POL_LOGRATE);
 }
 
-/* "policy test out|in PROGRAM ADDRESS [PORT/]PROTO [IF]": which rule */
+/* "policy test out|in PROGRAM ADDRESS [[SPORT:]PORT/]PROTO [IF]": which rule */
 static int test_cmd(int argc, char **argv, char *out, u32 outlen)
 {
 	rt_in6_addr a;
 	struct rt_netif *nif = NULL;
 	const char *pp = argc > 5 ? argv[5] : "", *slash, *e;
-	u16 port = 0;
+	u16 port = 0, sport = 0;
 	u8 proto;
 	int dir, v6, act, rule, save_log[2][2], v, d;
 	u32 save_hits[RT_POL_MAXRULES], dh[2][2];
@@ -909,7 +1012,15 @@ static int test_cmd(int argc, char **argv, char *out, u32 outlen)
 		goto bad;
 	slash = strchr(pp, '/');
 	if (slash) {
-		if (parse_port(pp, &e, &port) < 0 || e != slash)
+		/* SPORT:PORT/ or PORT/ */
+		if (parse_port(pp, &e, &port) < 0)
+			goto bad;
+		if (*e == ':') {
+			sport = port;
+			if (parse_port(e + 1, &e, &port) < 0)
+				goto bad;
+		}
+		if (e != slash)
 			goto bad;
 		pp = slash + 1;
 	}
@@ -943,7 +1054,7 @@ static int test_cmd(int argc, char **argv, char *out, u32 outlen)
 			rules[i].log = RT_POL_LOG_OFF;
 		}
 		act = rt_policy_check(v6, dir, rt_strcasecmp(argv[3], "-") ? argv[3] : NULL, proto, &a, port, nif,
-		                      NULL, 0, port, &rule);
+		                      NULL, dir == RT_POL_IN ? port : sport, dir == RT_POL_IN ? sport : port, &rule);
 		for (i = 0; i < nrules; i++) {
 			rules[i].log = rl[i];
 			rules[i].hits = save_hits[i];
@@ -962,14 +1073,291 @@ static int test_cmd(int argc, char **argv, char *out, u32 outlen)
 		            dir ? "inbound" : "outbound", pol_on ? "" : " (the policy is off)");
 	return 0;
 bad:
-	rt_snprintf(out, outlen, "usage: policy test out|in PROGRAM|- ADDRESS [PORT/]tcp|udp|icmp [IF]");
+	rt_snprintf(out, outlen, "usage: policy test out|in PROGRAM|- ADDRESS [[SPORT:]PORT/]tcp|udp|icmp [IF]");
+	return -RT_EINVAL;
+}
+
+/* ---- the outputs: a rotated log file and syslog ---- */
+
+/* "2026-12-30T14:05:09+10:00" (RFC 3339), or "" before the clock is set */
+static u32 put_stamp(char *o, u32 len, u32 k, const struct pol_log *e)
+{
+	s32 tz = rt_tz_offset;
+	u32 a = (u32)(tz < 0 ? -tz : tz);
+
+	if (!e->wall)
+		return k;
+	k = put_time(o, len, k, e);
+	if (k < len && k >= 9)
+		o[k - 9] = 'T';             /* put_time's space between date and time */
+	return cat(o, len, k, "%c%02lu:%02lu", tz < 0 ? '-' : '+', (unsigned long)(a / 3600u),
+	           (unsigned long)(a / 60u % 60u));
+}
+
+/* an entry as key=value pairs, the way firewalls send them to a SIEM */
+static u32 put_kv(char *o, u32 len, u32 k, const struct pol_log *e)
+{
+	int ports = e->proto == RT_IPPROTO_TCP || e->proto == RT_IPPROTO_UDP, in = e->dir == RT_POL_IN;
+
+	k = cat(o, len, k, "action=%s dir=%s rule=\"%s\" family=%s proto=%s src=", action_names[e->action],
+	        in ? "in" : "out", e->rule_name, e->v6 ? "ipv6" : "ipv4", proto_name(e->proto));
+	if (in)
+		k = put_addr(o, len, k, &e->raddr);
+	else if (!rt_in6_is_unspec(&e->laddr))
+		k = put_addr(o, len, k, &e->laddr);
+	else
+		k = cat(o, len, k, "-");
+	if (ports && (in ? e->rport : e->lport))   /* none yet: a connect before its bind */
+		k = cat(o, len, k, " sport=%u", (unsigned)(in ? e->rport : e->lport));
+	k = cat(o, len, k, " dst=");
+	if (in && !rt_in6_is_unspec(&e->laddr))
+		k = put_addr(o, len, k, &e->laddr);
+	else if (in)
+		k = cat(o, len, k, "-");
+	else
+		k = put_addr(o, len, k, &e->raddr);
+	if (ports)
+		k = cat(o, len, k, " dport=%u", (unsigned)(in ? e->lport : e->rport));
+	k = cat(o, len, k, " if=%s zone=%s program=%s count=%u", e->ifname[0] ? e->ifname : "-", e->zone,
+	        e->prog[0] ? e->prog : "-", (unsigned)e->repeat + 1u);
+	return k;
+}
+
+static int syslog_socket(void)
+{
+	if (sl.so)
+		return 0;
+	return sock_kernel_create_af(RT_AF_INET6, RT_SOCK_DGRAM, RT_IPPROTO_UDP, NULL, &sl.so) < 0 ? -1 : 0;
+}
+
+/* RFC 5424: <PRI>1 TIMESTAMP HOST APP PROCID MSGID SD MSG */
+static void syslog_send(const struct pol_log *e)
+{
+	static char m[400];
+	struct rt_sockaddr_in6 to;
+	struct rt_iov v;
+	u32 k;
+	/* severity: notice for what is refused, informational for the rest */
+	int pri = sl.facility * 8 + (e->action == RT_POL_ALLOW ? 6 : 5);
+
+	if (syslog_socket() < 0)
+		return;
+	k = cat(m, sizeof(m), 0, "<%d>1 ", pri);
+	if (e->wall)
+		k = put_stamp(m, sizeof(m), k, e);
+	else
+		k = cat(m, sizeof(m), k, "-");
+	k = cat(m, sizeof(m), k, " %s Riptide - policy - ", rt_hostname[0] ? rt_hostname : "-");
+	k = put_kv(m, sizeof(m), k, e);
+	if (k >= sizeof(m))
+		k = sizeof(m) - 1;
+	memset(&to, 0, sizeof(to));
+	to.sin6_len = sizeof(to);
+	to.sin6_family = RT_AF_INET6;
+	to.sin6_port = rt_htons(sl.port);
+	to.sin6_addr = sl.addr;
+	v.base = m;
+	v.len = k;
+	sl.so->ops->send(sl.so, &v, 1, 0, &to);
+}
+
+/* the file and its old copies: PATH.1 is the newest */
+static void lf_rotate(const char *path, u32 keep)
+{
+	char a[140], b[140];
+	u32 i;
+
+	if (keep) {
+		rt_snprintf(a, sizeof(a), "%s.%lu", path, (unsigned long)keep);
+		rt_file_delete(a);
+		for (i = keep; i > 1; i--) {
+			rt_snprintf(a, sizeof(a), "%s.%lu", path, (unsigned long)(i - 1));
+			rt_snprintf(b, sizeof(b), "%s.%lu", path, (unsigned long)i);
+			rt_file_rename(a, b);
+		}
+		rt_snprintf(b, sizeof(b), "%s.1", path);
+		rt_file_rename(path, b);
+	}
+	rt_file_delete(path);
+}
+
+u32 rt_policy_flush(void)
+{
+	static char *buf;
+	char path[sizeof(lf.path)];
+	u32 n = 0, now = rt_now_ms(), keep, rotate, k;
+	int held, wait = 0;
+	void *f;
+
+	if (plog_out == plog_seq)
+		return RT_TIMER_NONE;
+	if (!lf.path[0] && !sl.on) {
+		plog_out = plog_seq;
+		return RT_TIMER_NONE;
+	}
+	/* at most once a second: the file is written in blocks */
+	if (now - flush_ms < 1000u)
+		return 1000u - (now - flush_ms);
+	flush_ms = now;
+	if (plog_seq - plog_out > plog_count) {
+		plog_lost += plog_seq - plog_out - plog_count;
+		plog_out = plog_seq - plog_count;
+	}
+	if (lf.path[0] && !buf && !(buf = rt_malloc(POL_FLUSHBUF)))
+		return 1000;
+	while (plog_out != plog_seq) {
+		const struct pol_log *e = &plog[(plog_head + POL_LOGN - (plog_seq - plog_out)) % POL_LOGN];
+		/* the newest may still count repeats for 10 s */
+		if (plog_out + 1 == plog_seq && now - e->ms < POL_FOLDMS) {
+			wait = 1;
+			break;
+		}
+		if (lf.path[0]) {
+			if (n + 300 > POL_FLUSHBUF)
+				break;
+			k = e->wall ? put_stamp(buf, POL_FLUSHBUF, n, e) : cat(buf, POL_FLUSHBUF, n, "+%lus",
+			                                                     (unsigned long)e->time);
+			k = cat(buf, POL_FLUSHBUF, k, " ");
+			k = put_kv(buf, POL_FLUSHBUF, k, e);
+			n = cat(buf, POL_FLUSHBUF, k, "\n");
+		}
+		if (sl.on)
+			syslog_send(e);
+		plog_out++;
+	}
+	if (n && lf.path[0]) {
+		/* the file is written without the lock */
+		rt_strlcpy(path, lf.path, sizeof(path));
+		keep = lf.keep;
+		rotate = lf.rotate || lf.written + n > lf.size;
+		lf.rotate = 0;
+		if (rotate)
+			lf.written = 0;
+		lf.written += n;
+		held = rt_lock_held();
+		if (held)
+			rt_unlock();
+		if (rotate)
+			lf_rotate(path, keep);
+		f = rt_file_append(path);
+		k = f && rt_file_write(f, buf, n) == 0;
+		if (f && rt_file_close(f) < 0)
+			k = 0;
+		if (held)
+			rt_lock();
+		if (!strcmp(path, lf.path))
+			lf.failed = !k;
+	}
+	return plog_out != plog_seq || wait ? 1000 : RT_TIMER_NONE;
+}
+
+/* "policy logfile PATH|off [size=KB] [keep=N]" */
+static int logfile_cmd(int argc, char **argv, char *out, u32 outlen)
+{
+	u32 size = 64, keep = 3;
+	int i;
+	const char *e;
+
+	if (!rt_strcasecmp(argv[2], "off") && argc == 3) {
+		lf.path[0] = 0;
+		return 0;
+	}
+	for (i = 3; i < argc; i++) {
+		if (!rt_strncasecmp(argv[i], "size=", 5)) {
+			size = (u32)rt_strtoul(argv[i] + 5, &e, 10);
+			if (*e || size < 4 || size > 65536)
+				goto bad;
+		} else if (!rt_strncasecmp(argv[i], "keep=", 5)) {
+			keep = (u32)rt_strtoul(argv[i] + 5, &e, 10);
+			if (*e || e == argv[i] + 5 || keep > 9)
+				goto bad;
+		} else {
+			goto bad;
+		}
+	}
+	if (!argv[2][0] || strlen(argv[2]) >= sizeof(lf.path) - 3)
+		goto bad;
+	/* a new file: the one there goes to PATH.1 first; the same one again
+	 * (Apply) carries on */
+	if (strcmp(lf.path, argv[2])) {
+		rt_strlcpy(lf.path, argv[2], sizeof(lf.path));
+		lf.rotate = 1;
+		lf.written = 0;
+		lf.failed = 0;
+	}
+	lf.size = size * 1024u;
+	lf.keep = keep;
+	return 0;
+bad:
+	rt_snprintf(out, outlen, "usage: policy logfile PATH|off [size=KB (4-65536)] [keep=N (0-9)]");
+	return -RT_EINVAL;
+}
+
+/* "policy syslog HOST[:PORT]|off [facility=local0-7]": HOST an address,
+ * an IPv6 one in brackets with a port ([2001:db8::1]:514) */
+static int syslog_cmd(int argc, char **argv, char *out, u32 outlen)
+{
+	char host[64];
+	const char *h = argv[2], *pp = NULL, *e;
+	unsigned long port = 514, fac = 16;
+	rt_in6_addr a;
+	u32 n;
+
+	if (!rt_strcasecmp(h, "off") && argc == 3) {
+		sl.on = 0;
+		return 0;
+	}
+	if (argc == 4) {
+		if (rt_strncasecmp(argv[3], "facility=local", 14) || !argv[3][14] || argv[3][15] ||
+		    argv[3][14] < '0' || argv[3][14] > '7')
+			goto bad;
+		fac = 16u + (unsigned long)(argv[3][14] - '0');
+	} else if (argc != 3) {
+		goto bad;
+	}
+	if (h[0] == '[') {
+		e = strchr(h, ']');
+		if (!e)
+			goto bad;
+		n = (u32)(e - h - 1);
+		pp = e[1] == ':' ? e + 2 : e[1] ? "" : NULL;
+		h++;
+	} else {
+		e = strchr(h, ':');
+		/* one colon: a port; more: an IPv6 address without one */
+		if (e && !strchr(e + 1, ':')) {
+			n = (u32)(e - h);
+			pp = e + 1;
+		} else {
+			n = (u32)strlen(h);
+		}
+	}
+	if (n == 0 || n >= sizeof(host))
+		goto bad;
+	memcpy(host, h, n);
+	host[n] = 0;
+	if (pp) {
+		port = rt_strtoul(pp, &e, 10);
+		if (*e || !port || port > 65535)
+			goto bad;
+	}
+	if (parse_addr(0, host, &a) < 0 && parse_addr(1, host, &a) < 0)
+		goto bad;
+	sl.addr = a;
+	sl.port = (u16)port;
+	sl.facility = (u8)fac;
+	sl.on = 1;
+	return 0;
+bad:
+	rt_snprintf(out, outlen, "usage: policy syslog ADDRESS[:PORT]|off [facility=local0-7]");
 	return -RT_EINVAL;
 }
 
 int rt_policy_command(int argc, char **argv, char *out, u32 outlen)
 {
 	static const char usage[] = "usage: policy ipv4|ipv6 out|in ... | on | off | flush | status | "
-	                            "log [N|clear] | zero | test ...";
+	                            "log [N|clear] | zero | test ... | logfile PATH|off [size=KB] [keep=N] | "
+	                            "syslog HOST[:PORT]|off [facility=local0-7]";
 	int i;
 
 	if (out && outlen)
@@ -987,6 +1375,7 @@ int rt_policy_command(int argc, char **argv, char *out, u32 outlen)
 	}
 	if (argc == 2 && !rt_strcasecmp(argv[1], "flush")) {
 		nrules = 0;
+		out_sport = 0;
 		defaults();
 		update_active();
 		return 0;
@@ -1001,6 +1390,7 @@ int rt_policy_command(int argc, char **argv, char *out, u32 outlen)
 	if (!rt_strcasecmp(argv[1], "log")) {
 		if (argc == 3 && !rt_strcasecmp(argv[2], "clear")) {
 			plog_head = plog_count = plog_suppressed = 0;
+			plog_out = plog_seq;
 			return 0;
 		}
 		if (argc <= 3) {
@@ -1014,6 +1404,10 @@ int rt_policy_command(int argc, char **argv, char *out, u32 outlen)
 	}
 	if (!rt_strcasecmp(argv[1], "test"))
 		return test_cmd(argc, argv, out, outlen);
+	if (!rt_strcasecmp(argv[1], "logfile") && argc >= 3)
+		return logfile_cmd(argc, argv, out, outlen);
+	if (!rt_strcasecmp(argv[1], "syslog") && argc >= 3)
+		return syslog_cmd(argc, argv, out, outlen);
 usage:
 	rt_snprintf(out, outlen, "%s", usage);
 	return -RT_EINVAL;
@@ -1027,8 +1421,14 @@ int rt_zone_command(int argc, char **argv, char *out, u32 outlen)
 
 	if (out && outlen)
 		out[0] = 0;
-	if (argc < 2 || argc > 3) {
-		rt_snprintf(out, outlen, "usage: zone NAME IF[,IF...]");
+	int log = RT_POL_LOG_UNSET;
+
+	if (argc == 4) {
+		if (rt_strncasecmp(argv[3], "log=", 4) || (log = parse_log(argv[3] + 4)) < 0)
+			argc = 0;
+	}
+	if (argc < 2 || argc > 4) {
+		rt_snprintf(out, outlen, "usage: zone NAME IF[,IF...] [log=off|denied|all]");
 		return -RT_EINVAL;
 	}
 	if (!rt_strcasecmp(argv[1], "Amiga") || !rt_strcasecmp(argv[1], "any") || !argv[1][0] ||
@@ -1051,6 +1451,7 @@ int rt_zone_command(int argc, char **argv, char *out, u32 outlen)
 		for (i = z - 1; i + 1 < nzones; i++)
 			zones[i] = zones[i + 1];
 		nzones--;
+		zones_changed();
 		return 0;
 	}
 	if (strlen(argv[2]) >= sizeof(zones[0].ifs)) {
@@ -1066,21 +1467,42 @@ int rt_zone_command(int argc, char **argv, char *out, u32 outlen)
 		rt_strlcpy(zones[z - 1].name, argv[1], sizeof(zones[0].name));
 	}
 	rt_strlcpy(zones[z - 1].ifs, argv[2], sizeof(zones[0].ifs));
+	zones[z - 1].log = (u8)log;
+	zones_changed();
 	return 0;
 }
 
-/* the configuration is read again (Riptide RESTART, Apply): the rules and
- * zones go, the log and the on/off switch stay */
+int rt_policy_nrules(void)
+{
+	return nrules;
+}
+
+int rt_policy_nzones(void)
+{
+	return nzones;
+}
+
+int rt_policy_on(void)
+{
+	return pol_on;
+}
+
+/* the configuration is read again (Riptide RESTART): the rules, the
+ * zones and "policy off" go, the log stays */
 void rt_policy_reset(void)
 {
+	pol_on = 1;
 	nrules = 0;
+	out_sport = 0;
 	nzones = 0;
+	zone_logs = 0;
+	lf.path[0] = 0;
+	sl.on = 0;
 	defaults();
 	update_active();
 }
 
 void rt_policy_init(void)
 {
-	pol_on = 1;
 	rt_policy_reset();
 }

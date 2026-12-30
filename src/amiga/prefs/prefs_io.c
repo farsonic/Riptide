@@ -347,6 +347,15 @@ int rp_list_edit(int page, int sel, const char *text)
 	return rp_list_n(page) - 1;
 }
 
+int rp_list_moveat(int page, int sel, int dir)
+{
+	int k = rp_page_list(page);
+
+	if (k < 0 || k == RP_LIST_OTHER)
+		return -1;
+	return rp_list_move(&rp_cfg, k, sel, dir);
+}
+
 /* ---- the debug log ---- */
 static BPTR logf;
 

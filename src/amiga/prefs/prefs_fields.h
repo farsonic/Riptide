@@ -17,7 +17,10 @@
 #include "conf_edit.h"
 
 enum {
-	P_IFACE, P_ADDR, P_ALIAS, P_VLAN, P_ROUTE, P_IP6, P_ADDR6, P_NAMES, P_HOST, P_TIME, P_TCP,
+	P_IFACE, P_ADDR, P_ALIAS, P_VLAN, P_ROUTE, P_IP6, P_ADDR6, P_NAMES, P_HOST, P_TIME,
+	P_SEC, P_PRULE, P_ZONE,     /* the security policy: defaults, rules, zones */
+	P_PLOG,                     /* and where its log goes */
+	P_TCP,
 	P_CONN, P_PORTS, P_KA, P_BG, P_MEM, P_HE, P_QOS, P_QRULE, P_NEIGH, P_OTHER,
 	P_COUNTERS,                 /* Riptide's counts, no settings */
 	P_STATUS,                   /* live state, no settings (shown second) */
@@ -38,6 +41,20 @@ extern const struct rp_page rp_pages[RP_NPAGES];
  * the "Other lines" page (lines the editors do not interpret) */
 #define RP_LIST_OTHER 99
 int rp_page_list(int page);
+/* a list page whose order matters (the security rules): it has Move
+ * up and Move down buttons */
+int rp_page_ordered(int page);
+/* a list page whose form opens in a window of its own (Add..., Edit...),
+ * below a list with columns (rp_pol_cols) */
+int rp_page_window(int page);
+/* a rule's columns, as a firewall shows them: RP_PCOLS cells of the
+ * entry (index i in the list) into col; titles in rp_pol_coltitles */
+#define RP_PCOLS 9
+#define RP_PCOLW 80
+extern const char *const rp_pol_coltitles[RP_PCOLS];
+void rp_pol_cols(int i, const char *entry, char (*col)[RP_PCOLW]);
+/* the side of a rule that is this Amiga shows this in its address */
+#define RP_THIS_AMIGA "(this Amiga)"
 
 enum { F_STR, F_NUM, F_CHECK, F_CYCLE };
 #define FL_STATIC 1             /* disabled with DHCP */
@@ -134,11 +151,17 @@ enum {
 	LH_NAME, LH_ADDR,                                               /* Hosts */
 	LN_ADDR, LN_MAC, LN_IF,                                         /* Neighbours */
 	L6_IF, L6_ADDR, L6_DAD,                                         /* IPv6 addresses */
+	/* Security rules: the rule window's groups, in this order */
+	LP_NAME, LP_FAM, LP_DIR, LP_STATE,                              /* General */
+	LP_SZONE, LP_SADDR, LP_SAPP, LP_SPORT,                          /* Source */
+	LP_DZONE, LP_DADDR, LP_DAPP, LP_DPORT,                          /* Destination */
+	LP_PROTO, LP_ACT, LP_LOG,                                       /* Service and action */
+	LZ_NAME, LZ_IFS, LZ_LOG,                                        /* Zones */
 	RP_NLFIELDS
 };
 extern const struct rp_lfield rp_lfields[];
 extern const int rp_nlfields;
-#define RP_NLFIELDS_MAX 40
+#define RP_NLFIELDS_MAX 56
 #define RP_LFTEXT 64
 struct rp_lvals {
 	int cy[RP_NLFIELDS_MAX];                /* LF_CYCLE: the label chosen */

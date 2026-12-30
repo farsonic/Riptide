@@ -92,8 +92,19 @@ extern const char *const rp_cc_names[];     /* "cubic", "reno", "ledbat" */
 #define RP_NEIGHLEN 88
 #define RP_NADDR6   8
 #define RP_ADDR6LEN 80
-#define RP_LIST_MAXN 16     /* the longest list */
-enum { RP_LIST_ALIAS, RP_LIST_QRULE, RP_LIST_VLAN, RP_LIST_ROUTE, RP_LIST_HOST, RP_LIST_NEIGH, RP_LIST_ADDR6 };
+/* The security policy: zones ("zone NAME IF,IF": entry "NAME IF,IF") and
+ * rules ("policy ipv4|ipv6 out|in allow|deny|drop KEY=VALUE...": the
+ * entry is the words after "policy"), in file order, which is the order
+ * they are checked in; the zones' lines come first. The defaults
+ * ("policy FAMILY DIR default ACTION [log=X]") and "policy on|off" are
+ * settings of their own. */
+#define RP_NZONE    8
+#define RP_ZONELEN  96
+#define RP_NPOL     32
+#define RP_POLLEN   256
+#define RP_LIST_MAXN 32     /* the longest list */
+enum { RP_LIST_ALIAS, RP_LIST_QRULE, RP_LIST_VLAN, RP_LIST_ROUTE, RP_LIST_HOST, RP_LIST_NEIGH, RP_LIST_ADDR6,
+       RP_LIST_ZONE, RP_LIST_POLICY };
 #define RP_IFSEP '|'
 
 /* A network card: an "interface NAME device=..." line and its address
@@ -148,6 +159,16 @@ struct rp_model {
 	char host[RP_NHOST][RP_HOSTLEN];      /* "NAME ADDR" */
 	char neigh[RP_NNEIGH][RP_NEIGHLEN];   /* "ADDR MAC [dev IF]" */
 	char addr6[RP_NADDR6][RP_ADDR6LEN];   /* "[IF|]ADDR/PLEN [nodad]" */
+	/* the security policy (see above) */
+	char zone[RP_NZONE][RP_ZONELEN];      /* "NAME IF,IF" */
+	char pol[RP_NPOL][RP_POLLEN];         /* "ipv4 out allow name=\"Web\" ..." */
+	int  pol_on;                          /* "policy on|off": -1 no line, 0 off, 1 on */
+	int  pol_def[4];                      /* the defaults [v6 * 2 + in]: -1 no line, 0 allow, 1 deny, 2 drop */
+	int  pol_dlog[4];                     /* their log=: -1 none, 0 off, 1 denied, 2 all */
+	char pol_lfpath[RP_STR];              /* "policy logfile PATH [size=KB] [keep=N]": "" none */
+	int  pol_lfsize, pol_lfkeep;          /* RP_UNSET: not given */
+	char pol_slhost[RP_ADDR + 8];         /* "policy syslog HOST[:PORT] [facility=localN]": "" none */
+	int  pol_slfac;                       /* RP_UNSET, or 1-7 for local1-7 (local0 is the default) */
 };
 
 struct rp_line {
@@ -174,6 +195,7 @@ struct rp_conf {
 	struct rp_line *l_alias[RP_NALIAS], *l_qrule[RP_NQRULE], *l_vlan[RP_NVLAN];
 	struct rp_line *l_ipv6if[RP_NIF];     /* "ipv6 IF on|off" of each card */
 	struct rp_line *l_sroute[RP_NROUTE], *l_host[RP_NHOST], *l_neigh[RP_NNEIGH], *l_addr6[RP_NADDR6];
+	struct rp_line *l_zone[RP_NZONE], *l_pol[RP_NPOL], *l_polon, *l_poldef[4], *l_pollf, *l_polsl;
 	/* what the list lines say now (conf_edit.c's sync_list()) */
 	char h_alias[RP_NALIAS][RP_ALIASLEN];
 	char h_qrule[RP_NQRULE][RP_LONG];
@@ -182,6 +204,8 @@ struct rp_conf {
 	char h_host[RP_NHOST][RP_HOSTLEN];
 	char h_neigh[RP_NNEIGH][RP_NEIGHLEN];
 	char h_addr6[RP_NADDR6][RP_ADDR6LEN];
+	char h_zone[RP_NZONE][RP_ZONELEN];
+	char h_pol[RP_NPOL][RP_POLLEN];
 	char h_ifname[RP_IFNAME];             /* the first card's name in the alias lines */
 	char h_vifname[RP_IFNAME];            /* the parent named in its VLAN lines */
 	char h_a6ifname[RP_IFNAME];           /* the first card's name in the IPv6 address lines */
@@ -216,6 +240,8 @@ int  rp_list_count(const struct rp_conf *c, int which);
 const char *rp_list_get(const struct rp_conf *c, int which, int i);
 int  rp_list_set(struct rp_conf *c, int which, int i, const char *text);
 int  rp_list_add(struct rp_conf *c, int which, const char *text);
+/* entry i one place up (dir -1) or down (1): the new index, or -1 */
+int  rp_list_move(struct rp_conf *c, int which, int i, int dir);
 
 /* Interfaces of a model. rp_iface_add(): a new card in a free slot (a
  * free name ethN, DHCP), its index or -1 when all RP_NIF are used.
@@ -256,6 +282,14 @@ int  rp_valid_route(const char *s);        /* a route entry (see above) */
 int  rp_valid_host(const char *s);         /* NAME ADDR */
 int  rp_valid_neigh(const char *s);        /* ADDR MAC [dev IF] */
 int  rp_valid_addr6(const char *s);        /* ADDR/PLEN [nodad] (without the IF| prefix) */
+int  rp_valid_zone(const char *s);         /* NAME IF[,IF...] [log=...] */
+int  rp_valid_logpath(const char *s);      /* "policy logfile" PATH */
+int  rp_valid_sysloghost(const char *s);   /* "policy syslog" ADDRESS[:PORT] */
+int  rp_valid_policy(const char *s);       /* ipv4|ipv6 out|in allow|deny|drop KEY=VALUE... */
+/* the words of a rule entry, quotes ("name=\"A b\"") kept together and
+ * taken off: up to max words into w[max][RP_POLLEN]; their number, -1
+ * when a quote is not closed */
+int  rp_pol_words(const char *s, char (*w)[RP_POLLEN], int max);
 /* the "dev IF" of a route or neighbour entry into buf ("" when none) */
 void rp_entry_dev(const char *e, char *buf, size_t size);
 int  rp_valid_ports(const char *s);        /* P,P-Q,... (empty: valid) */

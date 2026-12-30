@@ -58,6 +58,7 @@ rp_bigstack:
 	DISPATCH qbutton_dispatch
 	DISPATCH qlabel_dispatch
 	DISPATCH status_dispatch
+	DISPATCH pol_display
 	DISPATCH line_dispatch
 	DISPATCH graph_dispatch
 	DISPATCH tabs_dispatch

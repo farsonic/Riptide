@@ -107,6 +107,9 @@ void rt_random_bytes(void *buf, size_t n) { u16 sr = mac_irq_off(); rt_rng_bytes
 void *rt_file_create(const char *path) { (void)path; return NULL; }
 int   rt_file_write(void *f, const void *p, u32 n) { (void)f; (void)p; (void)n; return -1; }
 int   rt_file_close(void *f) { (void)f; return -1; }
+void *rt_file_append(const char *path) { (void)path; return NULL; }
+int   rt_file_rename(const char *from, const char *to) { (void)from; (void)to; return -1; }
+int   rt_file_delete(const char *path) { (void)path; return -1; }
 
 /* ---- the log: a ring in memory (the Riptide control panel shows it) ------------------------ */
 int rt_log_level = RT_LOG_INFO;

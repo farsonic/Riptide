@@ -34,7 +34,8 @@ struct Library *GadToolsBase;
 #define IS_LIST(p) (rp_page_list(p) >= 0)
 
 /* gadget IDs: fields are 100 + index */
-enum { G_PAGE = 1, G_SAVE, G_USE, G_APPLY, G_CANCEL, G_LIST, G_LINE, G_ADD, G_REPL, G_DEL, G_NOTE, G_STAT };
+enum { G_PAGE = 1, G_SAVE, G_USE, G_APPLY, G_CANCEL, G_LIST, G_LINE, G_ADD, G_REPL, G_DEL, G_NOTE, G_STAT,
+       G_HIGHER, G_LOWER };
 #define G_FIELD 100
 
 /* ---- state ---- */
@@ -270,7 +271,7 @@ static int build(void)
 {
 	struct TagItem t[6];
 	struct Gadget *g;
-	int i, y = body_y, bw, gap;
+	int i, y = body_y, bw, gap, nb;
 	static const char *const btn[4] = { "_Save", "_Use", "_Apply", "_Cancel" };
 
 	if (win && glist)
@@ -315,7 +316,8 @@ static int build(void)
 		g = g_line = mk(STRING_KIND, g, G_LINE, "_Line", PLACETEXT_LEFT, x0 + textw("_Line") + 2 * cw, y,
 		                lw + fw - textw("_Line") - 2 * cw, rowh, t);
 		y += ystep;
-		bw = (lw + fw - 16) / 3;
+		nb = rp_page_ordered(page) ? 5 : 3;
+		bw = (lw + fw - 8 * (nb - 1)) / nb;
 		t[0].ti_Tag = GT_Underscore;
 		t[0].ti_Data = '_';
 		t[1].ti_Tag = GA_Disabled;
@@ -325,6 +327,13 @@ static int build(void)
 		t[1].ti_Data = osel < 0;
 		g = mk(BUTTON_KIND, g, G_REPL, "_Replace", PLACETEXT_IN, x0 + bw + 8, y, bw, rowh, t);
 		g = mk(BUTTON_KIND, g, G_DEL, "D_elete", PLACETEXT_IN, x0 + 2 * (bw + 8), y, bw, rowh, t);
+		if (nb == 5) {
+			/* the order is the order the rules are checked in */
+			t[1].ti_Data = osel <= 0;
+			g = mk(BUTTON_KIND, g, G_HIGHER, "Mo_ve up", PLACETEXT_IN, x0 + 3 * (bw + 8), y, bw, rowh, t);
+			t[1].ti_Data = osel < 0 || osel + 1 >= rp_list_n(page);
+			g = mk(BUTTON_KIND, g, G_LOWER, "Move do_wn", PLACETEXT_IN, x0 + 4 * (bw + 8), y, bw, rowh, t);
+		}
 	} else if (page == P_ABOUT) {
 		/* which Riptide, its licence and source, and support */
 		static char ver[64];
@@ -482,6 +491,17 @@ static int other_edit(int id)
 	return build();
 }
 
+/* Move up and Move down: the entry chosen moves, and stays chosen */
+static int list_move(int dir)
+{
+	int r;
+
+	if (osel < 0 || (r = rp_list_moveat(page, osel, dir)) < 0)
+		return 0;
+	osel = r;
+	return build();
+}
+
 /* the Status page's lines from a new read of Riptide's tables */
 static void st_refresh(void)
 {
@@ -618,6 +638,8 @@ static int event_loop(void)
 					build();
 				} else if (id >= G_ADD && id <= G_DEL) {
 					other_edit(id);
+				} else if (id == G_HIGHER || id == G_LOWER) {
+					list_move(id == G_HIGHER ? -1 : 1);
 				} else if (id >= G_FIELD && id < G_FIELD + rp_nfields) {
 					const struct rp_field *f = &rp_fields[id - G_FIELD];
 					if (f->type == F_CHECK || f->type == F_CYCLE) {
@@ -640,6 +662,10 @@ static int event_loop(void)
 					}
 					if (k == 'd' || k == 'r' || k == 'e') {
 						other_edit(k == 'd' ? G_ADD : k == 'r' ? G_REPL : G_DEL);
+						break;
+					}
+					if ((k == 'v' || k == 'w') && rp_page_ordered(page)) {
+						list_move(k == 'v' ? -1 : 1);
 						break;
 					}
 				}

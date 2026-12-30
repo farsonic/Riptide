@@ -21,6 +21,11 @@ enum {
 	ID_DLGBTN = 450,
 	/* list pages: ID_LIST + page * 4 + LIST_SEL/ADD/REPL/DEL */
 	ID_LIST = 500,
+	/* Higher and Lower of an ordered list page: ID_LMOVE + 0 or 1 */
+	ID_LMOVE = 850,
+	/* the rule window's OK and Cancel */
+	ID_RULE_OK = 860,
+	ID_RULE_CANCEL,
 	/* a field of a list page's form changed: ID_LFIELD + field */
 	ID_LFIELD = 900,
 	/* a check box or cycle gadget changed: ID_FIELD + field */

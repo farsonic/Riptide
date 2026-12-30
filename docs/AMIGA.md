@@ -637,7 +637,7 @@ at the bottom takes the rest. IPv4 and IPv6 each have their own rules,
 outbound and inbound, and their own two defaults.
 
 ```
-zone Lab eth0.20,eth0.30                    # interfaces; all others are the zone Amiga
+zone Lab eth0.20,eth0.30 log=all            # interfaces; all others are the zone Amiga
 policy ipv4 out allow name="Web" program=IBrowse,AWeb* proto=tcp port=http,https
 policy ipv4 out deny name="No telemetry" address=203.0.113.0/24,198.51.100.7 log=all
 policy ipv4 in allow name="FTP from the lab" zone=Lab program=ftpd proto=tcp port=21
@@ -656,7 +656,8 @@ anything):
 | `address=` | the other end: addresses, prefixes `A/N`, ranges `A-B`, `,` between them |
 | `proto=` | `tcp`, `udp` or `icmp` (`icmpv6` on IPv6) |
 | `port=` | going out the remote port, coming in our own: `80`, `8000-8080`, or a service name (`ftp ssh telnet smtp dns http pop3 ntp imap https submission imaps pop3s irc mdns`); needs `proto=tcp` or `udp` |
-| `log=` | `off`, `denied` (the default: deny and drop are logged) or `all` |
+| `sport=` | the other side's port coming in, our own going out (as `port=`); `sport=1024-65535` keeps out anything from a privileged port |
+| `log=` | `off`, `denied` (deny and drop are logged) or `all`; without it the zone's `log=`, else `denied` |
 | `name=` | what the listing and the log call it (`"..."` with spaces); `Rule N` without one |
 | `disabled` | kept in the list but skipped |
 
@@ -715,8 +716,62 @@ a flood cannot fill it:
 2026-12-30 14:05:17 deny out "No telemetry" Tracker TCP -> 203.0.113.5:443
 ```
 
-`Riptide RESTART` reads the rules and zones from the file again; the log
-stays. At most 64 rules and 8 zones.
+A zone can say what its traffic logs: `zone Lab eth0.20 log=all` logs
+everything coming in or going out through the lab VLAN, `log=off`
+nothing. That's for the rules and defaults without a `log=` of their own;
+one with `log=` keeps it. Handy when you want to watch one network
+closely without a `log=all` on every rule.
+
+#### The log in a file and on a syslog server
+
+The log above lives in memory and goes at a reboot. It can go to a file
+and to a syslog server as well, each entry on one line as `key=value`
+pairs, the way firewalls hand their logs to a SIEM:
+
+```
+policy logfile Work:Logs/policy.log size=64 keep=3
+policy syslog 192.168.1.10 facility=local4
+```
+
+```
+2026-12-30T14:05:17+10:00 action=deny dir=out rule="No telemetry" family=ipv4 proto=TCP src=- dst=203.0.113.5 dport=443 if=eth0 zone=Amiga program=Tracker count=1
+```
+
+A connection going out is stopped before it has an address and port of
+its own, so it shows `src=-` and no `sport=`. `count` is the entry and its repeats within 10 seconds, so an entry is
+written 10 seconds after it happens. The file is written at most once a
+second, in one go, outside the stack's lock. When it gets to `size=` KB
+(64 by default, 4 to 65536) it's renamed `.1`, the `.1` before it `.2`
+and so on, and the oldest past `keep=` (3 by default, 0 to 9) is deleted.
+Riptide starts a fresh file each time it starts too, so one boot is one
+file. On a hard disk that's nothing to worry about; on a floppy, don't.
+`RAM:` works but is gone at a reboot like the memory log.
+
+Syslog goes over UDP to port 514 (or `ADDRESS:PORT`, `[IPV6]:PORT`) in
+the format of [RFC 5424](https://www.rfc-editor.org/rfc/rfc5424): the
+priority (the `local0`-`local7` facility, notice for what's refused,
+informational for the rest), the time, the host name, `Riptide`, then the
+same `key=value` message. rsyslog, syslog-ng, Graylog and the rest take
+it as it comes. UDP means an entry can get lost on a busy network; the
+file doesn't. `policy logfile off` and `policy syslog off` stop them, and
+`Riptide POLICY` shows where the log goes. RiptidePrefs has both on the
+Security log page.
+
+In RiptidePrefs the rules are on the Security rules page, in columns the
+way a firewall's policy view shows them: number, name, type (family and
+direction), source, source port or program, destination, destination
+port or program, action and options. On a narrow screen it's just
+number, name, type, action and the rule in one line. Drag a rule up or
+down to change its place, or use Move up and Move down. Add... and
+Edit... open the rule in a window of its own: General, Source,
+Destination, then Service and action, with the Amiga's own side greyed
+out for the direction you pick. Return is OK, Esc is Cancel. The four
+defaults sit at the bottom, in italics; Edit... on one takes you to the
+Security policy page, where they're set.
+
+`Riptide RESTART` reads the rules, zones, `policy on|off` and the log's
+file and syslog server from the file again (`Riptide POLICY OFF` lasts
+until then); the log in memory stays. At most 64 rules and 8 zones.
 
 ### Socket memory limits
 

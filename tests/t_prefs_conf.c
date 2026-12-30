@@ -774,7 +774,8 @@ static void test_lforms(void)
 				CHECK(!key);
 				continue;
 			}
-			CHECK(key && !strchr("psuacrde", key));
+			/* a form in a window of its own has only its own keys */
+			CHECK(key && (rp_page_window(p) || !strchr("psuacrde", key)));
 			for (k = 0; k < nk; k++)
 				if (keys[k] == key)
 					fprintf(stderr, "FAIL form of page %d: key %c twice\n", p, key), failures++;
@@ -1575,6 +1576,270 @@ static void test_drvkeys(void)
 	rp_conf_free(&c);
 }
 
+
+/* the security policy: zones, defaults, the switch and the rules, in
+ * file order */
+static const char *pol_conf =
+	"interface eth0 device=uaenet.device unit=0\n"
+	"dhcp eth0\n"
+	"zone Lab eth0.20,eth0.30\n"
+	"policy ipv4 in default deny   # protect my Amiga\n"
+	"policy ipv6 in default drop log=all\n"
+	"policy ipv4 out allow name=\"Web rule\" program=IBrowse,AWeb* proto=tcp port=http,https\n"
+	"policy ipv4 out deny address=203.0.113.0/24,198.51.100.7 log=all\n"
+	"policy ipv4 in allow zone=Lab program=ftpd proto=tcp port=21\n"
+	"policy ipv6 in allow proto=icmp\n"
+	"policy ipv4 out allow port=99999\n"                    /* bad: an Other line */
+	"policy status\n"                                       /* a command: an Other line */
+	"policy off\n";
+
+static int pol_round(int page, const char *entry)
+{
+	static struct rp_lvals v;
+	char out[RP_POLLEN], err[160];
+	int fi;
+
+	rp_lform_get(page, entry, &nm_eth0, &v);
+	if (rp_lform_put(page, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) < 0 || strcmp(out, entry)) {
+		fprintf(stderr, "policy form %d: '%s' -> '%s' (%s)\n", page, entry, out, fi >= 0 ? err : "");
+		return 0;
+	}
+	return 1;
+}
+
+/* the policy log: a zone's log=, a rule's, the file and syslog lines */
+static void test_policy_log(void)
+{
+	static const char conf[] =
+		"interface eth0 device=uaenet.device unit=0\n"
+		"zone Lab eth0.20 log=all\n"
+		"policy logfile RAM:policy.log size=32\n"
+		"policy syslog 10.0.0.9:5140 facility=local4\n"
+		"policy logfile RAM:other.log\n"
+		"policy syslog nowhere\n";
+	static struct rp_conf c;
+	char *t;
+
+	roundtrip("policy log", conf);
+	/* nothing said: unset, so the editors show them empty */
+	CHECK(rp_conf_load(&c, "dhcp eth0\n", 10) == 0);
+	CHECK(!c.cur.pol_lfpath[0] && c.cur.pol_lfsize == RP_UNSET && c.cur.pol_lfkeep == RP_UNSET &&
+	      !c.cur.pol_slhost[0] && c.cur.pol_slfac == RP_UNSET);
+	rp_conf_free(&c);
+	CHECK(rp_conf_load(&c, conf, strlen(conf)) == 0);
+	CHECK(rp_list_count(&c, RP_LIST_ZONE) == 1 && !strcmp(rp_list_get(&c, RP_LIST_ZONE, 0), "Lab eth0.20 log=all"));
+	CHECK(!strcmp(c.cur.pol_lfpath, "RAM:policy.log") && c.cur.pol_lfsize == 32 && c.cur.pol_lfkeep == RP_UNSET);
+	CHECK(!strcmp(c.cur.pol_slhost, "10.0.0.9:5140") && c.cur.pol_slfac == 4);
+	/* the second of each, and a syslog server that is no address */
+	CHECK(rp_other_count(&c) == 2 && !strcmp(rp_other_get(&c, 0), "policy logfile RAM:other.log"));
+	c.cur.pol_lfkeep = 5;
+	c.cur.pol_slfac = RP_UNSET;
+	t = text_of(&c);
+	CHECK(strstr(t, "policy logfile RAM:policy.log size=32 keep=5\npolicy syslog 10.0.0.9:5140\n") != NULL);
+	free(t);
+	/* only what changed: the zones and rules stay */
+	cmds[0] = 0;
+	rp_conf_commit(&c);
+	c.cur.pol_lfpath[0] = 0;
+	strcpy(c.cur.pol_slhost, "[2001:db8::9]:601");
+	CHECK(rp_live_commands(&c, collect, NULL) == 0);
+	CHECK(!strcmp(cmds, "policy logfile off;policy syslog [2001:db8::9]:601;"));
+	t = text_of(&c);
+	CHECK(!strstr(t, "logfile RAM:policy.log") && strstr(t, "policy syslog [2001:db8::9]:601\n"));
+	free(t);
+	CHECK(rp_valid_logpath("RAM:policy.log") && rp_valid_logpath("Work:Logs/p.log"));
+	CHECK(!rp_valid_logpath("RAM:") && !rp_valid_logpath("a b") && !rp_valid_logpath("off") &&
+	      !rp_valid_logpath("x\"y") && !rp_valid_logpath(""));
+	CHECK(rp_valid_sysloghost("10.0.0.1") && rp_valid_sysloghost("10.0.0.1:514") && rp_valid_sysloghost("::1") &&
+	      rp_valid_sysloghost("[::1]:514"));
+	CHECK(!rp_valid_sysloghost("10.0.0.1:0") && !rp_valid_sysloghost("loghost") && !rp_valid_sysloghost("[::1") &&
+	      !rp_valid_sysloghost("[::1]x") && !rp_valid_sysloghost("10.0.0.1:70000"));
+	/* the zone and rule forms: As zone writes nothing, Denied says so */
+	CHECK(rp_valid_zone("Lab eth0 log=off") && !rp_valid_zone("Lab eth0 log=loud") && !rp_valid_zone("Lab eth0 x"));
+	CHECK(pol_round(P_ZONE, "Lab eth0 log=off") && pol_round(P_ZONE, "Lab eth0 log=all") &&
+	      pol_round(P_ZONE, "Lab eth0"));
+	CHECK(pol_round(P_PRULE, "ipv4 in allow proto=icmp log=denied") &&
+	      pol_round(P_PRULE, "ipv4 in allow proto=icmp log=off") && pol_round(P_PRULE, "ipv4 in allow proto=icmp"));
+}
+
+static void test_policy(void)
+{
+	static struct rp_conf c;
+	static struct rp_lvals v;
+	char *t, out[RP_POLLEN], err[160], row[200];
+	int fi;
+
+	roundtrip("policy", pol_conf);
+	CHECK(rp_conf_load(&c, pol_conf, strlen(pol_conf)) == 0);
+	CHECK(rp_list_count(&c, RP_LIST_ZONE) == 1 && !strcmp(rp_list_get(&c, RP_LIST_ZONE, 0), "Lab eth0.20,eth0.30"));
+	CHECK(rp_list_count(&c, RP_LIST_POLICY) == 4);
+	CHECK(!strcmp(rp_list_get(&c, RP_LIST_POLICY, 0),
+	              "ipv4 out allow name=\"Web rule\" program=IBrowse,AWeb* proto=tcp port=http,https"));
+	CHECK(!strcmp(rp_list_get(&c, RP_LIST_POLICY, 3), "ipv6 in allow proto=icmp"));
+	CHECK(c.cur.pol_def[1] == 1 && c.cur.pol_dlog[1] == -1 && c.cur.pol_def[3] == 2 && c.cur.pol_dlog[3] == 2);
+	CHECK(c.cur.pol_def[0] == -1 && c.cur.pol_def[2] == -1 && c.cur.pol_on == 0);
+	CHECK(rp_other_count(&c) == 2 && !strcmp(rp_other_get(&c, 0), "policy ipv4 out allow port=99999") &&
+	      !strcmp(rp_other_get(&c, 1), "policy status"));
+	/* the editor's changes: a default, the switch, a rule moved up, one
+	 * added first, one deleted, a zone added */
+	c.cur.pol_def[0] = 1;                 /* outbound IPv4: deny */
+	c.cur.pol_def[3] = -1;                /* IPv6 inbound: keeps its log= */
+	c.cur.pol_on = -1;
+	CHECK(rp_list_move(&c, RP_LIST_POLICY, 1, -1) == 0);
+	CHECK(rp_list_move(&c, RP_LIST_POLICY, 0, -1) == -1 && rp_list_move(&c, RP_LIST_POLICY, 3, 1) == -1);
+	CHECK(rp_list_set(&c, RP_LIST_POLICY, 3, "") == 0);
+	CHECK(rp_list_add(&c, RP_LIST_POLICY, "ipv4 in allow name=\"SSH\" proto=tcp port=22") == 0);
+	CHECK(rp_list_move(&c, RP_LIST_POLICY, 3, -1) == 2 && rp_list_move(&c, RP_LIST_POLICY, 2, -1) == 1 &&
+	      rp_list_move(&c, RP_LIST_POLICY, 1, -1) == 0);
+	CHECK(rp_list_add(&c, RP_LIST_ZONE, "Home eth1") == 0);
+	t = text_of(&c);
+	CHECK(!strcmp(t,
+		"interface eth0 device=uaenet.device unit=0\n"
+		"dhcp eth0\n"
+		"zone Lab eth0.20,eth0.30\n"
+		"zone Home eth1\n"
+		"policy ipv4 in default deny   # protect my Amiga\n"
+		"policy ipv6 in default allow log=all\n"
+		"policy ipv4 out default deny\n"
+		"policy ipv4 in allow name=\"SSH\" proto=tcp port=22\n"
+		"policy ipv4 out deny address=203.0.113.0/24,198.51.100.7 log=all\n"
+		"policy ipv4 out allow name=\"Web rule\" program=IBrowse,AWeb* proto=tcp port=http,https\n"
+		"policy ipv4 in allow zone=Lab program=ftpd proto=tcp port=21\n"
+		"policy ipv4 out allow port=99999\n"
+		"policy status\n"));
+	free(t);
+	/* the stack gets all of it again */
+	cmds[0] = 0;
+	CHECK(rp_live_commands(&c, collect, NULL) == 0);
+	CHECK(!strcmp(cmds, "policy flush;zone Lab eth0.20,eth0.30;zone Home eth1;policy ipv4 out default deny;"
+	                    "policy ipv4 in default deny;policy ipv6 in default allow log=all;"
+	                    "policy ipv4 in allow name=\"SSH\" proto=tcp port=22;"
+	                    "policy ipv4 out deny address=203.0.113.0/24,198.51.100.7 log=all;"
+	                    "policy ipv4 out allow name=\"Web rule\" program=IBrowse,AWeb* proto=tcp port=http,https;"
+	                    "policy ipv4 in allow zone=Lab program=ftpd proto=tcp port=21;policy on;"));
+	rp_conf_commit(&c);
+	/* a zone removed */
+	CHECK(rp_list_set(&c, RP_LIST_ZONE, 0, "") == 0);
+	CHECK(rp_list_set(&c, RP_LIST_POLICY, 3, "") == 0);
+	cmds[0] = 0;
+	CHECK(rp_live_commands(&c, collect, NULL) == 0);
+	CHECK(strstr(cmds, "policy flush;zone Lab;zone Home eth1;") == cmds);
+	rp_conf_free(&c);
+	/* the first rule in a file without any */
+	CHECK(rp_conf_load(&c, "dhcp eth0\n", 10) == 0);
+	CHECK(rp_list_add(&c, RP_LIST_POLICY, "ipv4 in deny proto=tcp port=23") == 0);
+	c.cur.pol_def[1] = 2;
+	t = text_of(&c);
+	CHECK(!strcmp(t, "dhcp eth0\npolicy ipv4 in default drop\npolicy ipv4 in deny proto=tcp port=23\n"));
+	free(t);
+	rp_conf_free(&c);
+
+	/* validation */
+	CHECK(rp_valid_policy("ipv4 out allow") && rp_valid_policy("ipv6 in drop address=2001:db8::/32,fd00::1-fd00::ff"));
+	CHECK(rp_valid_policy("ipv4 out deny address=10.0.0.1-10.0.0.9,192.168.0.0/16 port=8000-8080,ssh proto=udp"));
+	CHECK(rp_valid_policy("ipv4 out allow name=\"Two words\" disabled zone=Amiga log=off"));
+	CHECK(!rp_valid_policy("ipv4 out maybe") && !rp_valid_policy("ipv5 out allow") && !rp_valid_policy("ipv4 up allow"));
+	CHECK(!rp_valid_policy("ipv4 out allow address=10.0.0.9-10.0.0.1") && !rp_valid_policy("ipv4 out allow address=2001:db8::1"));
+	CHECK(!rp_valid_policy("ipv6 out allow address=10.0.0.1") && !rp_valid_policy("ipv4 out allow port=0"));
+	CHECK(!rp_valid_policy("ipv4 out allow proto=icmp port=80") && !rp_valid_policy("ipv4 out allow colour=red"));
+	CHECK(!rp_valid_policy("ipv4 out allow name=\"open") && !rp_valid_policy("ipv4 out allow port=90-80"));
+	CHECK(!rp_valid_policy("ipv4 out allow name=\"a name far longer than thirty-one\""));
+	CHECK(rp_valid_zone("Lab eth0.20,eth1*") && !rp_valid_zone("Amiga eth0") && !rp_valid_zone("Lab") &&
+	      !rp_valid_zone("La b eth0") && !rp_valid_zone("Lab eth0,,eth1") && !rp_valid_zone("Lab eth0 x"));
+
+	/* the forms */
+	CHECK(pol_round(P_PRULE, "ipv4 out allow"));
+	CHECK(pol_round(P_PRULE, "ipv6 in drop name=\"No scans\" address=2001:db8::/32 proto=tcp port=1-1024 log=all"));
+	CHECK(pol_round(P_PRULE, "ipv4 out allow name=\"Web\" program=IBrowse,AWeb* zone=Lab address=10.0.0.0/8 "
+	                         "proto=tcp port=http,https log=off disabled"));
+	CHECK(pol_round(P_PRULE, "ipv4 in allow proto=icmp"));
+	CHECK(pol_round(P_ZONE, "Lab eth0.20,eth0.30"));
+	rp_lform_get(P_PRULE, NULL, &nm_eth0, &v);
+	CHECK(v.cy[LP_FAM] == 0 && v.cy[LP_DIR] == 0 && v.cy[LP_ACT] == 0 && v.cy[LP_STATE] == 0);
+	strcpy(v.tx[LP_DADDR], "10.0.0.300");
+	CHECK(rp_lform_put(P_PRULE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) < 0 && fi == LP_DADDR);
+	strcpy(v.tx[LP_DADDR], "");
+	strcpy(v.tx[LP_DPORT], "80");
+	v.cy[LP_PROTO] = 3;
+	CHECK(rp_lform_disabled(LP_DPORT, &v));
+	CHECK(rp_lform_put(P_PRULE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) < 0 && fi == LP_PROTO);
+	v.cy[LP_PROTO] = 1;
+	strcpy(v.tx[LP_NAME], "Say \"hi\"");
+	CHECK(rp_lform_put(P_PRULE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) < 0 && fi == LP_NAME);
+	strcpy(v.tx[LP_NAME], " Web ");
+	CHECK(rp_lform_put(P_PRULE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) == 0 &&
+	      !strcmp(out, "ipv4 out allow name=\"Web\" proto=tcp port=80"));
+	rp_lform_get(P_ZONE, NULL, &nm_eth0, &v);
+	strcpy(v.tx[LZ_NAME], "Amiga");
+	strcpy(v.tx[LZ_IFS], "eth0");
+	CHECK(rp_lform_put(P_ZONE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) < 0 && fi == LZ_NAME);
+	strcpy(v.tx[LZ_NAME], "Lab");
+	strcpy(v.tx[LZ_IFS], "eth0.20 eth0.30");
+	CHECK(rp_lform_put(P_ZONE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) == 0 &&
+	      !strcmp(out, "Lab eth0.20,eth0.30"));
+	/* the rows */
+	rp_list_row(P_PRULE, "ipv4 in deny name=\"Telnet\" program=telnetd proto=tcp port=23 address=10.0.0.0/8 zone=Lab",
+	            &nm_eth0, row, sizeof(row));
+	CHECK(!strcmp(row, "IPv4 in:  Deny \"Telnet\" telnetd, TCP port 23, from 10.0.0.0/8, zone Lab"));
+	rp_list_row(P_PRULE, "ipv6 out allow disabled", &nm_eth0, row, sizeof(row));
+	CHECK(!strcmp(row, "IPv6 out: Allow (disabled) any program"));
+	/* the columns: # Name Type Source Source-port/app Destination Dest-port/app Action Options */
+	{
+		static char col[RP_PCOLS][RP_PCOLW];
+		static const struct {
+			int i;
+			const char *e, *want;
+		} cc[] = {
+			{ 0, "ipv4 out allow name=\"Web\" program=IBrowse,AWeb* zone=Lab address=10.0.0.0/8 proto=tcp port=80,443",
+			  "1|Web|IPv4 out|This Amiga|IBrowse,AWeb*|Lab: 10.0.0.0/8|TCP 80,443|Allow|" },
+			{ 4, "ipv4 in deny program=sshd address=192.0.2.0/24 proto=tcp sport=1-1023 port=22 log=all disabled",
+			  "5|Rule 5|IPv4 in|192.0.2.0/24|TCP 1-1023|This Amiga|sshd, TCP 22|Deny|disabled, log all" },
+			{ 1, "ipv6 in drop zone=Lab proto=icmp log=off",
+			  "2|Rule 2|IPv6 in|Lab|any|This Amiga|ICMP|Drop|no log" },
+			{ 2, "ipv4 out allow program=sntp proto=udp sport=123 port=123",
+			  "3|Rule 3|IPv4 out|This Amiga|sntp, UDP 123|any|UDP 123|Allow|" },
+			{ 3, "ipv4 out deny port=25", "4|Rule 4|IPv4 out|This Amiga|any|any|25|Deny|" },
+		};
+		int k, j;
+		for (k = 0; k < (int)(sizeof(cc) / sizeof(cc[0])); k++) {
+			char got[600];
+			size_t n = 0;
+			rp_pol_cols(cc[k].i, cc[k].e, col);
+			for (j = 0; j < RP_PCOLS; j++)
+				n += (size_t)snprintf(got + n, sizeof(got) - n, "%s%s", j ? "|" : "", col[j]);
+			if (strcmp(got, cc[k].want))
+				fprintf(stderr, "FAIL columns of '%s':\n  got  %s\n  want %s\n", cc[k].e, got, cc[k].want), failures++;
+			checks++;
+		}
+	}
+	/* the sides follow the direction: what was typed moves across */
+	rp_lform_get(P_PRULE, "ipv4 out allow program=IBrowse zone=Lab address=10.0.0.1", &nm_eth0, &v);
+	CHECK(!strcmp(v.tx[LP_SADDR], RP_THIS_AMIGA) && !strcmp(v.tx[LP_DADDR], "10.0.0.1") &&
+	      !strcmp(v.tx[LP_SAPP], "IBrowse") && !v.tx[LP_DAPP][0] && !strcmp(v.tx[LP_DZONE], "Lab"));
+	CHECK(rp_lform_disabled(LP_SADDR, &v) && rp_lform_disabled(LP_SZONE, &v) && rp_lform_disabled(LP_DAPP, &v) &&
+	      !rp_lform_disabled(LP_DADDR, &v) && !rp_lform_disabled(LP_SPORT, &v));
+	v.cy[LP_DIR] = 1;
+	rp_lform_update(P_PRULE, &v, &nm_eth0);
+	CHECK(!strcmp(v.tx[LP_SADDR], "10.0.0.1") && !strcmp(v.tx[LP_DADDR], RP_THIS_AMIGA) &&
+	      !strcmp(v.tx[LP_DAPP], "IBrowse") && !v.tx[LP_SAPP][0] && !strcmp(v.tx[LP_SZONE], "Lab") &&
+	      !v.tx[LP_DZONE][0]);
+	CHECK(rp_lform_put(P_PRULE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) == 0 &&
+	      !strcmp(out, "ipv4 in allow program=IBrowse zone=Lab address=10.0.0.1"));
+	strcpy(v.tx[LP_SPORT], "domain");
+	strcpy(v.tx[LP_DPORT], "1024-65535");
+	v.cy[LP_PROTO] = 2;
+	CHECK(rp_lform_put(P_PRULE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) == 0 &&
+	      !strcmp(out, "ipv4 in allow program=IBrowse zone=Lab address=10.0.0.1 proto=udp sport=domain port=1024-65535"));
+	strcpy(v.tx[LP_SPORT], "0");
+	CHECK(rp_lform_put(P_PRULE, &v, &nm_eth0, out, sizeof(out), &fi, err, sizeof(err)) < 0 && fi == LP_SPORT);
+	CHECK(pol_round(P_PRULE, "ipv6 in allow zone=Lab address=fd00::/8 proto=tcp sport=1024-65535 port=ssh"));
+	CHECK(rp_valid_policy("ipv4 in allow proto=udp sport=53") && !rp_valid_policy("ipv4 in allow proto=icmp sport=53"));
+	rp_list_row(P_ZONE, "Lab eth0.20", &nm_eth0, row, sizeof(row));
+	CHECK(!strcmp(row, "Lab: eth0.20"));
+	CHECK(rp_list_entry_valid(P_PRULE, "ipv4 out allow", err, sizeof(err)) &&
+	      !rp_list_entry_valid(P_PRULE, "ipv4 out", err, sizeof(err)) && strstr(err, "Rule:"));
+}
+
 int main(void)
 {
 	test_fields();
@@ -1599,6 +1864,8 @@ int main(void)
 	test_netpages();
 	test_live_applied();
 	test_drvkeys();
+	test_policy();
+	test_policy_log();
 	printf("t_prefs_conf: %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }

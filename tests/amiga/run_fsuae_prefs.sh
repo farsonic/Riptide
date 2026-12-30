@@ -190,6 +190,27 @@ typ pool.ntp.org
 key Return
 key m
 settle 08-time-edited
+# Security policy: IPv4 inbound denied by default
+key p
+settle 08a-security
+key i i
+settle 08b-security-edited
+# Security rules: SSH in
+key p
+settle 08c-secrules
+key l
+typ 'ipv4 in allow proto=tcp port=22'
+key Return d
+settle 08d-secrules-added
+key p
+settle 08e-seczones
+# Security log: a file
+key p
+settle 08f-seclog
+key e
+typ RAM:policy.log
+key Return
+settle 08g-seclog-edited
 key p
 settle 09-tcp
 # Advanced: Connecting: Fast Open on
@@ -279,6 +300,9 @@ sysctl net.inet.tcp.connect_timeout=15
 sysctl net.inet.tcp.keepalive_all=120
 sysctl net.inet.tcp.cc=ledbat
 sysctl net.inet.tcp.bg_programs=AmiFTP,wget
+policy ipv4 in default deny
+policy logfile RAM:policy.log
+policy ipv4 in allow proto=tcp port=22
 EOF
 cmp -s "$work/orig.conf" "$conf.bak" || fail "ENVARC:Riptide/riptide.conf.bak is not the old file"
 cmp -s "$conf" "$dh0/ENV/Riptide/riptide.conf" || fail "ENV: and ENVARC: riptide.conf differ"

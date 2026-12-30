@@ -193,6 +193,7 @@ struct MUIP_CreateShortHelp { ULONG MethodID; LONG mx; LONG my; };
 #define MUIA_Window_LeftEdge         0x80426c65UL
 #define MUIA_Window_TopEdge          0x80427c66UL
 #define MUIA_Window_Width            0x8042dcaeUL
+#define MUIV_Window_Width_Screen(p) (-200 - (p))
 #define MUIA_Window_Height           0x80425846UL
 #define MUIA_Window_Sleep            0x8042e7dbUL
 #define MUIA_Window_RefWindow        0x804201f4UL
@@ -236,6 +237,11 @@ struct MUIP_CreateShortHelp { ULONG MethodID; LONG mx; LONG my; };
 #define MUIA_List_Active             0x8042391cUL
 #define MUIA_List_Quiet              0x8042d8c7UL
 #define MUIA_Listview_List           0x8042bcceUL
+#define MUIA_Listview_DoubleClick    0x80424635UL
+#define MUIA_List_Format             0x80423c0aUL
+#define MUIA_List_Title              0x80423e66UL
+#define MUIA_List_DisplayHook        0x8042b4d5UL
+#define MUIA_FrameTitle              0x8042d1c7UL
 #define MUIA_Menuitem_Checked        0x8042562aUL
 #define MUIA_Menuitem_Enabled        0x8042ae0fUL
 
@@ -246,6 +252,11 @@ struct MUIP_CreateShortHelp { ULONG MethodID; LONG mx; LONG my; };
 #define MUIM_Set                     0x8042549aUL
 #define MUIM_NoNotifySet             0x8042216fUL
 #define MUIM_List_Clear              0x8042ad89UL
+#define MUIM_List_GetEntry           0x804280ecUL
+#define MUIA_List_Entries            0x80421654UL
+#define MUIA_List_DragSortable       0x80426099UL
+#define MUIA_Listview_DragType       0x80425cd3UL
+#define MUIV_Listview_DragType_Immediate 1
 #define MUIM_List_InsertSingle       0x804254d5UL
 #define MUIM_List_Jump               0x8042baabUL
 #define MUIM_FindUData               0x8042c196UL
@@ -275,6 +286,7 @@ struct MUIP_CreateShortHelp { ULONG MethodID; LONG mx; LONG my; };
 #define MUIV_Frame_Button            1
 #define MUIV_Frame_String            4
 #define MUIV_Frame_InputList         6
+#define MUIV_Frame_Group             9
 #define MUIV_InputMode_RelVerify     1
 #define MUIV_InputMode_Toggle        3
 #define MUIV_Frame_ImageButton       2

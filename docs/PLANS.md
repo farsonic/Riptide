@@ -147,9 +147,14 @@ and port, interface. For example:
 The log is a ring in memory (default 64 KB, `policy log size=`), with
 repeats folded ("... and 37 more in 10 s") and a rate limit so a flood
 cannot slow the machine. `Riptide POLICY LOG` shows it, `Riptide POLICY
-LOG SAVE file` writes it, and an optional `policy log file=` appends to a
-file. Programs can read it through `net.riptide.policylog` like the other
-`net.riptide.*` tables.
+LOG SAVE file` writes it. Programs can read it through
+`net.riptide.policylog` like the other `net.riptide.*` tables.
+
+Done: a zone's `log=` for its rules and defaults without one;
+`policy logfile PATH size= keep=` (rotated at start and on size) and
+`policy syslog ADDRESS[:PORT] facility=` (RFC 5424, a `key=value`
+message), both on RiptidePrefs' Security log page. Still to do: `LOG
+SAVE`, `net.riptide.policylog`.
 
 ### The report page
 

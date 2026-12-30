@@ -42,6 +42,9 @@ const char *rp_list_at(int page, int i);
  * Returns the entry to select afterwards, -1 for none, or -2 when the
  * text was refused (message shown). */
 int  rp_list_edit(int page, int sel, const char *text);
+/* entry sel of a list page one place up (dir -1) or down (1): its new
+ * index, or -1 when it cannot move */
+int  rp_list_moveat(int page, int sel, int dir);
 
 /* ENVARC:Riptide/RiptidePrefs.prefs: the editor's own settings ("key=value"
  * lines; the MUI editor's theme and help bubbles) */

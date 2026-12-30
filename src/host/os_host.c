@@ -494,6 +494,21 @@ void *rt_file_create(const char *path)
 	return fopen(path, "wb");
 }
 
+void *rt_file_append(const char *path)
+{
+	return fopen(path, "ab");
+}
+
+int rt_file_rename(const char *from, const char *to)
+{
+	return rename(from, to) == 0 ? 0 : -1;
+}
+
+int rt_file_delete(const char *path)
+{
+	return remove(path) == 0 ? 0 : -1;
+}
+
 int rt_file_write(void *f, const void *p, u32 n)
 {
 	return fwrite(p, 1, n, f) == n ? 0 : -1;
