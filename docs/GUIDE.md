@@ -1,0 +1,899 @@
+---
+title: The Riptide Guide
+subtitle: A TCP/IP stack for the Amiga, and how to drive it
+version: 0.40
+---
+
+# Hello
+
+G'day, and thanks for giving Riptide a go.
+
+Riptide is a TCP/IP stack for AmigaOS 3.x. It gets your Amiga onto your
+network and the Internet, and it does it properly: modern TCP, IPv6, DHCP,
+DNS, the lot. It takes the place of the stack you might have now, and your
+programs won't know the difference. Your browser, mail client, FTP program
+and IRC client all keep working, because Riptide speaks the same language
+they already use.
+
+I wrote it because I wanted my Amigas on the network with a stack that is
+looked after today, not one that stopped changing decades ago. Riptide
+follows what the Linux kernel and the current RFCs do, bug fixes included,
+and every change gets tested on emulated Amigas before it goes out.
+
+This guide walks through everything Riptide does, one feature at a time.
+You don't have to read it front to back. Install it, get online, then dip
+in when you want to know what a button does or how to set something up.
+
+## What you need
+
+* An Amiga with a **68020 or better** (an A1200, A3000, A4000, an
+  accelerated A500/A2000, a PiStorm or Emu68 machine, or an emulator).
+* **AmigaOS 3.x** (3.1, 3.1.4, 3.2 and AROS all work).
+* **Fast RAM**, ideally. Riptide is about 600 KB plus buffers. It runs on
+  Chip RAM alone, but there won't be much left for anything else.
+* A **network card with a driver**: SANA-II (the classic Amiga kind),
+  netdev (the newer kind, like Emu68's genet.device 4.x) or MNI. In an
+  emulator, uaenet.device does the job.
+* Optional: **MUI 3.8 or later** for the nicer settings window. Without it
+  you get a plain GadTools one that does the same job.
+
+## What's in the box
+
+| Thing | What it is |
+|---|---|
+| `Riptide` | The stack itself. Runs in the background. |
+| `RiptidePrefs` | The settings window. Lives in `SYS:Prefs`. |
+| `ip`, `ifconfig`, `route`, `arp`, `netstat` | Look at and change your network setup. |
+| `ping`, `ping6`, `traceroute`, `traceroute6`, `host` | Is it up? How do I get there? What's its address? |
+| `nc`, `ftp`, `speedtest` | Talk to other machines, move files, see how fast you are. |
+| `sysctl`, `hostname` | Fine tuning and naming. |
+| `rtdiag`, `rtcheck` | Gather a bug report; check the stack is alive. |
+| Docs and SDK | The full reference (`AMIGA.md`) and everything a programmer needs. |
+
+If you want the full technical reference, every keyword and every option,
+that's `AMIGA.md` in the Docs drawer. This guide is the friendly version.
+
+# Installing
+
+## The easy way
+
+Unpack `riptide-0.40.lha` somewhere (RAM: is fine), open the `Riptide`
+drawer and double-click **Install_Riptide**. It's a normal Amiga Installer
+script.
+
+* **Novice** asks nothing and uses sensible defaults.
+* **Average** asks which bits you want and how your network is set up
+  (DHCP or a fixed address, which network card).
+* **Expert** also lets you pick where the programs go.
+
+Not sure? Pick "Pretend to Install" first. It shows you everything it
+would do without touching your disk.
+
+Here's what the installer does for you:
+
+1. **Looks for another stack.** If one is running it tells you how to turn
+   it off. If it finds another stack's `bsdsocket.library` in `LIBS:` it
+   offers to rename it to `bsdsocket.library.disabled`. It never deletes
+   anything.
+2. **Copies the programs** to `C:`, RiptidePrefs to `SYS:Prefs`, and the
+   docs (and the SDK if you want it) to a `Riptide` drawer.
+3. **Writes your settings** to `ENVARC:Riptide/riptide.conf`.
+4. **Starts Riptide at boot** with a little block at the very end of
+   `S:User-Startup`:
+
+   ```
+   ;BEGIN Riptide
+   Wait 5
+   Run >NIL: C:Riptide
+   ;END Riptide
+   ```
+
+   It's always the last thing in there, after your drivers, and the
+   `Wait 5` gives slow devices like USB network adapters time to turn up.
+
+## Upgrading
+
+Run the installer from the new version over the old one. That's it. Your
+`riptide.conf` is kept, your startup block gets moved to the end if
+something has crept in after it, and the programs are replaced. Only the
+Expert level offers to replace your settings, and even then the old file
+is kept as `riptide.conf.bak`.
+
+## Uninstalling
+
+Run the installer again and choose to remove Riptide. It takes out the
+programs, the docs and the startup block. Your settings are only deleted
+if you say so.
+
+## The hard disk image
+
+There's also `riptide-0.40.hdf`, a small hard disk image with everything
+on it. It's handy for emulators and for PiStorm or Emu68 setups: mount it,
+and the installer and programs are right there.
+
+## In an emulator
+
+FS-UAE and WinUAE both work well.
+
+* **FS-UAE:** add `uae_sana2 = 1` and `network_card = a2065` to your
+  config. That gives you `uaenet.device`.
+* **WinUAE:** add uaenet.device under Hardware, Expansions.
+* **In both:** turn off the emulator's own "bsdsocket.library emulation".
+  Two stacks at once won't end well.
+
+Then boot, open a Shell and type `Riptide STATUS`. If it shows your
+interface with an address, you're online.
+
+## Doing it by hand
+
+If you'd rather do it yourself:
+
+1. Copy `Riptide` and the tools from the `C` drawer to `C:`.
+2. Put your settings in `ENV:Riptide/riptide.conf`, and a copy in
+   `ENVARC:Riptide/` so it survives a reboot.
+3. Start it from `S:User-Startup` or a Shell with `Run >NIL: Riptide`.
+
+Want to watch what it's doing while it starts? Send its output to a window
+instead: `Run >CON:0/0/640/100/Riptide Riptide`.
+
+# Getting online
+
+## Is it running?
+
+Open a Shell and type:
+
+```
+1> Riptide STATUS
+```
+
+You get a summary of everything: your interfaces and their addresses, the
+packet counters, DHCP, the routes, your DNS servers, and which programs
+have the network open. If it says "Riptide is not running", start it with
+`Run >NIL: Riptide`.
+
+Then try a ping:
+
+```
+1> ping -c 3 aminet.net
+```
+
+Three replies means your Amiga is on the Internet. Done.
+
+## DHCP or a fixed address
+
+Most home networks hand out addresses with DHCP, and that's what Riptide
+uses unless you tell it otherwise. If your router doesn't answer, Riptide
+gives itself a `169.254.x.x` link-local address after 10 seconds, so you
+can still talk to other machines on the same cable, and it keeps asking
+for a proper address in the background.
+
+A bit of background: DHCP ([RFC 2131](https://www.rfc-editor.org/rfc/rfc2131)) is how your router hands out addresses,
+the gateway and the DNS servers, so you don't have to type any of them.
+The `169.254` fallback is IPv4 link-local addressing ([RFC 3927](https://www.rfc-editor.org/rfc/rfc3927)). It's what
+lets two machines on a bare cable, or a network whose DHCP server has
+died, still find each other.
+
+If you want a fixed address, set it on the **Address** page of
+RiptidePrefs: pick **Static**, then type the address (like
+`192.168.1.50/24`), and the gateway (your router, usually `192.168.1.1`).
+Put your DNS server on the **Names** page.
+
+## Changing settings without rebooting
+
+This is one of my favourite bits. You never need to reboot to change your
+network. Hit **Apply** in RiptidePrefs, or type `Riptide RESTART` in a
+Shell, and Riptide reloads its settings while everything keeps running.
+Your browser stays open, your IRC client stays connected (as long as its
+address didn't change), and servers keep listening.
+
+```
+1> Riptide RESTART
+Riptide: restarting the network...
+Riptide: restarted (1 interface)
+```
+
+## Stopping Riptide
+
+`Riptide QUIT` stops it. But if a program still has the network open,
+Riptide won't quit, because yanking the libraries out from under a program
+would crash it. It tells you how many programs are still holding on. Close
+them, or use `RESTART` if all you wanted was new settings. Ctrl-C in
+Riptide's window does the same as `QUIT`, and asks each program to let go.
+
+# RiptidePrefs, page by page
+
+RiptidePrefs is where you set everything up. Double-click it in
+`SYS:Prefs`. If you've got MUI 3.8 or later installed you get the MUI
+editor, with a page list down the left. If not, you get a GadTools window
+with a Page cycle gadget at the top. Both have the same pages and the same
+settings.
+
+![The MUI editor on its Address page](guide-img/prefs-address.png)
+
+## The buttons along the bottom
+
+* **Save** keeps your settings for good (in `ENVARC:`) and uses them now.
+  The old file is kept as `riptide.conf.bak`, just in case.
+* **Use** uses them until the next reboot, without saving.
+* **Apply** sends your changes to the running Riptide straight away and
+  leaves the window open, so you can try something and see.
+* **Cancel** (or Esc, or the close gadget) throws your changes away.
+
+When a change needs the network restarted (a new card, a new address),
+RiptidePrefs asks **Restart now** or **Later**. Restart now does a
+`Riptide RESTART` for you and shows what Riptide said. Later keeps the
+restart for the next Apply.
+
+RiptidePrefs only touches the lines you actually changed. Your comments,
+your blank lines, the order of things, lines it doesn't understand: all
+left exactly as they were. Open it, Save without changing anything, and
+the file is byte for byte the same.
+
+## The keyboard
+
+Everything works from the keyboard.
+
+* The underlined letter of a setting jumps to it. On a check box or a
+  cycle gadget it flips it (hold Shift to cycle backwards).
+* `p` goes to the next page, `P` to the previous one.
+* `s`, `u`, `a`, `c` are Save, Use, Apply and Cancel. Esc cancels.
+* On list pages: `d` adds, `r` replaces the selected entry, `e` deletes
+  it, `l` jumps to the line you type in (GadTools).
+
+## The menus (MUI editor)
+
+* **Project:** Open (a different riptide.conf), Save As, Save, Use, Apply,
+  About, Support Riptide, Quit.
+* **Edit:** Reset to Defaults puts every setting back to Riptide's
+  default (lines it doesn't know about stay). Last Saved loads what's in
+  `ENVARC:`. Restore goes back to what you had when you opened the window.
+* **Settings:** Dark Theme, and Help Bubbles on or off.
+
+Help bubbles are worth leaving on. Rest the pointer on any setting and it
+tells you what it does and what the default is.
+
+## About Riptide
+
+The first page. The version, the licence, where the source lives, and a
+**Buy its author a coffee** button. Riptide is free, and it takes a lot of
+evenings, so if it's useful to you, that's how to say thanks. The button
+opens your web browser if you have OpenURL installed; otherwise it shows
+the address.
+
+## Status
+
+What Riptide is doing right now, updated every second while you look at
+it. Nothing on this page changes anything.
+
+* **At the top:** is it running, which version, how long it's been up, how
+  much CPU it's using, and how much memory sockets and buffers take.
+* **Graphs:** the last minute of traffic and CPU.
+* **Tabs** (click, or press `1` to `5`):
+  * *Interfaces:* each card and VLAN, its addresses, DHCP lease, speed in
+    and out, and for WiFi the network name, signal and noise.
+  * *Connections:* every TCP connection, where it goes, how fast, its
+    round trip time, and which program opened it. Click one to see its
+    graph.
+  * *Names:* your host name, DNS servers, the name cache, and the time
+    sync.
+  * *Counters:* connections, resends, timeouts and the like.
+  * *Routes:* where your packets go, and the neighbours Riptide knows.
+* **Update:** every second, every 2 or 5 seconds, or Paused.
+
+Drawing graphs costs a 68020 real effort. I timed it on an emulated
+A1200 with a 256-colour screen: a download that used all the CPU ran 10
+to 17% slower with the Status page open and updating every second, and
+6 to 11% slower updating every 5 seconds. So if you're after every last
+bit of speed for a big download, set Update to 5 seconds or Paused, go
+to another page, or close the window. On a 68040 or 68060 you'll hardly
+notice.
+
+## Interface
+
+Your network cards. Up to four of them.
+
+* **Interface name:** what Riptide calls the card, like `eth0`.
+* **Device:** the driver, like `a2065.device`, `uaenet.device` or
+  `genet.device`.
+* **Unit:** which card, if the driver handles more than one. Usually 0.
+* **MTU:** the biggest packet. Leave it at 1500 unless you know better.
+* **TCP window:** leave this empty. It's only for old FS-UAE builds that
+  drop frames. Setting it on a real card makes downloads crawl.
+* **Reads:** each one is a buffer held for the driver, so more costs
+  memory. Only worth raising on a fast card (100 Mbit/s and up) with a
+  fast CPU.
+* **Reads:** how many receive buffers Riptide keeps queued with the
+  driver. More can help a fast card.
+* **Card off:** keeps the card's settings but stops using it. Apply takes
+  it down along with its routes and addresses.
+* **IPv4** and **IPv6:** switch each one off for all cards (you can't
+  switch both off).
+
+In the MUI editor there's a list of cards with **New card** and **Remove
+card** buttons. Under the list it shows what kind of driver the card has
+(SANA-II, netdev or MNI) and its version. Handy when you're not sure
+which driver file you've actually got loaded.
+
+## Address
+
+How each card gets its address.
+
+* **Mode:** DHCP or Static.
+* **Address, Netmask, Gateway:** for a static address. You can type
+  `192.168.1.50/24` and skip the netmask.
+* **Link-local if no DHCP:** give yourself a `169.254` address while
+  there's no DHCP server. On by default.
+* **Link-local after:** how long to wait for a DHCP server first (10 s).
+* **IPv6 on this card:** Default (follows the Interface page), On or Off.
+
+With more than one card, the **Card** cycle at the top picks which one
+you're looking at.
+
+## Extra addresses
+
+More IPv4 addresses on a card, up to eight. Only useful if you have
+more than one network on the same cable; most people never need it. Useful if you run a server on
+a second address, or sit on two networks on one cable. Type
+`192.168.2.5/24`, pick the card, and Add.
+
+## VLANs
+
+VLANs (IEEE 802.1Q) split one cable into several separate networks: a
+switch tags each packet with the network it belongs to. Handy for
+keeping a lab or a retro corner apart from the family network without
+another card. If you don't know whether your network uses VLANs, it
+doesn't, and you can skip this page. If your network uses them, Riptide can join them, up to
+eight. Give each one an ID, and say whether it gets its address from DHCP,
+has a static one, or just comes up. You can set a priority, an MTU, and
+IPv4, IPv6 and QoS for each one. A VLAN on `eth0` with ID 10 is called
+`eth0.10`.
+
+## Routes
+
+Static routes, up to twelve, for when some network isn't behind your
+default router. With one router at home you won't need any. Each one is a destination (`10.0.0.0/8`), and either a
+gateway, an interface, or a type like Reject or Blackhole for networks you
+want refused. IPv6 routes go here too.
+
+## IPv6
+
+Riptide does IPv6 out of the box. Most people never touch this page.
+
+Why bother with IPv6 on an Amiga? More and more of the Internet is
+reachable over it, some providers only hand out shared IPv4 addresses
+now, and with IPv6 your Amiga gets real addresses of its own. Riptide
+does it the way current operating systems do: it builds its own
+addresses from what the router announces (SLAAC, [RFC 4862](https://www.rfc-editor.org/rfc/rfc4862)), checks nobody
+else is using them, and keeps a stable address that doesn't give your
+card's MAC address away to every site you visit.
+
+* **Router advertisements:** take addresses, routes and DNS servers from
+  your router (SLAAC). On by default.
+* **Temporary addresses:** (only if privacy towards the sites you visit
+  matters to you; each one is another address to look after) extra
+  addresses that change every so often,
+  so the sites you visit can't follow your Amiga around by its address
+  ([RFC 8981](https://www.rfc-editor.org/rfc/rfc8981)). Off, Create, or Prefer them for outgoing connections.
+* **Address identifiers:** Stable ([RFC 7217](https://www.rfc-editor.org/rfc/rfc7217), the default) gives one address
+  per network that stays the same, but isn't built from your card's MAC.
+  From the MAC is the old way (EUI-64), for networks that expect it.
+* **Duplicate checks:** Duplicate Address Detection ([RFC 4862](https://www.rfc-editor.org/rfc/rfc4862)) asks the
+  network whether anyone already has the address before using it. 0
+  turns it off and saves a second at start, if you're sure.
+* **Announce new addresses:** tell the router about a new address
+  straight away ([RFC 9131](https://www.rfc-editor.org/rfc/rfc9131)), so the first packets to it aren't lost while the
+  router works out where you are.
+
+## IPv6 addresses
+
+Fixed IPv6 addresses, up to eight, like `2001:db8::5/64`. Tick off "Check
+for duplicates" only if you're sure.
+
+## Names
+
+* **Host name** and **Domain:** your Amiga's name, like `amiga4000` and
+  `home.lan`.
+* **DNS servers 1 to 3:** leave them empty with DHCP; your router hands
+  them out.
+* **EDNS size:** EDNS(0) ([RFC 6891](https://www.rfc-editor.org/rfc/rfc6891)) lets a DNS server send a bigger answer
+  in one packet instead of a truncated one. Riptide uses 1232 bytes, the
+  size the DNS world settled on so answers never need fragmenting. Leave
+  it empty. 0 turns it off if some old router chokes on it.
+* **DNS over TCP:** when an answer is too big even so, Riptide asks
+  again over TCP ([RFC 7766](https://www.rfc-editor.org/rfc/rfc7766)) rather than giving up.
+
+## Hosts
+
+Names that don't need a DNS server, up to sixteen, like `printer
+192.168.1.9`. It's the hosts file, without having to edit one.
+
+## Time
+
+* **NTP time sync:** set the Amiga's clock from the network. The servers
+  come from DHCP if you leave them empty, otherwise `pool.ntp.org`.
+* **NTP servers:** your own, if you want.
+* **Time zone:** `auto` takes it from your Locale preferences, or type
+  `+10:00`.
+* **mDNS responder:** answer to `yourname.local` on the network, so other
+  machines can find your Amiga without DNS. It's Multicast DNS ([RFC 6762](https://www.rfc-editor.org/rfc/rfc6762)),
+  the same thing Macs, Linux and Windows use to find each other at home.
+  It answers every `.local` question it hears, which on a busy home
+  network is a steady trickle of small work; switch it off if you never
+  use `.local` names.
+
+NTP ([RFC 5905](https://www.rfc-editor.org/rfc/rfc5905)) is the Internet's time protocol. Riptide asks a few servers,
+works out how long the answer took to come back, and corrects the clock
+for it, so your Amiga's clock is right to within a few milliseconds
+instead of drifting a minute a month.
+
+## TCP
+
+TCP is the protocol under almost everything you do: the web, mail, FTP,
+IRC. Riptide's TCP follows the current standard ([RFC 9293](https://www.rfc-editor.org/rfc/rfc9293)) and what Linux
+does today, which matters more than you'd think: old stacks are slow on
+fast links, and some of their behaviour is now known to be unsafe.
+
+* **Quick ACK, Delayed ACK segments, Delayed ACK limit:** how quickly
+  Riptide acknowledges data. Waiting a moment and acknowledging two
+  packets at once halves the acknowledgements (and the CPU they cost),
+  but at the start of a transfer quick acknowledgements get the sender
+  up to speed faster. The defaults do both.
+* **ECN:** Explicit Congestion Notification ([RFC 3168](https://www.rfc-editor.org/rfc/rfc3168)). A router that's
+  getting busy marks your packets instead of dropping them, so TCP slows
+  down a little before anything is lost, rather than after. Fewer
+  resends, smoother transfers.
+
+## Advanced pages
+
+Everything from here on has good defaults, and empty or Default always
+means "Riptide's built-in value". Have a look, but you don't need to.
+
+* **Connecting:** TCP Fast Open ([RFC 7413](https://www.rfc-editor.org/rfc/rfc7413)) sends the request along with the
+  connection set-up when you go back to a server you've talked to
+  before, which saves a whole round trip. It's for programs that ask for
+  it, or for every connection if you switch that on. Also how long to wait for a
+  reply to a connection attempt and how fast to give up, and MTU probing
+  ([RFC 4821](https://www.rfc-editor.org/rfc/rfc4821)): some paths silently eat big packets, and probing finds the size
+  that gets through instead of the connection hanging. Only worth
+  turning on if connections through a VPN or a PPPoE line hang on big
+  transfers.
+* **Ports:** the connect timeout, what to do when a host says it's
+  unreachable, TIME_WAIT reuse, and the range of local ports. Riptide
+  picks the local port of each connection from that range in a way an
+  outsider can't predict
+  ([RFC 6056](https://www.rfc-editor.org/rfc/rfc6056)), which makes it much harder for someone to inject fake packets
+  into your connections.
+* **Keepalive:** every so often send a tiny probe on an idle
+  connection. It keeps home routers from forgetting a quiet connection
+  (your telnet session that sat idle over lunch), and finds connections
+  whose other end has gone away. For every connection or just those
+  that ask for it.
+* **Background:** this one's good. Tell Riptide which programs are
+  "background" (say `AmiFTP` or `wget*`), or which ports, and their
+  transfers politely step aside when you're doing something else. LEDBAT
+  does the clever bit. Your big download no longer makes your IRC lag. It costs nothing when
+nothing is marked as background, and very little when something is.
+* **Memory:** how much memory sockets may use before Riptide gets
+  careful. Empty means "work it out from the free memory".
+* **Happy Eyeballs:** with both IPv4 and IPv6, try both and use
+  whichever answers first ([RFC 8305](https://www.rfc-editor.org/rfc/rfc8305)). It only matters if your network has
+both IPv4 and IPv6. Without it a site whose IPv6 is broken
+  makes you wait for a timeout before falling back to IPv4; with it you
+  never notice.
+* **QoS:** priority bands for what goes out of the card first, so a
+  Shell session or a game isn't stuck behind a big upload. It only helps
+  when the line out is full (big uploads, or a 10 Mbit/s card); with a
+  fast card on a 68020 the CPU runs out before the line does, so there's
+  nothing to sort. Rules can
+  also mark packets with a DSCP value ([RFC 2474](https://www.rfc-editor.org/rfc/rfc2474)) for routers that honour
+  them.
+* **QoS rules:** which traffic goes in which band: by port, by protocol,
+  or by program name. Up to sixteen rules.
+* **Neighbours:** fixed ARP ([RFC 826](https://www.rfc-editor.org/rfc/rfc826)) and IPv6 neighbour ([RFC 4861](https://www.rfc-editor.org/rfc/rfc4861)) entries, for a
+  device that never answers ARP, or to pin a server's hardware address.
+* **Other lines:** anything in your riptide.conf that RiptidePrefs doesn't
+  edit itself, so you can still change it here.
+* **Counters:** every count Riptide keeps, in plain words, with how fast
+  each one is changing. **Zero** (`z`) starts counting from now (Riptide's
+  own counters aren't touched), **Since start** (`t`) goes back, and
+  **Refresh** (`f`) reads them right now.
+
+## The GadTools editor
+
+No MUI? You get the GadTools editor: the same pages and settings, in a
+plain window that needs nothing but your ROM. It edits the first card
+only (there's no room for a card chooser); for the others, use the MUI
+editor or the Other lines page. Its Status page is seven lines of text.
+You can also ask for it on purpose with `RiptidePrefs GADTOOLS`.
+
+## From a Shell
+
+```
+RiptidePrefs [FROM=file] [USE] [SAVE] [PUBSCREEN=name] [GADTOOLS]
+             [PAGE=name] [THEME=DARK|LIGHT]
+```
+
+* `PAGE=Names` opens on that page.
+* `RiptidePrefs USE` copies your saved settings to `ENV:` without opening
+  a window. `RiptidePrefs FROM=RAM:test.conf SAVE` saves a file you made.
+* The same words work as tool types in the icon.
+
+Start RiptidePrefs while it's already open and it just brings the open
+window to the front.
+
+# The settings file
+
+Everything RiptidePrefs does ends up in `ENVARC:Riptide/riptide.conf`, a
+plain text file. You can edit it with any editor if you prefer. Here's a
+typical one:
+
+```
+# my A1200
+interface eth0 device=a2065.device unit=0
+dhcp eth0
+hostname amiga1200
+domain home.lan
+ntp on
+timezone auto
+```
+
+And with a fixed address:
+
+```
+interface eth0 device=a2065.device unit=0
+ifconfig eth0 192.168.1.50/24 up
+route add default 192.168.1.1
+nameserver 192.168.1.1
+hostname amiga1200
+```
+
+Lines starting with `#` are comments. After editing it, `Riptide RESTART`
+picks up the changes. If there's a mistake, Riptide tells you which line,
+and carries on with the rest.
+
+# Network cards
+
+## SANA-II
+
+The classic Amiga driver. Most cards have one: `a2065.device`,
+`ariadne.device`, `prism2.device`, `uaenet.device` in emulators, and so
+on. Put the file in `DEVS:Networks` and name it on the Interface page.
+
+## netdev
+
+The newer driver interface. Emu68's `genet.device` 4.x on the Raspberry
+Pi is netdev. Riptide works out which kind a driver is by itself and shows
+it in RiptidePrefs, so you just name the device.
+
+## MNI
+
+The MNI driver interface works too: name the `.mni` driver as the device.
+
+## WiFi
+
+Riptide doesn't pick networks or handle WiFi passwords. That stays with
+your WiFi tool (WirelessManager, or your driver's own). But it notices
+when the WiFi connects, takes the address the network hands out, and shows
+the network name, signal and noise in `Riptide STATUS` and on the Status
+page.
+
+## Cables in and out
+
+Riptide notices when a link goes down and comes back, if the driver tells
+it. Unplug the cable and your addresses are kept. Plug it back in and
+Riptide checks its DHCP lease straight away, tells the network it's back,
+and asks the IPv6 router again. Move to a different network and you've got
+a new address in a few seconds.
+
+# Names and time
+
+## DNS
+
+Riptide has its own resolver with a cache. It asks your DNS servers in the
+right order, falls back to TCP for big answers, and keeps failed lookups
+for a short while so a broken name doesn't keep you waiting. From a Shell:
+
+```
+1> host aminet.net
+1> Riptide DNS            ; what the resolver is doing
+1> Riptide DNS FLUSH      ; forget everything it has cached
+```
+
+## .local names
+
+With the mDNS responder on, your Amiga answers to `amiga1200.local` (its
+host name plus `.local`) without any DNS server. Other Macs, PCs and
+phones on your network can find it by that name, and Riptide can look up
+`.local` names too.
+
+## The clock
+
+With NTP on, Riptide sets your clock from the network and keeps it right.
+It can write the time to your battery clock too.
+
+```
+1> Riptide NTP STATUS     ; when it last synced, how far off it was
+1> Riptide NTP SYNC       ; sync right now
+1> Riptide TIMEZONE +10:00
+```
+
+# Speed, priority and the background
+
+## Background transfers
+
+This is LEDBAT ([RFC 6817](https://www.rfc-editor.org/rfc/rfc6817), and [RFC 9840](https://www.rfc-editor.org/rfc/rfc9840) for downloads), the same idea BitTorrent
+clients and operating system updates use: a background transfer
+watches how long its packets take, and as soon as the delay starts to
+climb (because something else wants the line) it eases off. When the
+line is quiet again it takes all of it. Normal connections use CUBIC
+([RFC 9438](https://www.rfc-editor.org/rfc/rfc9438)), the same as Linux.
+
+Tell Riptide a program is "background" and its transfers back off when
+anything else needs the line. The browser stays snappy while AmiFTP pulls
+down a 50 MB archive. Set it on the Background page, or from a Shell:
+
+```
+1> Riptide BACKGROUND program=AmiFTP,wget*
+1> Riptide BACKGROUND            ; show the rules
+1> Riptide BACKGROUND CLEAR
+```
+
+## QoS
+
+QoS bands send interactive traffic first. Turn them on on the QoS page and
+add rules on QoS rules: by port (`22,23` for SSH and Telnet), by program,
+with a priority of interactive, default or bulk.
+
+## What costs CPU, and what doesn't
+
+On a 68020 every bit of CPU shows up in your transfer speed, so here's
+the short version:
+
+| Costs noticeable CPU while on | Costs next to nothing |
+|---|---|
+| The Status page, while it's on screen (graphs) | Background transfers (LEDBAT) |
+| Packet capture | ECN, Fast Open, Happy Eyeballs |
+| The debug log, the verbose one most of all | Keepalive, NTP |
+| The profiler | DNS cache, EDNS, DNS over TCP |
+| `speedtest` itself (it's measuring the CPU as much as the line) | IPv6 with nothing to do |
+
+If a download seems slow, close RiptidePrefs (or leave the Status page)
+and check that capture and the debug log are off (`Riptide CAPTURE
+status`, `Riptide DEBUG STATUS`) before blaming the network.
+
+## How fast am I?
+
+```
+1> speedtest
+```
+
+It's a speedtest.net test, with the same options as the well-known
+speedtest-cli. `speedtest --simple` gives just the three numbers.
+`speedtest --list` shows the servers near you.
+
+# The command-line tools
+
+They work like their Linux counterparts, so if you've used Linux you
+already know them. Every one stops on Ctrl-C and shows its options with
+`-h`.
+
+## ip
+
+The Swiss Army knife. Short forms work: `ip a` is `ip addr`.
+
+```
+1> ip a                                  ; addresses
+1> ip r                                  ; routes
+1> ip -s link                            ; cards and their counters
+1> ip addr add 192.168.2.5/24 dev eth0   ; another address
+1> ip route add 10.0.0.0/8 via 192.168.1.2
+1> ip neigh                              ; who's on the cable
+1> ip dns                                ; DNS servers
+1> ip dhcp show dev eth0                 ; the DHCP lease
+1> ip dhcp renew dev eth0
+1> ip link set eth0 down                 ; and up again
+1> ip -6 addr                            ; IPv6
+```
+
+## ifconfig, route, arp
+
+The old-school ones, BSD and Linux style, for people (and scripts) that
+grew up with them.
+
+```
+1> ifconfig eth0
+1> ifconfig eth0 192.168.1.50 netmask 255.255.255.0
+1> ifconfig eth0 alias 192.168.2.5/24
+1> route -n
+1> route add -net 10.0.0.0/8 gw 192.168.1.2
+1> arp -an
+1> arp -s 192.168.1.9 00:11:22:33:44:55
+```
+
+## netstat
+
+What's connected, what's listening, and lots of statistics.
+
+```
+1> netstat -an          ; every socket
+1> netstat -ltn         ; what's listening
+1> netstat -rn          ; routes
+1> netstat -i           ; cards
+1> netstat -s           ; all the counters
+1> netstat -T           ; TCP connections in detail
+1> netstat -c -i        ; keep going until Ctrl-C
+```
+
+## ping and traceroute
+
+```
+1> ping -c 3 aminet.net
+1> ping 192.168.1.1 COUNT=5 SIZE=1000     ; Amiga style works too
+1> ping6 ipv6.google.com
+1> traceroute aminet.net
+1> traceroute -n -I aminet.net            ; with ICMP, no names
+```
+
+## host
+
+```
+1> host aminet.net
+1> host 1.1.1.1                 ; the name of an address
+1> host -t MX amiga.org         ; NS, SOA, TXT, CNAME, PTR, AAAA, ANY too
+```
+
+## hostname and sysctl
+
+```
+1> hostname                     ; or hostname -f for the full name
+1> hostname amiga4000           ; give it a new one
+1> sysctl net.inet.ip.ttl
+1> sysctl -w net.inet.tcp.cc=ledbat
+1> sysctl -a                    ; every setting
+```
+
+## nc
+
+Netcat: connect to anything, or listen on a port.
+
+```
+1> nc aminet.net 80             ; type a request by hand
+1> nc -l -p 2000                ; wait for someone to connect
+1> nc -u 192.168.1.9 514        ; UDP
+```
+
+## ftp
+
+A full FTP client, with passive and active mode, IPv6, resuming, and URL
+downloads in one line:
+
+```
+1> ftp ftp.aminet.net
+1> ftp -o RAM:readme.txt ftp://ftp.aminet.net/pub/aminet/README
+```
+
+Inside it, the usual commands: `ls`, `cd`, `get`, `put`, `mget`, `mput`,
+`binary`, `passive`, `help`, `bye`.
+
+# When things go wrong
+
+## First checks
+
+1. `Riptide STATUS`: is the card up, does it have an address?
+2. `ping` your router. No reply? It's the card, the cable or the address.
+3. `ping 1.1.1.1`. Works? Then the Internet is fine, and it's DNS.
+4. `host aminet.net`. No answer? Check your DNS servers on the Names page.
+
+## "A TCP/IP stack is already running"
+
+Something else owns `bsdsocket.library`. Quit the other stack, turn off
+your emulator's bsdsocket emulation, or rename the other stack's
+`LIBS:bsdsocket.library`. Riptide prints which stack it found.
+
+## The driver won't open
+
+Check the device name and unit on the Interface page, and that the file
+is in `DEVS:Networks`. RiptidePrefs shows whether it found the file and
+what kind of driver it is.
+
+## rtdiag: a bug report in one go
+
+If something's odd and you want to tell me about it, `rtdiag` gathers
+everything I need:
+
+```
+1> rtdiag ftp -o NIL: ftp://ftp.example.org/pub/big.lha
+```
+
+It runs the command with the profiler, the debug log and a packet capture
+on, then writes `report.txt`, `debug.txt` and `capture.pcap` to
+`RAM:rtdiag`. Or run `rtdiag -t 60` and do the thing in another Shell; it
+records for 60 seconds. Zip up the drawer and send it over with what you
+were doing.
+
+## Packet capture
+
+You can capture packets on the Amiga itself and open them in Wireshark:
+
+```
+1> Riptide CAPTURE start
+   (do the thing)
+1> Riptide CAPTURE stop
+1> Riptide CAPTURE save RAM:cap.pcap
+```
+
+Capturing costs a copy of every packet into a 256 KB ring while it's on,
+so only run it while you're chasing something. When it's off it costs
+next to nothing (one check per packet).
+
+## The debug log and profiler
+
+`Riptide DEBUG` switches on a detailed log of what the stack is doing,
+`Riptide PROFILE` shows where the time goes. You'll mostly only need these
+if I ask you for them; `rtdiag` turns them on for you. Both cost CPU while they run, the
+verbose debug log (`rtdiag -v`) most of all because it writes a line for
+every packet and acknowledgement, so turn them off again afterwards
+(`rtdiag` does that itself).
+
+# For programmers
+
+Riptide gives you `bsdsocket.library` 4.1 (the AmiTCP API, all 46 calls),
+the Roadshow extensions on top, `usergroup.library`, and its own
+`riptide.library` with `getaddrinfo()`, interface queries, sysctls and
+fast UDP. Programs written for the historical commercial stack keep
+working, because Riptide also answers under that library's name.
+
+The SDK (headers, FD files, examples) is in the archive's `SDK` drawer,
+and the full API is in `AMIGA.md`. If your program works on another
+stack and not on Riptide, I want to hear about it.
+
+# On the Mac
+
+Riptide runs on the classic Mac OS too, as a MacTCP replacement, with its
+own RiptidePrefs and the Riptide Command Terminal, a window for the same
+command-line tools. It's the same stack underneath.
+See `MAC.md` for that one.
+
+# The standards behind it
+
+Everything Riptide does on the wire is written down in an RFC, the
+Internet's standards documents. They're all free to read at
+www.rfc-editor.org (add `/rfc/rfc` and the number, like
+www.rfc-editor.org/rfc/rfc2131). These are the ones this guide talks
+about:
+
+| RFC | What it's for |
+|---|---|
+| [RFC 826](https://www.rfc-editor.org/rfc/rfc826) | ARP: finding a neighbour's hardware address |
+| [RFC 2131](https://www.rfc-editor.org/rfc/rfc2131) | DHCP: getting an address from the router |
+| [RFC 2474](https://www.rfc-editor.org/rfc/rfc2474) | DSCP: priority marks in IP packets |
+| [RFC 3168](https://www.rfc-editor.org/rfc/rfc3168) | ECN: congestion signalled instead of packets dropped |
+| [RFC 3927](https://www.rfc-editor.org/rfc/rfc3927) | IPv4 link-local (169.254) addresses |
+| [RFC 4821](https://www.rfc-editor.org/rfc/rfc4821) | finding the packet size a path takes |
+| [RFC 4861](https://www.rfc-editor.org/rfc/rfc4861) | IPv6 neighbour discovery |
+| [RFC 4862](https://www.rfc-editor.org/rfc/rfc4862) | IPv6 addresses from the router (SLAAC), duplicate checks |
+| [RFC 5905](https://www.rfc-editor.org/rfc/rfc5905) | NTP: network time |
+| [RFC 6056](https://www.rfc-editor.org/rfc/rfc6056) | unpredictable local ports |
+| [RFC 6762](https://www.rfc-editor.org/rfc/rfc6762) | mDNS: .local names |
+| [RFC 6817](https://www.rfc-editor.org/rfc/rfc6817) | LEDBAT: background transfers |
+| [RFC 6891](https://www.rfc-editor.org/rfc/rfc6891) | EDNS(0): bigger DNS answers |
+| [RFC 7217](https://www.rfc-editor.org/rfc/rfc7217) | stable IPv6 addresses that don't reveal the MAC |
+| [RFC 7413](https://www.rfc-editor.org/rfc/rfc7413) | TCP Fast Open |
+| [RFC 7766](https://www.rfc-editor.org/rfc/rfc7766) | DNS over TCP |
+| [RFC 8305](https://www.rfc-editor.org/rfc/rfc8305) | Happy Eyeballs: IPv4 and IPv6 raced |
+| [RFC 8981](https://www.rfc-editor.org/rfc/rfc8981) | temporary IPv6 addresses |
+| [RFC 9131](https://www.rfc-editor.org/rfc/rfc9131) | announcing new IPv6 addresses |
+| [RFC 9293](https://www.rfc-editor.org/rfc/rfc9293) | TCP itself |
+| [RFC 9438](https://www.rfc-editor.org/rfc/rfc9438) | CUBIC congestion control |
+| [RFC 9840](https://www.rfc-editor.org/rfc/rfc9840) | rLEDBAT: background downloads |
+
+The full list, with what was checked and when, is in `UPSTREAM.md` in the
+source.
+
+# Thanks
+
+Riptide is free software under the GPL, version 2. The source is on
+GitHub at github.com/farsonic/riptide. Bug reports, ideas and fixes are
+all welcome there.
+
+Thanks for reading this far, and enjoy having your Amiga on the network.

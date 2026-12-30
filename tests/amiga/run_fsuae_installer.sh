@@ -87,6 +87,7 @@ DH0:C/tassign T DH0:T'
 cat > "$work/test.fs-uae" <<CFG
 [fs-uae]
 amiga_model = A1200
+fast_memory = 8192
 hard_drive_0 = $dh0
 hard_drive_0_label = DH0
 sound_card = none
@@ -160,7 +161,7 @@ done
 [ ! -e "$dh0/C/ftpd-test" ] || fail "ftpd-test installed at Novice level"
 cmp -s "$dh0/Prefs/RiptidePrefs" "$BUILD/package/Riptide/RiptidePrefs" && [ -f "$dh0/Prefs/RiptidePrefs.info" ] ||
 	fail "SYS:Prefs/RiptidePrefs (and its icon) not installed"
-for f in AMIGA.md COMPARISON.md README.md LICENSE; do
+for f in Riptide.guide AMIGA.md COMPARISON.md README.md LICENSE; do
 	cmp -s "$dh0/Riptide/Docs/$f" "$BUILD/package/Riptide/Docs/$f" || fail "DH0:Riptide/Docs/$f not installed"
 done
 [ -f "$dh0/Riptide.info" ] || fail "no icon for DH0:Riptide"

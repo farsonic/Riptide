@@ -10,7 +10,8 @@
 #   Riptide.readme           Aminet readme
 #   RiptidePrefs(.info)      the preferences editor for riptide.conf
 #   C/                       Riptide, rtcheck, the network tools, ftpd-test
-#   Docs/(.info)             AMIGA.md, COMPARISON.md, README.md, LICENSE,
+#   Docs/(.info)             Riptide.guide (the guide book, from docs/GUIDE.md),
+#                            AMIGA.md, COMPARISON.md, README.md, LICENSE,
 #                            riptide-uaenet.conf (each with an icon)
 #   SDK/                     sdk/ (headers and FD file for riptide.library)
 #   Host/                    speedtest_mock.py: a test server for speedtest,
@@ -90,6 +91,7 @@ fi
 # documentation
 cp "$top/docs/AMIGA.md" "$top/docs/COMPARISON.md" "$top/README.md" "$top/LICENSE" \
    "$top/examples/riptide-uaenet.conf" "$pkg/Docs/"
+$PYTHON -I "$top/tools/md2guide.py" "$top/docs/GUIDE.md" "$pkg/Docs/Riptide.guide"
 cp -R "$top/sdk/." "$pkg/SDK/"
 
 # a speedtest server for the local network, to run on a PC or Mac
@@ -125,10 +127,10 @@ $mkicon drawer  "$stage/Riptide.info" --image drawer --window 60,40,420,140
 $mkicon project "$pkg/Install_Riptide.info" --image install --tool Installer --stack 20000 --pos 20,10 \
 	--tooltype APPNAME=Riptide --tooltype MINUSER=NOVICE --tooltype DEFUSER=AVERAGE
 $mkicon project "$pkg/ReadMe.info" --image doc --tool SYS:Utilities/MultiView --pos 150,10
-$mkicon drawer  "$pkg/Docs.info" --image docs --window 80,60,420,120 --pos 230,10
+$mkicon drawer  "$pkg/Docs.info" --image docs --window 80,60,420,150 --pos 230,10
 $mkicon tool    "$pkg/RiptidePrefs.info" --image prefs --stack 16384 --pos 310,10
 x=10 y=8
-for f in AMIGA.md COMPARISON.md README.md LICENSE riptide-uaenet.conf; do
+for f in Riptide.guide AMIGA.md COMPARISON.md README.md LICENSE riptide-uaenet.conf; do
 	$mkicon project "$pkg/Docs/$f.info" --image doc --tool SYS:Utilities/MultiView --pos $x,$y
 	x=$((x + 130))
 	[ $x -gt 300 ] && x=10 y=$((y + 45))

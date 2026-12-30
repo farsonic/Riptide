@@ -213,6 +213,7 @@
 
   (if (NOT (= #old-doc ""))
   (
+    (P_DEL (tackon #old-doc "Riptide.guide"))
     (P_DEL (tackon #old-doc "AMIGA.md"))
     (P_DEL (tackon #old-doc "COMPARISON.md"))
     (P_DEL (tackon #old-doc "README.md"))
@@ -422,8 +423,9 @@
                  "Network tools: ip, ifconfig, route, arp, netstat, ping, "
                  "traceroute, host, sysctl, hostname, nc, ftp, speedtest "
                  "and rtdiag (diagnostics for bug reports).\n\n"
-                 "Documentation: AMIGA.md (the manual), COMPARISON.md, "
-                 "README.md and the licence.\n\n"
+                 "Documentation: Riptide.guide (the guide book), AMIGA.md "
+                 "(the full reference), COMPARISON.md, README.md and the "
+                 "licence.\n\n"
                  "SDK: C headers and the FD file for programs that use "
                  "riptide.library.\n\n"
                  "ftpd-test: a minimal FTP server FOR TESTING ONLY. It "
@@ -845,7 +847,7 @@
        "Programs: " #bindir "\n"
        "Configuration: " #conf-arc
        (if #write-conf "" " (kept)") "\n"
-       (if (IN #opts 1) (cat "Manual: " (tackon #docdir "AMIGA.md") "\n") "")
+       (if (IN #opts 1) (cat "Guide: " (tackon #docdir "Riptide.guide") "\n") "")
        (if (IN #opts 4) (cat "Settings editor: " (tackon #prefsdir "RiptidePrefs")
                               (if (= (exists "LIBS:muimaster.library" (noreq)) 1) ""
                                   " (GadTools window; with MUI 3.8 or later it opens a MUI one)")
