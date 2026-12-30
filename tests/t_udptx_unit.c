@@ -398,6 +398,7 @@ int main(void)
 	test_mmsg(&c);
 	test_down(&c);
 	test_stall(&c);
+	rt_ctx_destroy(&c);
 	printf("t_udptx_unit: %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }
