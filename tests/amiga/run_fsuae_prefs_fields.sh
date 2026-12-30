@@ -272,6 +272,10 @@ for ed in ${EDITORS:-mui gadtools}; do
 				sleep 1
 				t=$((t + 1))
 			done
+			# the log says the window is open: no need to wait for the
+			# last one's screen to go (a fast system has the new one up
+			# before that picture is taken)
+			gone=
 			settle "$tag-p$n"
 			# the pointer onto the title bar: over a field MUI opens its
 			# help bubble, and the key that closes the bubble is lost
