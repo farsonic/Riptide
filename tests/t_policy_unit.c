@@ -865,6 +865,51 @@ static void test_names(void)
 	CHECK(cmd("policy") == 0 && !strstr(out, "DNS lookups not logged"));
 }
 
+/* a rule that can never match: one above takes everything it would */
+static void test_shadowed(void)
+{
+	static const char *const never = "never matches: rule ";
+
+	reset();
+	CHECK(cfg("policy ipv4 out allow name=\"Web\" program=IBrowse,AWeb* proto=tcp port=80,443") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"No IBrowse 80\" program=IBrowse proto=tcp port=80") == 0);
+	CHECK(cmd("policy") == 0 && strstr(out, "^ never matches: rule 1 \"Web\" above takes everything it would"));
+	/* not covered: another port, any protocol, another program, a pattern
+	 * the first doesn't have, a narrower first rule */
+	reset();
+	CHECK(cfg("policy ipv4 out allow name=\"Web\" program=IBrowse proto=tcp port=80") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"B\" program=IBrowse proto=tcp port=81") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"C\" program=IBrowse") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"D\" program=AWeb proto=tcp port=80") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"E\" program=IB* proto=tcp port=80") == 0);
+	CHECK(cmd("policy") == 0 && !strstr(out, never));
+	/* address ranges, zones and the other direction */
+	reset();
+	CHECK(cfg("zone Lab tun0") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"Net\" address=203.0.113.0/24") == 0);
+	CHECK(cfg("policy ipv4 out allow name=\"One\" address=203.0.113.7 proto=udp") == 0);
+	CHECK(cfg("policy ipv4 out allow name=\"Wider\" address=203.0.112.0/23") == 0);
+	CHECK(cfg("policy ipv4 in allow name=\"In\" address=203.0.113.7") == 0);
+	CHECK(cfg("policy ipv6 out allow name=\"Six\" address=2001:db8::/32") == 0);
+	CHECK(cmd("policy") == 0 && strstr(out, "^ never matches: rule 1 \"Net\"") &&
+	      strstr(out, "\"One\"") && !strstr(strstr(out, "\"Wider\""), "Net\" above"));
+	reset();
+	CHECK(cfg("zone Lab tun0") == 0);
+	CHECK(cfg("policy ipv4 in allow name=\"Lab\" zone=Lab") == 0);
+	CHECK(cfg("policy ipv4 in deny name=\"Lab SSH\" zone=Lab app=ssh") == 0);
+	CHECK(cfg("policy ipv4 in deny name=\"Any SSH\" app=ssh") == 0);
+	CHECK(cmd("policy") == 0 && strstr(out, "rule 1 \"Lab\" above") && !strstr(strstr(out, "Any SSH"), never));
+	/* apps: a's apps must include b's; a disabled rule hides nothing */
+	reset();
+	CHECK(cfg("policy ipv4 out allow name=\"Mail\" app=mail,web") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"Web\" app=web") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"SSH\" app=ssh") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"Off\" disabled") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"After off\" program=x") == 0);
+	CHECK(cmd("policy") == 0 && strstr(out, "rule 1 \"Mail\" above") && !strstr(strstr(out, "\"SSH\""), never));
+	reset();
+}
+
 /* connections to an address no DNS answer gave are marked no_dns; the
  * unset outbound default logs them in full; a program's own lookups
  * (UDP, and TCP to port 53) name the addresses they return */
@@ -1223,6 +1268,7 @@ int main(void)
 	test_sessions();
 	test_names();
 	test_no_dns();
+	test_shadowed();
 	test_export();
 
 	rt_ctx_destroy(&ctx);

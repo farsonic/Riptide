@@ -775,6 +775,15 @@ anything. `Riptide POLICY` lists your rules with how many times each has
 matched, which is the quickest way to find a rule that never does
 anything.
 
+It also spots a rule that *can't* do anything, because one above it
+already takes everything it would. Say you allow IBrowse out on ports 80
+and 443, then further down deny IBrowse on port 80. The deny never gets
+a look in. `Riptide POLICY` marks it with `^ never matches: rule 1
+"Web" above takes everything it would`, and the same goes in the log
+when you add it. Drag it above the other one, or make the first rule
+narrower. It only says so when it's sure, so a rule it doesn't mark can
+still be one that never happens to match.
+
 ## Zones
 
 A zone is a name for one or more interfaces: `Home` for your Ethernet,

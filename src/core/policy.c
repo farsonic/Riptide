@@ -445,6 +445,8 @@ static u32 now_s(void)
 /* ---- the log ---- */
 
 static const char *app_of(const struct pol_rule *r, u8 proto, u16 port);
+static int shadowed_by(int n);
+static int rule_number(int i);
 
 static void log_add(int rule, int action, int dir, int v6, u8 proto, const char *prog,
                     const struct rt_netif *nif, const rt_in6_addr *laddr, u16 lport,
@@ -1683,10 +1685,151 @@ static int rule_line(int argc, char **argv, char *out, u32 outlen)
 	if (r.nsport && r.dir == RT_POL_OUT)
 		out_sport = 1;
 	update_active();
+	{
+		int by = shadowed_by(nrules - 1);
+		if (by >= 0)
+			rt_log(RT_LOG_WARN, "policy: rule %d \"%s\" can never match: rule %d \"%s\" above it takes everything it would",
+			       rule_number(nrules - 1), r.name, rule_number(by), rules[by].name);
+	}
 	return 0;
 bad:
 	rt_snprintf(out, outlen, "%s", rule_usage);
 	return -RT_EINVAL;
+}
+
+/* ---- shadowed rules ---- */
+
+/* does list a take every program list b names? Only when that's certain:
+ * a is empty, or each of b's names is one of a's, or matches one of a's
+ * patterns while having no wildcard of its own */
+static int prog_covers(const char *a, const char *b)
+{
+	char item[48];
+	const char *s = b;
+	u32 n;
+
+	if (!a[0])
+		return 1;
+	if (!b[0])
+		return 0;
+	while (*s) {
+		for (n = 0; *s && *s != ','; s++)
+			if (n + 1 < sizeof(item))
+				item[n++] = *s;
+		item[n] = 0;
+		if (*s == ',')
+			s++;
+		if (!n)
+			continue;
+		if (strchr(item, '*') || strchr(item, '?')) {
+			/* a pattern: only the same pattern, or "*", takes it */
+			const char *t = a;
+			int found = 0;
+			char ai[48];
+			u32 m;
+			while (*t && !found) {
+				for (m = 0; *t && *t != ','; t++)
+					if (m + 1 < sizeof(ai))
+						ai[m++] = *t;
+				ai[m] = 0;
+				if (*t == ',')
+					t++;
+				found = !strcmp(ai, "*") || !rt_strcasecmp(ai, item);
+			}
+			if (!found)
+				return 0;
+		} else if (!prog_match(a, item)) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+static int ranges_cover(const struct pol_range *a, int na, const struct pol_range *b, int nb)
+{
+	int i, j;
+
+	if (!na)
+		return 1;
+	if (!nb)
+		return 0;
+	for (j = 0; j < nb; j++) {
+		for (i = 0; i < na; i++)
+			if (memcmp(b[j].lo.b, a[i].lo.b, 16) >= 0 && memcmp(b[j].hi.b, a[i].hi.b, 16) <= 0)
+				break;
+		if (i == na)
+			return 0;
+	}
+	return 1;
+}
+
+static int ports_cover(const struct pol_ports *a, int na, const struct pol_ports *b, int nb)
+{
+	int i, j;
+
+	if (!na)
+		return 1;
+	if (!nb)
+		return 0;
+	for (j = 0; j < nb; j++) {
+		for (i = 0; i < na; i++)
+			if (b[j].lo >= a[i].lo && b[j].hi <= a[i].hi)
+				break;
+		if (i == na)
+			return 0;
+	}
+	return 1;
+}
+
+/* does rule a (earlier) match every connection rule b would? */
+static int rule_covers(const struct pol_rule *a, const struct pol_rule *b)
+{
+	int i, j;
+
+	if (a->disabled || a->v6 != b->v6 || a->dir != b->dir)
+		return 0;
+	if (a->zone >= 0 && a->zone != b->zone)
+		return 0;
+	if (a->proto && a->proto != b->proto)
+		return 0;
+	if (a->napp) {
+		/* each of b's apps is one of a's (b without apps matches more) */
+		if (!b->napp)
+			return 0;
+		for (j = 0; j < b->napp; j++) {
+			for (i = 0; i < a->napp && a->app[i] != b->app[j]; i++)
+				;
+			if (i == a->napp)
+				return 0;
+		}
+	}
+	return ports_cover(a->port, a->nport, b->port, b->nport) &&
+	       ports_cover(a->sport, a->nsport, b->sport, b->nsport) &&
+	       ranges_cover(a->addr, a->naddr, b->addr, b->naddr) && prog_covers(a->program, b->program);
+}
+
+/* the first rule before rules[n] that takes everything it would, or -1 */
+static int shadowed_by(int n)
+{
+	int i;
+
+	if (rules[n].disabled)
+		return -1;
+	for (i = 0; i < n; i++)
+		if (rule_covers(&rules[i], &rules[n]))
+			return i;
+	return -1;
+}
+
+/* rules[i]'s number in its family and direction's list, from 1 */
+static int rule_number(int i)
+{
+	int j, num = 0;
+
+	for (j = 0; j <= i; j++)
+		if (rules[j].v6 == rules[i].v6 && rules[j].dir == rules[i].dir)
+			num++;
+	return num;
 }
 
 /* ---- output ---- */
@@ -1848,9 +1991,13 @@ static void status(char *o, u32 len)
 			for (i = 0; i < nrules && k < len; i++) {
 				if (rules[i].v6 != v || rules[i].dir != d)
 					continue;
+				int by = shadowed_by(i);
 				k = cat(o, len, k, " %2d ", ++num);
 				k = rule_text(o, len, k, &rules[i]);
 				k = cat(o, len, k, "  [hits %lu]\n", (unsigned long)rules[i].hits);
+				if (by >= 0)
+					k = cat(o, len, k, "      ^ never matches: rule %d \"%s\" above takes everything it would\n",
+					        rule_number(by), rules[by].name);
 			}
 			k = cat(o, len, k, "    default %s, log %s  [hits %lu]\n",
 			                      action_names[defs[v][d].action],

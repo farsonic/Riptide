@@ -647,6 +647,15 @@ policy ipv4 in default deny                 # "protect my Amiga"
 policy ipv6 in default drop                 # nothing answers, not even closed ports
 ```
 
+0.43: a rule that an earlier one covers completely (same family and
+direction, and for every field the earlier rule's is the same, wider or
+left out) can never match. `policy` marks it (`^ never matches: rule 1
+"Web" above takes everything it would`), and adding it logs a warning.
+The check is careful rather than clever: program patterns count only
+when they're the same pattern or `*`, apps only when the earlier rule
+has each of them, so a rule it doesn't mark may still never match in
+practice.
+
 What a rule can match (all of them must match; a field left out matches
 anything):
 
