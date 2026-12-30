@@ -1290,8 +1290,8 @@ RiptidePrefs [FROM=file] [EDIT] [USE] [SAVE] [PUBSCREEN=name]
 
 It edits `ENV:Riptide/riptide.conf` (`ENVARC:` when `ENV:` has none, or
 the `FROM` file). `GADTOOLS` opens the GadTools editor even with MUI
-installed; `PAGE` opens on a page (its name, e.g. `PAGE=Ports`, or its
-number from 0), `CMD` runs a command of the MUI editor's menus once the
+installed; both editors open on About Riptide, and `PAGE` opens on another
+page (its name, e.g. `PAGE=Ports`, or its number from 0), `CMD` runs a command of the MUI editor's menus once the
 window is open (the numbers are in `src/amiga/prefs/mui_ids.h`, e.g.
 `CMD=105` About), `THEME` picks the MUI editor's colours for this run, and
 `DEBUG` writes a log of what the editor does. Started from Workbench,
@@ -1310,7 +1310,7 @@ under a heading of their own):
 
 | Page | Settings | Lines in riptide.conf |
 |---|---|---|
-| Status | none: what Riptide is doing now, read once a second while the page is shown (see [below](#the-status-page)). The MUI editor lists it first, after About Riptide; in the GadTools editor it is the last page | none |
+| Status | none: what Riptide is doing now, read once a second while the page is shown (see [below](#the-status-page)). The MUI editor lists it first, after About Riptide; in the GadTools editor it comes last, before About Riptide | none |
 | Interface | up to 4 network cards (see [below](#several-cards)), each with its interface name, device, unit, MTU, TCP window, reads; IPv4 and IPv6 on/off for all cards (two check boxes). MUI editor: the list of cards, **New card** (`e`) and **Remove card** (`o`), and the settings of the card chosen; GadTools editor: the first card. Under the list (GadTools: the page's last line) the chosen card's driver: its kind (SANA-II, netdev or MNI; "in use" when the running stack says so, else from the driver file: a netdev driver carries netdev's command list, `.mni` names an MNI driver), its version (`$VER`, or the copy in memory's ID string), where the file was found, and another version of the same name in memory. The card list names each card's kind | each card's `interface NAME device=...` (`netdev=`, `mni=`) line (other options such as `raw`, `options=`, `ipv4=`, `ipv6=` or `qos=` are kept), `ipv4 on\|off`, `ipv6 on\|off` |
 | Address | per card: DHCP or static; address (`A.B.C.D` or `A.B.C.D/BITS`), netmask, gateway; with DHCP "Link-local if no DHCP" (a 169.254 address while there is no lease, on by default) and how many seconds to wait for a server first (empty: 10); "IPv6 on this card" (Default: as the Interface page's check box, On, Off). MUI editor: the **Card** cycle (`d`) chooses whose address the page shows | `dhcp IF [linklocal off] [wait S]`, or `ifconfig IF ADDR [netmask M] up` and `route add default GW` (first card) or `route add default GW dev IF metric 10*N` (the others); `ipv6 IF on\|off` |
 | Extra addresses | a list of up to 8 more IPv4 addresses on the cards and VLANs (`[IF\|]A.B.C.D/BITS`, or `A.B.C.D` with `netmask M` and/or `broadcast B`; without `IF\|` the first card), with DHCP or a static primary address. MUI editor: a form with Interface (a cycle of the cards and VLANs), IPv4 address, Netmask and Broadcast | `ifconfig IF alias SPEC` |
@@ -1353,7 +1353,7 @@ Eyeballs" and "Priorities and quality of service" in this document (the
 extra addresses: "Several IPv4 addresses per interface"); Default (or an
 empty field) leaves the line out, so Riptide's built-in value applies.
 
-A screenshot of the first page shows the window titled "Riptide
+A screenshot of the Interface page shows the window titled "Riptide
 Preferences": the Page cycle gadget at the top, the labelled fields of
 the page below it (string gadgets, check boxes for IPv4 and IPv6), a hint line
 ("Apply restarts Riptide's network (no reboot)") and the buttons **Save**,
@@ -1467,7 +1467,8 @@ pages from too.
 
 ### The Status page
 
-The first page of the MUI editor (and the last of the GadTools one) shows
+The page after About Riptide in the MUI editor (in the GadTools one, the
+page before it) shows
 what Riptide is doing, read again while the page is on screen (every
 second, or as the **Update** setting under the tabs says: every 2 or 5
 seconds, or Paused, which keeps what is shown; it is kept in
@@ -2062,7 +2063,8 @@ the Amiga clock (local time).
 
 ### rtcheck
 
-`rtcheck [-v|VERBOSE] [START=cmd] [STOP=cmd] [CONNECT=a.b.c.d:port] [NOCHECK]` is the
+`rtcheck [-v|VERBOSE] [START=cmd] [STOP=cmd] [CONNECT=a.b.c.d:port] [NOCHECK]
+[USERSTARTUP=file [BLOCK=file] [DONE=file]]` is the
 library test client. Without arguments it runs about 80 checks against the
 running stack over loopback. `CONNECT=` runs a TCP echo test through a
 real interface, against an echo server on the other end. `START=` starts a
@@ -2070,6 +2072,12 @@ command in the background and waits until bsdsocket.library appears;
 `NOCHECK` then exits without running the checks. `-v` (or `VERBOSE`) prints
 every check on its own numbered line (`ok` or `FAIL`), grouped by section;
 without it only failures and the summary are shown.
+
+For the installer, `rtcheck USERSTARTUP=FILE [BLOCK=FILE] [DONE=FILE]`
+opens no library: it takes the `;BEGIN Riptide` ... `;END Riptide` block
+out of FILE (`S:User-Startup`) and, with `BLOCK`, puts a new one with
+`BLOCK`'s lines at the end, keeping every other line. `DONE=FILE` is
+deleted when that worked, so the Installer can see it did.
 
 ### stackprobe
 
@@ -3087,6 +3095,8 @@ Both builds generate their library glue from the LVO tables
 | `FSUAE_PCAP=... MUI_DIR=... tests/amiga/run_fsuae_prefs_status.sh build/amiga` | RiptidePrefs' Status page on bridged FS-UAE (AROS, MUI 3.8; root; veth `rts0`/`rts1`, 192.168.171.0/24, or `ST_IF`, `ST_PEER`, `ST_NET`) with the real stack: `tests/amiga/status_peer.py` on the host gives a steady download, a slow upload and timed downloads; screenshots of every tab (640 × 480, 256 colours; the Routes tab with the routes and neighbours the stack has), dark on 640 × 512 with 8 colours, the compact layout, the GadTools editor's Status page, and both editors with Riptide not running; the `DEBUG` log must show reads with traffic in and out, a CPU share and routes. Riptide has two VLANs besides eth0 (`ST_VLANS`), and every window must fit its screen (the window's size from the log). It also times the same download (`DL_SIZE`, 4 MB) with RiptidePrefs closed, on another page and with the Status page open; `ST_UPDATE=0`, `1` or `2` sets the page's Update setting (1, 2 or 5 s). |
 | `MUI_DIR=... tests/amiga/run_fsuae_prefs_mui.sh build/amiga` | RiptidePrefs' MUI editor on FS-UAE (AROS) with MUI 3.8 (`MUI_DIR`: the `MUI` drawer of Aminet `util/libs/mui38usr.lha`; the AROS ROM lacks diskfont, iffparse, locale, commodities, asl and datatypes.library, so `tests/amiga/mkstublib.py` makes stand-ins that fail every call, and MUI runs without disk fonts, saved MUI settings, catalogs or file requesters, and shows no help bubbles). The keyboard edits of the GadTools test must give the same `riptide.conf`, the list pages through their forms (an extra address after a refused one, a VLAN with priority 4, a second one made static with an MTU through Replace, a route, an IPv6 address, a host, a neighbour, a QoS rule; temporary IPv6 addresses on the IPv6 page); screenshots of every page on a 640 × 480 256-colour screen (light) and a 640 × 512 8-colour one (dark), and the 640 × 256 Workbench (compact layout, a page lit under the pointer; the AROS ROM opens no screen wider than 640, so larger ones are not tested here); About through `CMD=`, Dark Theme saved and used by the next start, Reset to Defaults with Use, Cancel changing nothing, `GADTOOLS`, the four forms in the compact layout, the page list scrolled on the 640 × 256 screen, and the bubble texts (`DEBUG` log). Run it for `build/amiga-gcc` too. |
 | `tests/amiga/run_fsuae_prefs.sh build/amiga` | RiptidePrefs on FS-UAE (AROS; no MUI there, so the GadTools editor): opens the window, walks every page (screenshots in OUTDIR), switches to a static address and saves to get the validation requester, edits host name, domain, DNS, NTP, mDNS, an extra address, a VLAN and an Other line with the keyboard (xdotool), looks at the Routes, IPv6, IPv6 addresses, Hosts and Neighbours pages, saves, and compares `ENVARC:` (exact expected file), `ENV:` and the `.bak`. Run it for `build/amiga-gcc` too. |
+| `MUI_DIR=... tests/amiga/run_fsuae_prefs_fields.sh build/amiga-gcc` | Every field of both editors (`EDITORS=mui gadtools`), from a static and a DHCP configuration (`PASSES=static dhcp`), changed from the keyboard on FS-UAE (AROS; MUI 3.8 from `MUI_DIR` for the MUI editor) and saved: `tests/prefs_guiplan.c` (a host program built from `conf_edit.c` and `prefs_fields.c`) makes one change per field (a check box flipped, a cycle one step on, a number or text in range) and writes the keys to press and the `riptide.conf` the editor must save; the test plays the keys, presses Save and compares the saved file byte for byte, `ENV:` with `ENVARC:`, and that `riptide.conf.bak` was made. Fields the editor disables (static ones with DHCP) are skipped, and listed. |
+| `tests/amiga/run_fsuae_cli.sh build/amiga-gcc` | Every option of the command-line tools not covered by `run_fsuae_tools.sh`, on FS-UAE (AROS) with a uaenet.device interface: Riptide's verbs (HELP, NTP with SERVER/INTERVAL/STEP/BATTCLOCK, MDNS, TIMEZONE, DNS, BACKGROUND, Ctrl-F), `ip` (addresses add/replace/peer/del/flush, link arp, routes add/change/append/flush/del, neighbours, DNS, DHCP), `ifconfig` (aliases, metric, flags, down/up), `route` (`-v -e -ee -n -N -C`, add/del with bits, gateways and reject), `arp` (temp and permanent, `-a -i -v -d`), `netstat` (`-e -o -u -w -v -V -N -C -F -ie -s -g`, long options, `-c` stopped by Ctrl-C), `ping` (`-n -4`, Amiga arguments, `-c 0`), `traceroute` (`-f -p -4`, packet size), `host -W -t`, `hostname`, `sysctl` (`-q -A --all`, prefixes), `nc` (`-4 -T -I -L`) and `rtdiag` (`-t`, `-i -s -v` with a command, Ctrl-C); every answer must end its line. `tests/amiga/tbreak.c` sends the Ctrl-C/Ctrl-F. |
 | `tests/amiga/check_icons.sh` | The icon layout of `tools/mkicon.py` against the NDK's `workbench/workbench.h` (compiled for m68k), and every `.info` file of `build/package` parsed back. |
 | `tests/amiga/run_fsuae_installer.sh` | Installs with the real Installer 43.3 (`INSTALLER43=`, Aminet `util/misc/Installer-43_3.lha`) on FS-UAE, at Novice level, driving the GUI with xdotool (`tests/amiga/fsuae_pointer.py`). With `LHA68K=` (Amiga LhA 2.15, Aminet `util/arc/lha_68k.lha`) it first unpacks `build/riptide-<version>.lha` with LhA on the Amiga. Checks the installed files, the configuration and the User-Startup block, then boots again and checks that Riptide starts from `S:User-Startup` with the generated configuration and that `rtcheck -v` passes. |
 | `tests/amiga/run_fsuae.sh build/amiga` | Full system test. It boots FS-UAE (A1200 with the built-in AROS Kickstart, headless through Xvfb) from a directory hard drive whose Startup-Sequence runs `rtcheck`. `rtcheck` starts Riptide, runs the checks against the live stack with real multitasking, and then checks that `QUIT` is refused while the libraries are open and accepted after they are closed. The live checks include blocking connect, WaitSelect timeouts through timer.device, Ctrl-C → EINTR, and extra signals. It also opens riptide.library and the compat alias (own base, shared per-task context), checks that `compat aliases off` is refused while the alias is open and removes it once closed, and starts Riptide a second time with `compat aliases off` in the configuration. |
