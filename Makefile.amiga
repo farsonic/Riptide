@@ -30,10 +30,11 @@ NETTOOLS  := ping ip ifconfig route arp netstat traceroute host sysctl hostname 
 # speedtest: src/amiga/cmd/speedtest.c (shim) + the portable src/apps/speedtest
 TOOLS     := $(NETTOOLS) speedtest rtupdate
 ST_SRC    := st_main st_xml st_http st_util
-# rtupdate: src/amiga/cmd/rtupdate.c + the portable src/apps/update
-UP_SRC    := up_sha up_ed25519 up_lha up_release up_key
+# rtupdate: src/amiga/cmd/rtupdate.c, rt_https.c (AmiSSL) + the portable src/apps/update
+UP_SRC    := up_sha up_ed25519 up_lha up_release up_http up_key
 # test programs linked like the tools (tests/amiga): a minimal FTP server for
 # the ftp test, a minimal speedtest HTTP server for the speedtest test
+AMISSL_H   = $(foreach l,amisslmaster amissl5 amissl6,$(BUILD)/gen/$(l)_calls.h)
 TESTTOOLS := ftpd-test httpd-test netbench udpblast rtupdate-testkey
 # RiptidePrefs (src/amiga/prefs): preferences editor for riptide.conf (MUI and GadTools)
 PREFS_SRC := riptideprefs conf_edit prefs_fields prefs_io gt_prefs mui_main mui_classes mui_theme mui_lang mui_util \
@@ -65,7 +66,7 @@ CFLAGS  := -m68020 -mtune=68020-60 -DRT_ARCH_M68K_ASM -O2 -std=gnu99 -ffreestand
 LDFLAGS := -T src/amiga/link.ld --emit-relocs --gc-sections --no-warn-rwx-segments
 GEN_H   := $(foreach l,exec dos timer locale battclock rexxsyslib intuition gadtools graphics icon,$(BUILD)/gen/$(l)_calls.h) \
            $(foreach l,$(LIBS),$(BUILD)/gen/$(l)_impl.h $(BUILD)/gen/$(l)_calls.h) $(BUILD)/gen/mni_calls.h \
-           $(BUILD)/gen/muimaster_calls.h $(BUILD)/gen/openurl_calls.h
+           $(BUILD)/gen/muimaster_calls.h $(BUILD)/gen/openurl_calls.h $(AMISSL_H)
 GEN_OBJ := $(foreach l,$(LIBS),$(BUILD)/gen/$(l)_vec.o)
 RT_OBJ  := $(BUILD)/startup.o $(patsubst src/%.c,$(BUILD)/%.o,$(CORE_SRC) $(AMIGA_SRC) src/amiga/libc.c) \
            $(BUILD)/gcc_thunks.o $(BUILD)/arch/rt_m68k.o $(GEN_OBJ)
@@ -86,6 +87,9 @@ $(BUILD)/gen/muimaster_calls.h: src/amiga/prefs/mui_lvos.txt tools/gen_lvos.py
 $(BUILD)/gen/openurl_calls.h: src/amiga/prefs/openurl_lvos.txt tools/gen_lvos.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) tools/gen_lvos.py call gcc $< openurl $@
+$(AMISSL_H): $(BUILD)/gen/%_calls.h: src/amiga/cmd/amissl_lvos.txt tools/gen_lvos.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) tools/gen_lvos.py call gcc $< $* $@
 $(foreach l,$(LIBS),$(BUILD)/gen/$(l)_calls.h): $(BUILD)/gen/%_calls.h: src/amiga/lib_lvos.txt tools/gen_lvos.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) tools/gen_lvos.py call gcc $< $* $@
@@ -122,7 +126,8 @@ $(addsuffix .elf,$(addprefix $(BUILD)/,$(NETTOOLS))): $(BUILD)/%.elf: $(BUILD)/a
 ST_OBJ  := $(BUILD)/amiga/cmd/speedtest.o $(patsubst %,$(BUILD)/apps/speedtest/%.o,$(ST_SRC))
 $(BUILD)/speedtest.elf: $(ST_OBJ) $(TOOL_LIB) src/amiga/link.ld
 	$(LD) $(LDFLAGS) -o $@ $(TOOL_LIB) $(ST_OBJ) $(LIBGCC)
-UP_OBJ  := $(BUILD)/amiga/cmd/rtupdate.o $(patsubst %,$(BUILD)/apps/update/%.o,$(UP_SRC))
+UP_OBJ  := $(BUILD)/amiga/cmd/rtupdate.o $(BUILD)/amiga/cmd/rt_https.o $(BUILD)/bigstack.o \
+           $(patsubst %,$(BUILD)/apps/update/%.o,$(UP_SRC))
 $(BUILD)/rtupdate.elf: $(UP_OBJ) $(TOOL_LIB) src/amiga/link.ld
 	$(LD) $(LDFLAGS) -o $@ $(TOOL_LIB) $(UP_OBJ) $(LIBGCC)
 # rtupdate trusting RFC 8032's test key, for tests/amiga/run_fsuae_rtupdate.sh only
@@ -154,7 +159,8 @@ BUILD   := build/amiga
 export VBCC
 VC      := PATH=$(VBCC)/bin:$$PATH VBCC=$(VBCC) $(VBCC)/bin/vc +aos68k
 CFLAGS  := -c99 -O2 -cpu=68020 -DRT_ARCH_M68K_ASM -I$(NDK)/Include_H -Isrc/amiga -I$(BUILD) -Iinclude -Iinclude/rt
-GEN_H   := $(foreach l,$(LIBS),$(BUILD)/gen/$(l)_impl.h $(BUILD)/gen/$(l)_calls.h) $(BUILD)/gen/mni_calls.h $(BUILD)/gen/muimaster_calls.h $(BUILD)/gen/openurl_calls.h
+GEN_H   := $(foreach l,$(LIBS),$(BUILD)/gen/$(l)_impl.h $(BUILD)/gen/$(l)_calls.h) $(BUILD)/gen/mni_calls.h $(BUILD)/gen/muimaster_calls.h $(BUILD)/gen/openurl_calls.h \
+           $(AMISSL_H)
 GEN_OBJ := $(foreach l,$(LIBS),$(BUILD)/gen/$(l)_vec.o)
 RT_OBJ  := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE_SRC) $(AMIGA_SRC)) $(BUILD)/arch/rt_m68k.o $(GEN_OBJ)
 RC_OBJ  := $(BUILD)/tests/rtcheck.o $(BUILD)/core/printf.o
@@ -171,6 +177,9 @@ $(BUILD)/gen/muimaster_calls.h: src/amiga/prefs/mui_lvos.txt tools/gen_lvos.py
 $(BUILD)/gen/openurl_calls.h: src/amiga/prefs/openurl_lvos.txt tools/gen_lvos.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) tools/gen_lvos.py call vbcc $< openurl $@
+$(AMISSL_H): $(BUILD)/gen/%_calls.h: src/amiga/cmd/amissl_lvos.txt tools/gen_lvos.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) tools/gen_lvos.py call vbcc $< $* $@
 $(BUILD)/gen/%_calls.h: src/amiga/lib_lvos.txt tools/gen_lvos.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) tools/gen_lvos.py call vbcc $< $* $@
@@ -206,7 +215,7 @@ $(BUILD)/amiga/cmd/cmdlib_basic.o: src/amiga/cmd/cmdlib.c $(HDRS) $(GEN_H)
 	$(VC) $(CFLAGS) -DCL_BASIC -c -o $@ $<
 $(BUILD)/speedtest: $(ST_OBJ) $(BUILD)/amiga/cmd/cmdlib_basic.o $(BUILD)/core/printf.o
 	$(VC) -o $@ $(ST_OBJ) $(BUILD)/amiga/cmd/cmdlib_basic.o $(BUILD)/core/printf.o -lamiga
-UP_OBJ  := $(BUILD)/amiga/cmd/rtupdate.o $(patsubst %,$(BUILD)/apps/update/%.o,$(UP_SRC))
+UP_OBJ  := $(BUILD)/amiga/cmd/rtupdate.o $(BUILD)/amiga/cmd/rt_https.o $(patsubst %,$(BUILD)/apps/update/%.o,$(UP_SRC))
 $(BUILD)/rtupdate: $(UP_OBJ) $(TOOL_LIB)
 	$(VC) -o $@ $(UP_OBJ) $(TOOL_LIB) -lamiga
 UP_TOBJ := $(filter-out %/up_key.o,$(UP_OBJ)) $(BUILD)/apps/update/up_key_test.o

@@ -1,9 +1,10 @@
 /*
  * Riptide - rtupdate: check and install a Riptide release archive.
  *
+ *   rtupdate [CHECK]
+ *   rtupdate INSTALL [DIR=T:Riptide-download] [TO=...] [CHECKONLY] [NOINSTALL]
  *   rtupdate FILE=RAM:riptide-0.44.lha [SUMS=...] [SIG=...] [TO=T:Riptide-update]
  *            [CHECKONLY] [NOINSTALL] [NOSIG]
- *   rtupdate CHECK
  *
  * With FILE: the release's SHA256SUMS (next to the archive unless SUMS=)
  * must carry an Ed25519 signature (SHA256SUMS.sig, 64 bytes) by the
@@ -13,15 +14,29 @@
  * (riptide.conf kept). A build without a release key refuses unless
  * NOSIG is given, and says so loudly.
  *
- * CHECK (asking GitHub for the latest release) needs HTTPS through
- * AmiSSL, which is not in this version yet: it says where to download.
+ * CHECK asks GitHub for the latest release over HTTPS (AmiSSL 5.1 or
+ * later, rt_https.c) and says whether it is newer: rc 0 up to date, 5 a
+ * newer one is out. INSTALL downloads its riptide-X.lha, SHA256SUMS and
+ * SHA256SUMS.sig into DIR and goes on as with FILE. The download is
+ * trusted for nothing: the signature and checksum decide, as for a file
+ * fetched by hand. URL= asks another server the same question (a mirror,
+ * or tests/amiga/run_fsuae_rtupdate_https.sh). Without AmiSSL it says
+ * where to download by hand.
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include "cmdlib.h"
 #include "rt/rt_version.h"
 #include "../../apps/update/update.h"
+#include "rt_https.h"
 
 #define RELEASES "https://github.com/farsonic/riptide/releases/latest"
+#define API_LATEST "https://api.github.com/repos/farsonic/riptide/releases/latest"
+#define MAX_JSON   (256 * 1024)
+#define MAX_LHA    (16 * 1024 * 1024)
+
+#if defined(__VBCC__)
+size_t __stack = HTTPS_STACK;   /* vbcc's start-up swaps to it (OpenSSL) */
+#endif
 
 /* Buffers are static: a Shell gives commands 4 KB of stack. */
 static BPTR arc_fh;
@@ -213,10 +228,137 @@ static int unpack(const char *to)
 	return 0;
 }
 
+/* ---- asking GitHub (on the big stack) ---- */
+
+static struct {
+	const char *api, *dir;
+	int install;
+	char lha[300];                   /* the downloaded archive (INSTALL) */
+} on;
+static char *mem;
+static u32 mem_n;
+static BPTR dl_fh;
+
+static int mem_out(void *ctx, const u8 *p, u32 n)
+{
+	(void)ctx;
+	if (n > MAX_JSON - mem_n)
+		return -1;
+	memcpy(mem + mem_n, p, n);
+	mem_n += n;
+	return 0;
+}
+
+static int file_out(void *ctx, const u8 *p, u32 n)
+{
+	(void)ctx;
+	return Write(dl_fh, (APTR)p, (LONG)n) == (LONG)n ? 0 : -1;
+}
+
+/* the asset NAME of the release JSON into DIR */
+static int download(const char *name, u32 max)
+{
+	static char url[1024], path[300];
+	int r;
+
+	if (up_json_asset(mem, mem_n, name, url, sizeof(url)) < 0) {
+		cl_error("the release has no %s", name);
+		return -1;
+	}
+	rt_snprintf(path, sizeof(path), "%s%s%s", on.dir,
+	            on.dir[0] && on.dir[strlen(on.dir) - 1] != ':' && on.dir[strlen(on.dir) - 1] != '/' ? "/" : "", name);
+	dl_fh = Open((CONST_STRPTR)path, MODE_NEWFILE);
+	if (!dl_fh) {
+		cl_error("cannot write %s", path);
+		return -1;
+	}
+	cl_printf("Downloading %s...\n", name);
+	cl_flush();
+	r = https_get(url, "application/octet-stream", max, file_out, NULL);
+	Close(dl_fh);
+	dl_fh = 0;
+	if (r < 0) {
+		DeleteFile((CONST_STRPTR)path);
+		return -1;
+	}
+	if (!strncmp(name, "riptide-", 8))
+		strcpy(on.lha, path);
+	return 0;
+}
+
+static LONG online(LONG unused)
+{
+	static char tag[48], name[64];
+	const char *ver;
+	int r;
+	LONG rc = 20;
+
+	(void)unused;
+	r = https_open();
+	if (r == -1) {
+		cl_printf("This is Riptide %s.\n", RIPTIDE_VERSION_STRING);
+		cl_printf("Asking GitHub needs AmiSSL 5.1 or later (Aminet util/libs/AmiSSL-*-OS3.lha),\n"
+		          "which isn't installed. Download riptide-X.lha, SHA256SUMS and SHA256SUMS.sig\n"
+		          "from\n  %s\n"
+		          "into one drawer and run: rtupdate FILE=<drawer>/riptide-X.lha\n", RELEASES);
+		return 5;
+	}
+	if (r < 0)
+		return 20;
+	mem = AllocVec(MAX_JSON + 1, MEMF_ANY);
+	if (!mem) {
+		cl_error("not enough memory");
+		goto out;
+	}
+	mem_n = 0;
+	cl_printf("Asking %s (%s)...\n", !strcmp(on.api, API_LATEST) ? "GitHub" : on.api, https_which());
+	cl_flush();
+	if (https_get(on.api, "application/vnd.github+json", MAX_JSON, mem_out, NULL) < 0)
+		goto out;
+	mem[mem_n] = 0;
+	if (up_json_string(mem, mem_n, "tag_name", tag, sizeof(tag)) <= 0) {
+		cl_error("the answer has no release in it");
+		goto out;
+	}
+	ver = tag[0] == 'v' || tag[0] == 'V' ? tag + 1 : tag;
+	if (!up_version_newer(ver, RIPTIDE_VERSION_STRING)) {
+		cl_printf("Riptide %s is up to date (the latest release is %s).\n", RIPTIDE_VERSION_STRING, ver);
+		rc = 0;
+		goto out;
+	}
+	cl_printf("Riptide %s is out; this is %s.\n", ver, RIPTIDE_VERSION_STRING);
+	if (!on.install) {
+		cl_printf("\"rtupdate INSTALL\" downloads, checks and installs it.\n");
+		rc = 5;
+		goto out;
+	}
+	{
+		/* DIR, made if it isn't there */
+		BPTR l = Lock((CONST_STRPTR)on.dir, ACCESS_READ);
+		if (!l)
+			l = CreateDir((CONST_STRPTR)on.dir);
+		if (!l) {
+			cl_error("cannot make %s", on.dir);
+			goto out;
+		}
+		UnLock(l);
+	}
+	rt_snprintf(name, sizeof(name), "riptide-%s.lha", ver);
+	if (download("SHA256SUMS", 16384) < 0 || download("SHA256SUMS.sig", 128) < 0 || download(name, MAX_LHA) < 0)
+		goto out;
+	rc = 0;
+out:
+	if (mem)
+		FreeVec(mem);
+	mem = NULL;
+	https_close();
+	return rc;
+}
+
 static int rtupdate_main(int argc, char **argv)
 {
 	const char *file = NULL, *sums_path = NULL, *sig_path = NULL, *to = "T:Riptide-update";
-	int check = 0, checkonly = 0, noinstall = 0, nosig = 0, i;
+	int check = 0, install = 0, checkonly = 0, noinstall = 0, nosig = 0, i;
 	static char dir[256], p1[300], p2[300], tag[48], line[400];
 	char *sums = NULL, *sig = NULL;
 	u32 sums_len = 0, sig_len = 0;
@@ -235,6 +377,12 @@ static int rtupdate_main(int argc, char **argv)
 			sig_path = a + 4;
 		else if (!strncmp(a, "TO=", 3) || !strncmp(a, "to=", 3))
 			to = a + 3;
+		else if (!strncmp(a, "DIR=", 4) || !strncmp(a, "dir=", 4))
+			on.dir = a + 4;
+		else if (!strncmp(a, "URL=", 4) || !strncmp(a, "url=", 4))
+			on.api = a + 4;
+		else if (cl_match(a, "INSTALL"))
+			install = 1;
 		else if (cl_match(a, "CHECK"))
 			check = 1;
 		else if (cl_match(a, "CHECKONLY"))
@@ -246,18 +394,29 @@ static int rtupdate_main(int argc, char **argv)
 		else if (!file && a[0] != '-' && !strchr(a, '='))
 			file = a;
 		else {
-			cl_puts("Usage: rtupdate FILE=riptide-X.lha [SUMS=F] [SIG=F] [TO=DIR] [CHECKONLY] [NOINSTALL] "
-			        "[NOSIG]\n"
-			        "       rtupdate CHECK\n");
+			cl_puts("Usage: rtupdate [CHECK] [URL=U]\n"
+			        "       rtupdate INSTALL [DIR=D] [TO=DIR] [CHECKONLY] [NOINSTALL] [URL=U]\n"
+			        "       rtupdate FILE=riptide-X.lha [SUMS=F] [SIG=F] [TO=DIR] [CHECKONLY] [NOINSTALL] "
+			        "[NOSIG]\n");
 			return 10;
 		}
 	}
-	if (check || !file) {
-		cl_printf("This is Riptide %s.\n", RIPTIDE_VERSION_STRING);
-		cl_printf("Asking GitHub needs HTTPS (AmiSSL), which rtupdate can't do yet.\n"
-		          "Download riptide-X.lha, SHA256SUMS and SHA256SUMS.sig from\n  %s\n"
-		          "into one drawer and run: rtupdate FILE=<drawer>/riptide-X.lha\n", RELEASES);
-		return file ? 0 : 5;
+	if (file && (check || install)) {
+		cl_error("FILE= checks a file you have; CHECK and INSTALL ask GitHub. Not both.");
+		return 10;
+	}
+	if (!file) {
+		LONG r;
+		if (!on.api)
+			on.api = API_LATEST;
+		if (!on.dir)
+			on.dir = "T:Riptide-download";
+		on.install = install;
+		r = https_run(online, 0);
+		if (!install || r || !on.lha[0])
+			return (int)r;
+		file = on.lha;
+		nosig = 0;                   /* a download is never taken on its checksum alone */
 	}
 	arc_fh = Open((CONST_STRPTR)file, MODE_OLDFILE);
 	if (!arc_fh) {
