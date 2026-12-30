@@ -1,7 +1,7 @@
 ---
 title: The Riptide Guide
 subtitle: A TCP/IP stack for the Amiga, and how to drive it
-version: 0.40
+version: 0.41
 ---
 
 # Hello
@@ -57,7 +57,7 @@ that's `AMIGA.md` in the Docs drawer. This guide is the friendly version.
 
 ## The easy way
 
-Unpack `riptide-0.40.lha` somewhere (RAM: is fine), open the `Riptide`
+Unpack `riptide-0.41.lha` somewhere (RAM: is fine), open the `Riptide`
 drawer and double-click **Install_Riptide**. It's a normal Amiga Installer
 script.
 
@@ -107,7 +107,7 @@ if you say so.
 
 ## The hard disk image
 
-There's also `riptide-0.40.hdf`, a small hard disk image with everything
+There's also `riptide-0.41.hdf`, a small hard disk image with everything
 on it. It's handy for emulators and for PiStorm or Emu68 setups: mount it,
 and the installer and programs are right there.
 
