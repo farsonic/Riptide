@@ -763,10 +763,38 @@ Riptide POLICY SESSIONS
 
 ```
 sessions: 3 of 128 (interim every 600 s, UDP idle 120 s)
-#41 TCP out 10.0.0.15:49152 -> 93.184.216.34:443 IBrowse "Web" Home 312s sent 18311 received 2204811
-#43 TCP in  10.0.0.15:21 <- 10.0.0.7:51003 ftpd "FTP from the lab" Lab 4s sent 512 received 88
-#44 UDP out 10.0.0.15:5000 -> 203.0.113.12:27015 quake "Games" Home 90s sent 14402 received 51230
+#41 TCP out established 10.0.0.15:49152 -> 93.184.216.34:443 (www.example.com) IBrowse "Web" web Home 312s sent 18311 received 2204811
+#43 TCP in  established 10.0.0.15:21 <- 10.0.0.7:51003 ftpd "FTP from the lab" ftp Lab 4s sent 512 received 88
+#44 UDP out open 10.0.0.15:5000 -> 203.0.113.12:27015 quake "Games" Games Home 90s sent 14402 received 51230
 ```
+
+Each line is the session's number, protocol, direction, state (TCP's
+own: `established`, `fin-wait-1`, `close-wait` and so on; `open` for
+UDP), the Amiga's side, the other side and its name if the Amiga looked
+it up, then the program, rule, app, zone, age and bytes each way. Like
+a firewall's `show session`, it takes filters, all of which must match:
+
+```
+Riptide POLICY SESSIONS proto=tcp dir=out             # TCP going out
+Riptide POLICY SESSIONS program=AWeb* state=established
+Riptide POLICY SESSIONS address=192.168.1.0/24 port=21
+Riptide POLICY SESSIONS host=*.aminet.net app=web zone=Home rule=Web
+Riptide POLICY SESSIONS sort=bytes limit=10           # the ten biggest
+Riptide POLICY SESSIONS 41                            # one, in full
+Riptide POLICY SESSIONS CLEAR 41                      # end it
+Riptide POLICY SESSIONS CLEAR program=quake           # end all that match
+Riptide POLICY SESSIONS CLEAR ALL
+```
+
+Names take `*` and `?`; `address=` an address, a prefix or a range
+(either end of the session); `sort=` is `id` (the default), `bytes` or
+`age`. One session in full adds its interface, when it last saw
+traffic, whether it's logged, packets each way and, for TCP, the flags
+seen each way, SYNs and pure ACKs each way, the round-trip time and the
+retransmits. `CLEAR` resets a TCP connection (the program gets
+`ECONNRESET`) and ends a UDP conversation's entry (its next datagram
+starts a new one); either logs `reason=cleared`. A bare `CLEAR` does
+nothing, so a slip can't empty the table.
 
 It holds 128 sessions (about 22 KB, taken when the policy first needs it);
 when it's full the UDP conversation quiet the longest makes room, and a
@@ -805,7 +833,7 @@ IPv4 inbound:
 ...
 ```
 
-The log keeps 384 entries (64 KB, taken the first time something is
+The log keeps 320 entries (about 68 KB, taken the first time something is
 logged), in local time once the clock is set (`+N s` since the start
 before that). The same thing again within 10 seconds is counted on the entry
 before ("and 3 more") and at most 50 new entries a second are written, so
@@ -862,7 +890,8 @@ messages carry, with names a log server can use as they are:
 | Field | What it is |
 |-------|------------|
 | `event` | `start`, `interim` or `end` for a session; `allow`, `deny` or `drop` for something decided alone (a ping, a refused connection) |
-| `action` | what the policy did |
+| `action` | the rule's (or default's) action: `allow`, `deny`, `drop` |
+| `fw_action` | what happened on the wire: `permit`; `reject` (refused with an answer: a reset, a port unreachable); `deny` (refused on the Amiga, the program gets `EACCES`, nothing sent); `drop` (nothing at all); `reset` (a session ended by a policy change or `CLEAR`) |
 | `session_id` | the session's number (all its entries have the same one) |
 | `dir`, `rule`, `app` | in or out, the rule's name (`default` for none), the app: the rule's, else the built-in or own app its port is (`-` for none) |
 | `family`, `proto`, `src`, `sport`, `dst`, `dport` | the 5-tuple, as seen on the wire: `src` is whoever started it |
@@ -872,6 +901,11 @@ messages carry, with names a log server can use as they are:
 | `reason` | why a session ended (above) |
 | `duration`, `bytes_sent`, `bytes_received`, `packets_sent`, `packets_received` | so far (interim) or in all (end) |
 | `bytes_sent_delta`, `bytes_received_delta` | since its last entry: add them up to chart traffic over time |
+| `dst_host` (`src_host` coming in) | the other side's name, if the Amiga looked it up (the hosts file or the DNS cache; nothing is sent to find it) |
+| `state` | `established` at a TCP session's start, TCP's state at an interim (`fin-wait-1`, `close-wait`...), `open` for UDP, `closed` at the end |
+| `tcp_flags_sent`, `tcp_flags_received` | TCP: every flag seen each way, as NetFlow writes them (`S` SYN, `A` ACK, `P` PSH, `F` FIN, `R` RST, `U`, `E`, `C`) |
+| `syn_sent`, `syn_received`, `ack_sent`, `ack_received` | TCP: SYNs (more than one: the handshake was retried) and pure ACKs (no data, SYN, FIN or RST) each way |
+| `rtt_us`, `retransmits` | TCP, interim and end: the smoothed round trip in microseconds, the segments sent again |
 
 A connection going out that's refused is stopped before it has an
 address and port of its own, so it shows `src=-` and no `sport=`. An
@@ -891,10 +925,13 @@ informational for the rest), the time, the host name, `Riptide`, the
 event as the MSGID (`start`, `interim`, `end`, `allow`, `deny`, `drop`),
 then the same `key=value` message. rsyslog, syslog-ng, Graylog and the
 rest take it as it comes; Logstash's `kv` filter or an Elastic ingest
-pipeline splits it into fields. `tools/elk/` has a ready ELK
-(Elasticsearch, Logstash and Kibana in Docker) with a Kibana dashboard:
-sessions by app, bytes each way over time, zone to zone, the top
-destinations and what the firewall blocked. See its README. UDP means an entry can get lost on a busy network; the
+pipeline splits it into fields. `tools/elk/` has a ready ELK in Docker
+(`make elk-up` on a PC with Docker): Riptide's own Logstash image adds
+the country, city and AS of the other side, ECS field names and the
+[Community ID](https://github.com/corelight/community-id-spec) flow
+hash, and its Kibana dashboard shows sessions by app, a world map,
+countries, AS organisations, bytes each way over time, zone to zone, the
+top destinations and what the firewall blocked. See its README. UDP means an entry can get lost on a busy network; the
 file doesn't. `policy logfile off` and `policy syslog off` stop them, and
 `Riptide POLICY` shows where the log goes. RiptidePrefs has both on the
 Firewall's Log page.

@@ -568,14 +568,26 @@ static void tcp_rcv_purge(struct tcp_sock *tp)
 
 /* Linux inet_csk_destroy_sock(): drop every resource; the memory itself is
  * freed by tcp_reap() once the current entry point has finished with it. */
-void rt_tcp_sess_counts(const void *key, u32 c[4])
+void rt_tcp_sess_counts(const void *key, struct rt_tcp_sess_info *i)
 {
+	static const char *const states[] = { "closed", "listen", "syn-sent", "syn-received", "established",
+	                                      "close-wait", "fin-wait-1", "closing", "last-ack", "fin-wait-2",
+	                                      "time-wait" };
 	const struct tcp_sock *tp = key;
 
-	c[0] = tp->bytes_acked > 0xffffffffu ? 0xffffffffu : (u32)tp->bytes_acked;
-	c[1] = tp->bytes_received > 0xffffffffu ? 0xffffffffu : (u32)tp->bytes_received;
-	c[2] = tp->segs_out;
-	c[3] = tp->segs_in;
+	i->bytes_out = tp->bytes_acked > 0xffffffffu ? 0xffffffffu : (u32)tp->bytes_acked;
+	i->bytes_in = tp->bytes_received > 0xffffffffu ? 0xffffffffu : (u32)tp->bytes_received;
+	i->segs_out = tp->segs_out;
+	i->segs_in = tp->segs_in;
+	i->rtt_us = tp->srtt_us >> 3;
+	i->retrans = tp->total_retrans;
+	i->acks_out = tp->acks_out;
+	i->acks_in = tp->acks_in;
+	i->syns_out = tp->syns_out;
+	i->syns_in = tp->syns_in;
+	i->flags_out = tp->flags_out;
+	i->flags_in = tp->flags_in;
+	i->state = tp->state < sizeof(states) / sizeof(states[0]) ? states[tp->state] : "?";
 }
 
 static void tcp_abort_conn(struct tcp_sock *tp);
@@ -583,14 +595,14 @@ static void tcp_enter(void);
 static void tcp_exit(void);
 
 /* the policy changed and no longer allows it: a reset, ECONNRESET */
-void rt_tcp_sess_abort(const void *key)
+void rt_tcp_sess_abort(const void *key, int why)
 {
 	struct tcp_sock *tp = (struct tcp_sock *)(unsigned long)key;
 
 	if (tp->state == RT_TCPS_CLOSED || tp->state == RT_TCPS_TIME_WAIT)
 		return;
 	tcp_enter();
-	tp->sess_why = RT_SESS_POLICY;
+	tp->sess_why = (u8)why;
 	tcp_sock_error(tp, RT_ECONNRESET);
 	tcp_abort_conn(tp);
 	tcp_exit();

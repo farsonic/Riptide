@@ -470,6 +470,11 @@ struct tcp_sock {
 	/* stats for TCP_INFO and net.riptide.tcpinfo */
 	u64 bytes_acked, bytes_received;
 	u32 segs_in, segs_out, data_segs_in, data_segs_out;
+	/* for the firewall's session log: the flags seen (or'ed, as NetFlow),
+	 * SYNs and pure ACKs (no data, SYN, FIN or RST), each way */
+	u8  flags_in, flags_out;
+	u16 syns_in, syns_out;
+	u32 acks_in, acks_out;
 	struct tcp_diag dg;
 };
 

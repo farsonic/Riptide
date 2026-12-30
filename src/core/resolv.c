@@ -2291,6 +2291,28 @@ static int hosts_reverse(const rt_in6_addr *a, char *name, u32 namelen)
 	return 0;
 }
 
+/* the name addr was last looked up as, from the hosts file or the cache
+ * (expired too: the program connected after it looked); for the
+ * firewall's log, under the stack lock, nothing sent. 0 if known. */
+int rt_dns_cached_name(const rt_in6_addr *addr, char *name, u32 namelen)
+{
+	struct cache_ent *best = NULL;
+	int i, j;
+
+	if (hosts_reverse(addr, name, namelen))
+		return 0;
+	for (i = 0; i < DNS_CACHE_MAX; i++) {
+		struct cache_ent *c = &dns_cache[i];
+		for (j = 0; j < c->naddr && j < DNS_CACHE_ADDRS; j++)
+			if (rt_in6_eq(&c->addr[j], addr) && (!best || (s32)(c->stamp - best->stamp) > 0))
+				best = c;
+	}
+	if (!best)
+		return -1;
+	rt_strlcpy(name, best->name, namelen);
+	return 0;
+}
+
 int rt_resolve_addr(u32 addr, char *name, u32 namelen)
 {
 	rt_in6_addr a;

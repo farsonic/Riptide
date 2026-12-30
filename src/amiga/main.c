@@ -53,6 +53,9 @@ static const char help_text[] =
 	"sysctl, hostname or RiptidePrefs. Manual: docs/AMIGA.md (Docs drawer).\n";
 
 /* line: the command line of RTCMD_COMMAND, else NULL */
+/* the longest reply: a full session table (128 lines) fits */
+#define REPLY_MAX 24576
+
 static int send_command(ULONG cmd, const char *line)
 {
 	struct MsgPort *reply, *port;
@@ -62,7 +65,7 @@ static int send_command(ULONG cmd, const char *line)
 
 	reply = CreateMsgPort();
 	m = AllocVec(sizeof(*m), MEMF_PUBLIC | MEMF_CLEAR);
-	out = AllocVec(8192, MEMF_PUBLIC | MEMF_CLEAR);
+	out = AllocVec(REPLY_MAX, MEMF_PUBLIC | MEMF_CLEAR);
 	if (!reply || !m || !out) {
 		put("Riptide: out of memory\n");
 		rc = 20;
@@ -75,7 +78,7 @@ static int send_command(ULONG cmd, const char *line)
 	if (line)
 		strncpy((char *)m->text, line, sizeof(m->text) - 1);
 	m->reply = (STRPTR)out;
-	m->replysize = 8192;
+	m->replysize = REPLY_MAX;
 	Forbid();
 	port = FindPort((CONST_STRPTR)RIPTIDE_PORTNAME);
 	if (port)

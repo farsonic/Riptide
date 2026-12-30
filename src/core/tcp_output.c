@@ -506,6 +506,11 @@ static int tcp_transmit_skb_body(struct tcp_sock *tp, struct rt_buf *skb, int cl
 	tp->segs_out++;
 	if (data_len)
 		tp->data_segs_out++;
+	tp->flags_out |= flags;
+	if (flags & TCPHDR_SYN)
+		tp->syns_out++;
+	else if ((flags & TCPHDR_ACK) && !(flags & (TCPHDR_FIN | TCPHDR_RST)) && !data_len)
+		tp->acks_out++;
 	if (flags & TCPHDR_RST)
 		rt_tcpstat.OutRsts++;
 	/* Errors past this point are treated as losses in the network: the

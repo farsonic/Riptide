@@ -726,21 +726,73 @@ static void test_sessions(void)
 	/* in: from the handshake's end, with the listener's program */
 	handshake(41000, 21);
 	CHECK((cmd("policy sessions") == 0 && strstr(out, "sessions: 1 of 128") &&
-	       strstr(out, "\n#") && strstr(out, " TCP in  10.10.0.1:21 <- 10.10.0.2:41000 ftpd \"FTP\" Other")) ||
+	       strstr(out, "\n#") && strstr(out, " TCP in  established 10.10.0.1:21 <- 10.10.0.2:41000 ftpd \"FTP\" ftp Other")) ||
 	      (fprintf(stderr, "%s", out), 0));
 	/* the peer resets it: an end entry that says so */
 	inject_tcp(41000, 21, 1001, 0, F_RST);
 	CHECK(cmd("policy sessions") == 0 && strstr(out, "sessions: 0 of 128"));
 	CHECK((cmd("policy log") == 0 && strstr(out, "end tcp-rst-from-peer")) || (fprintf(stderr, "%s", out), 0));
+	/* the file has the state, the flags each way and the handshake's SYNs and ACKs */
+	CHECK(cmd("policy logfile build/host/t_policy_sess.txt") == 0);
+	handshake(41010, 21);
+	inject_tcp(41010, 21, 1001, 0, F_RST);
+	tick(2);
+	cmd("policy logfile off");
+	CHECK(file_has("build/host/t_policy_sess.txt", " event=start ") &&
+	      file_has("build/host/t_policy_sess.txt", " state=established tcp_flags_sent=SA tcp_flags_received=SA "
+	                                                "syn_sent=1 syn_received=1 ack_sent=0 ack_received=1"));
+	CHECK(file_has("build/host/t_policy_sess.txt", "reason=tcp-rst-from-peer") &&
+	      file_has("build/host/t_policy_sess.txt", " state=closed tcp_flags_sent=SA tcp_flags_received=SAR "
+	                                                "syn_sent=1 syn_received=1 ack_sent=0 ack_received=1") &&
+	      file_has("build/host/t_policy_sess.txt", " rtt_us=") &&
+	      file_has("build/host/t_policy_sess.txt", "event=end action=allow fw_action=permit "));
 	/* UDP out: one conversation per peer, counted both ways */
+	CHECK(cfg("host games.example 10.10.0.2") == 0);
 	ufd = sock("quake", RT_SOCK_DGRAM);
 	CHECK(rt_api_bind(&ctx, ufd, &me, sizeof(me)) == 0);
 	CHECK(rt_api_sendto(&ctx, ufd, "hello", 5, 0, &g, sizeof(g)) == 5);
 	CHECK(rt_api_sendto(&ctx, ufd, "again", 5, 0, &g, sizeof(g)) == 5);
 	poll_stack();
 	inject_udp(27015, 5000);
-	CHECK((cmd("policy sessions") == 0 && strstr(out, "UDP out 10.10.0.1:5000 -> 10.10.0.2:27015 quake \"Games\"") &&
+	CHECK((cmd("policy sessions") == 0 && strstr(out, "UDP out open 10.10.0.1:5000 -> 10.10.0.2:27015 (games.example) quake \"Games\"") &&
 	       strstr(out, "sent 10 received 4")) || (fprintf(stderr, "%s", out), 0));
+	/* filters, one in full, clear: a second connection to look for */
+	handshake(41020, 21);
+	CHECK(cmd("policy sessions") == 0 && strstr(out, "sessions: 2 of 128"));
+	CHECK(cmd("policy sessions proto=udp") == 0 && strstr(out, "(1 match, 1 shown)") && strstr(out, "UDP out") &&
+	      !strstr(out, "TCP in"));
+	CHECK(cmd("policy sessions dir=in program=ftp*") == 0 && strstr(out, "TCP in") && !strstr(out, "UDP out"));
+	CHECK(cmd("policy sessions host=*.example port=27015 state=open") == 0 && strstr(out, "(1 match") &&
+	      strstr(out, "UDP out"));
+	CHECK(cmd("policy sessions address=10.10.0.0/24 sort=bytes limit=1") == 0 && strstr(out, "(2 match, 1 shown)") &&
+	      strstr(out, "UDP out"));     /* the UDP one has the bytes */
+	CHECK(cmd("policy sessions app=ftp zone=Other rule=FTP") == 0 && strstr(out, "(1 match"));
+	CHECK(cmd("policy sessions address=192.0.2.0/24") == 0 && strstr(out, "(0 match, 0 shown)"));
+	CHECK(cmd("policy sessions proto=icmp") < 0 && cmd("policy sessions sort=size") < 0 &&
+	      cmd("policy sessions limit=0") < 0 && cmd("policy sessions interim=60 proto=tcp") < 0 &&
+	      cmd("policy sessions clear") < 0 && cmd("policy sessions clear bogus") < 0 && cmd("policy sessions 99999") < 0 &&
+	      cmd("policy sessions clear 99999") < 0);
+	{
+		/* the TCP one in full, then cleared: a reset and an end that says so */
+		char id[16], *h;
+		CHECK(cmd("policy sessions proto=tcp") == 0 && (h = strstr(out, "\n#")) != NULL);
+		rt_snprintf(id, sizeof(id), "%lu", strtoul(h + 2, NULL, 10));
+		{
+			char line[48];
+			rt_snprintf(line, sizeof(line), "policy sessions %s", id);
+			CHECK((cmd(line) == 0 && strstr(out, "TCP established: flags sent SA, received SA; SYNs 1/1, ACKs 0/1") &&
+			       strstr(out, "interface tun0")) || (fprintf(stderr, "%s", out), 0));
+			rt_snprintf(line, sizeof(line), "policy sessions clear %s", id);
+			drain();
+			CHECK(cmd(line) == 0 && strstr(out, "1 session cleared"));
+		}
+		CHECK(sent(RT_IPPROTO_TCP, F_RST) == 1);
+		CHECK(cmd("policy log 2") == 0 && strstr(out, "end cleared"));
+	}
+	CHECK(cmd("policy sessions") == 0 && strstr(out, "sessions: 1 of 128"));
+	/* the other side's name, from the hosts file (or the DNS cache) */
+	CHECK((cmd("policy log") == 0 && strstr(out, "-> 10.10.0.2:27015 (games.example)") &&
+	       strstr(out, "#") && strstr(out, " start")) || (fprintf(stderr, "%s", out), 0));
 	/* a long one says how far it has got; a quiet one ages out */
 	cmd("policy log clear");
 	{
@@ -840,7 +892,7 @@ static void test_export(void)
 	CHECK(cmd("policy log") == 0 && strstr(out, "allow in \"Ping\" - ICMP 10.10.0.2:0 -> 10.10.0.1:0 tun0"));
 	/* the file there went to .1 first */
 	CHECK(file_has("build/host/t_policy_log.txt.1", "old\n"));
-	CHECK(file_has(lp, " event=allow action=allow dir=in rule=\"Ping\" app=ping family=ipv4 proto=ICMP src=10.10.0.2 "
+	CHECK(file_has(lp, " event=allow action=allow fw_action=permit dir=in rule=\"Ping\" app=ping family=ipv4 proto=ICMP src=10.10.0.2 "
 	                   "dst=10.10.0.1 src_zone=Lab dst_zone=Amiga if=tun0 program=- count=1\n"));
 	CHECK(!file_has(lp, "old"));
 	/* a rule's own log= comes first */
@@ -853,10 +905,11 @@ static void test_export(void)
 	CHECK(cmd("policy ipv4 in allow name=Ping proto=icmp") == 0);
 	pings(1);
 	CHECK(cmd("policy log") == 0 && strstr(out, "empty"));
-	/* by size: 4 KB is about 30 lines; the oldest copy goes past keep=2 */
+	/* by size: 4 KB is about 17 lines, so 24 rotate once: the file
+	 * before becomes .1, the old one .2 */
 	CHECK(cmd("policy ipv4 in default deny") == 0 && cmd("policy flush") == 0);
 	CHECK(cmd("policy ipv4 in default deny") == 0);
-	pings(40);
+	pings(24);
 	CHECK(file_has("build/host/t_policy_log.txt.2", "old\n"));
 	CHECK(file_has("build/host/t_policy_log.txt.1", "rule=\"Ping\""));
 	CHECK(file_has(lp, "action=deny dir=in rule=\"default\""));
@@ -875,7 +928,7 @@ static void test_export(void)
 		rt_api_close(&ctx, fd);
 		rt_host_advance_clock(11000);
 		poll_stack();
-		CHECK(file_has(lp, " event=deny action=deny dir=out rule=\"Web\" app=web family=ipv4 proto=TCP src=- dst=10.10.0.2 dport=80 "));
+		CHECK(file_has(lp, " event=deny action=deny fw_action=deny dir=out rule=\"Web\" app=web family=ipv4 proto=TCP src=- dst=10.10.0.2 dport=80 "));
 	}
 	CHECK(cmd("policy logfile off") == 0 && cmd("policy") == 0 && !strstr(out, "log file"));
 	/* syslog: RFC 5424, key=value; local3 notice = 19 * 8 + 5 */
@@ -884,7 +937,7 @@ static void test_export(void)
 	drain();
 	pings(2);
 	CHECK(udp_to(5140, msg, sizeof(msg)));
-	CHECK(!strncmp(msg, "<157>1 ", 7) && strstr(msg, " Riptide - deny - event=deny action=deny dir=in rule=\"default\" "
+	CHECK(!strncmp(msg, "<157>1 ", 7) && strstr(msg, " Riptide - deny - event=deny action=deny fw_action=deny dir=in rule=\"default\" "
 	                                                "app=ping family=ipv4 proto=ICMP src=10.10.0.2 dst=10.10.0.1 "
 	                                                "src_zone=Lab dst_zone=Amiga if=tun0 program=- count=1"));
 	CHECK(cmd("policy syslog 10.10.0.2") == 0 && cmd("policy") == 0 && strstr(out, "port 514, facility local0"));

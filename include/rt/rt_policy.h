@@ -94,6 +94,7 @@ int  rt_policy_closed(int v6, const struct rt_netif *nif, u8 proto, const rt_in6
 #define RT_SESS_CLOSED     4    /* UDP: its socket was closed */
 #define RT_SESS_TIMEOUT    5    /* TCP: the other side stopped answering */
 #define RT_SESS_POLICY     6    /* the policy changed and no longer allows it */
+#define RT_SESS_CLEARED    7    /* ended by hand: policy sessions clear */
 int  rt_policy_sess_open(const void *key, int proto, int dir, const char *prog, const rt_in6_addr *laddr, u16 lport,
                          const rt_in6_addr *raddr, u16 rport, const struct rt_netif *nif);
 void rt_policy_sess_close(const void *key, int why);                 /* TCP */
@@ -101,8 +102,15 @@ void rt_policy_sess_udp(const void *so, int dir, const rt_in6_addr *laddr, u16 l
                         u16 rport, u32 len, const struct rt_netif *nif, const char *prog);
 void rt_policy_sess_gone(const void *so);                             /* a UDP socket closed */
 /* TCP's counters for a session: bytes sent, received, segments sent, received (tcp_main.c) */
-void rt_tcp_sess_counts(const void *tp, u32 c[4]);
-void rt_tcp_sess_abort(const void *tp);       /* reset it: the policy no longer allows it */
+struct rt_tcp_sess_info {
+	u32 bytes_out, bytes_in, segs_out, segs_in, rtt_us, retrans, acks_out, acks_in;
+	u16 syns_out, syns_in;
+	u8  flags_out, flags_in;      /* TCP flags seen, or'ed */
+	const char *state;            /* "established", "fin-wait-1", ... */
+};
+void rt_tcp_sess_counts(const void *tp, struct rt_tcp_sess_info *i);
+int  rt_dns_cached_name(const rt_in6_addr *a, char *name, u32 len);   /* hosts file or DNS cache; 0 found */
+void rt_tcp_sess_abort(const void *tp, int why);   /* reset it (RT_SESS_POLICY, _CLEARED) */
 
 int  rt_policy_command(int argc, char **argv, char *out, u32 outlen);
 int  rt_zone_command(int argc, char **argv, char *out, u32 outlen);

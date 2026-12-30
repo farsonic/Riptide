@@ -387,6 +387,14 @@ static struct tcp_sock *tcp_create_child(struct tcp_sock *lp, struct tcp_request
 	if (tp->rx_opt.tstamp_ok)
 		tp->advmss -= TCPOLEN_TSTAMP_ALIGNED;
 	tp->total_retrans = req->num_retrans;
+	/* the handshake so far, which the request saw: the peer's SYN, our
+	 * SYN-ACK (and its retries) and the ACK that ends it */
+	tp->flags_in = TCPHDR_SYN | TCPHDR_ACK;
+	tp->flags_out = TCPHDR_SYN | TCPHDR_ACK;
+	tp->syns_in = 1;
+	tp->syns_out = (u16)(1 + req->num_retrans);
+	tp->acks_in = 1;
+	tp->segs_in = 1;                /* the SYN, as Linux tcp_create_openreq_child */
 	/* SYN-ACK RTT sample (Linux tcp_synack_rtt_meas) */
 	tcp_mstamp_refresh();
 	if (!req->num_retrans && req->snt_synack_us) {

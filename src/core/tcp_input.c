@@ -2284,6 +2284,11 @@ process:
 	tp->segs_in++;
 	if (b->len > cb->hdr_len)
 		tp->data_segs_in++;
+	tp->flags_in |= cb->tcp_flags;
+	if (cb->tcp_flags & TCPHDR_SYN)
+		tp->syns_in++;
+	else if ((cb->tcp_flags & TCPHDR_ACK) && !(cb->tcp_flags & (TCPHDR_FIN | TCPHDR_RST)) && b->len <= cb->hdr_len)
+		tp->acks_in++;
 	if (tp->state == RT_TCPS_ESTABLISHED) {
 		tcp_rcv_established(tp, b);
 		goto out;
@@ -2448,6 +2453,7 @@ int rt_tcp_run_input(struct rt_netif *nif, struct rt_buf *b)
 	rt_tcpstat.TCPHPHits++;
 	tp->segs_in++;
 	tp->data_segs_in++;
+	tp->flags_in |= TCPHDR_ACK;
 	b->netif = nif;
 	/* the control block is as rt_buf_alloc() cleared it: nothing between
 	 * the driver and here writes it */
