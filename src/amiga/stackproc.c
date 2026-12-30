@@ -8,6 +8,31 @@
 #include "amiga_defaults.h"
 #include "rt/rt_capture.h"
 #include "rt/rt_sysctl.h"
+#include "rt/rt_rexx.h"
+
+/* ---- ARexx (include/rt/rt_rexx.h). The RexxMsg layout is ARexx's own
+ * (rexx/storage.h), written out so both compilers build it the same. A
+ * message on the RIPTIDE port is ARexx's when its node is named "REXX". */
+struct rt_rexxmsg {
+	struct Message rm_Node;
+	APTR   rm_TaskBlock;
+	APTR   rm_LibBase;
+	LONG   rm_Action;
+	LONG   rm_Result1;
+	LONG   rm_Result2;
+	STRPTR rm_Args[16];
+	/* (rm_PassPort and the rest are ARexx's, not touched here) */
+};
+#define RT_RXCODEMASK  0xff000000UL
+#define RT_RXCOMM      0x01000000UL
+#define RT_RXFF_RESULT 0x00020000UL
+#if defined(__VBCC__)
+struct RxsLib *RexxSysBase;
+#else
+struct Library *RexxSysBase;
+#endif
+static char *rexx_out;
+#define REXX_OUTLEN 24576
 
 #define DEFAULT_CONFIG "ENV:Riptide/riptide.conf"
 #define DEFAULT_HOSTS  "ENV:Riptide/hosts"
@@ -717,6 +742,73 @@ static u32 read_tables(const char *list, char *out, u32 olen, ULONG *flags)
 	return used;
 }
 
+static int is_rexx(struct Message *m)
+{
+	const char *n = m->mn_Node.ln_Name;
+	return n && n[0] == 'R' && n[1] == 'E' && n[2] == 'X' && n[3] == 'X' && n[4] == 0;
+}
+
+/* an ARexx command: answered here, never run as a program or script */
+static void handle_rexx(struct rt_rexxmsg *rm)
+{
+	char line[RT_REXX_MAXCMD + 1];
+	int rc = RT_REXX_RC_ERROR, act, r;
+	u32 n;
+
+	rm->rm_Result1 = RT_REXX_RC_ERROR;
+	rm->rm_Result2 = 0;
+	if ((rm->rm_Action & RT_RXCODEMASK) != RT_RXCOMM)
+		return;
+	if (!rexx_out)
+		rexx_out = rt_malloc(REXX_OUTLEN);
+	if (!RexxSysBase)
+#if defined(__VBCC__)
+		RexxSysBase = (struct RxsLib *)OpenLibrary((CONST_STRPTR)"rexxsyslib.library", 36);
+#else
+		RexxSysBase = OpenLibrary((CONST_STRPTR)"rexxsyslib.library", 36);
+#endif
+	if (!rexx_out || !RexxSysBase)
+		return;
+	rt_lock();
+	act = rt_rexx_parse((const char *)rm->rm_Args[0], line, sizeof(line), rexx_out, REXX_OUTLEN, &rc);
+	switch (act) {
+	case RT_REXXA_STATUS:
+		rt_unlock();
+		amiga_status_text(rexx_out, REXX_OUTLEN);
+		rt_lock();
+		rc = RT_REXX_RC_OK;
+		break;
+	case RT_REXXA_QUIT:
+		rt_unlock();
+		rc = try_quit(rexx_out, REXX_OUTLEN) == 0 ? RT_REXX_RC_OK : RT_REXX_RC_WARN;
+		rt_lock();
+		break;
+	case RT_REXXA_RESTART:
+		rt_unlock();
+		r = amiga_stack_restart(line, rexx_out, REXX_OUTLEN);
+		amiga_log_flush();
+		rt_lock();
+		rc = r < 0 ? RT_REXX_RC_ERROR : RT_REXX_RC_OK;
+		break;
+	case RT_REXXA_LINE:
+		r = rt_ctl_command(line, rexx_out, REXX_OUTLEN, amiga_config_unknown);
+		rc = r < 0 ? RT_REXX_RC_ERROR : RT_REXX_RC_OK;
+		break;
+	}
+	rt_rexx_finish(rc, rexx_out);
+	rt_unlock();
+	if (act == RT_REXXA_LINE)
+		amiga_log_flush();
+	/* one line end less, so SAY RESULT prints it as it is */
+	n = (u32)strlen(rexx_out);
+	if (n && rexx_out[n - 1] == '\n')
+		rexx_out[--n] = 0;
+	rm->rm_Result1 = rc;
+	/* ARexx's rule: a RESULT string only on success, when asked for */
+	if (rc == RT_REXX_RC_OK && (rm->rm_Action & RT_RXFF_RESULT))
+		rm->rm_Result2 = (LONG)CreateArgstring((CONST_STRPTR)rexx_out, n);
+}
+
 static void handle_port(void)
 {
 	struct RiptideMsg *m;
@@ -725,6 +817,11 @@ static void handle_port(void)
 	int r;
 
 	while ((m = (struct RiptideMsg *)GetMsg(pub_port)) != NULL) {
+		if (is_rexx(&m->msg)) {
+			handle_rexx((struct rt_rexxmsg *)m);
+			ReplyMsg(&m->msg);
+			continue;
+		}
 		if (m->msg.mn_Length < RIPTIDE_MSG_V1_SIZE) {
 			ReplyMsg(&m->msg);
 			continue;
@@ -1099,7 +1196,10 @@ void amiga_stack_stop(void)
 		RemPort(pub_port);
 		Permit();
 		while ((m = (struct RiptideMsg *)GetMsg(pub_port)) != NULL) {
-			if (m->msg.mn_Length >= RIPTIDE_MSG_V1_SIZE) {
+			if (is_rexx(&m->msg)) {
+				((struct rt_rexxmsg *)m)->rm_Result1 = 20;
+				((struct rt_rexxmsg *)m)->rm_Result2 = 0;
+			} else if (m->msg.mn_Length >= RIPTIDE_MSG_V1_SIZE) {
 				m->result = RT_ESHUTDOWN;
 				rt_strlcpy(m->text, "Riptide is shutting down.\n", sizeof(m->text));
 				if (m->msg.mn_Length >= sizeof(*m)) {
@@ -1115,6 +1215,14 @@ void amiga_stack_stop(void)
 		}
 		DeleteMsgPort(pub_port);
 		pub_port = NULL;
+	}
+	if (rexx_out) {
+		rt_free(rexx_out);
+		rexx_out = NULL;
+	}
+	if (RexxSysBase) {
+		CloseLibrary((struct Library *)RexxSysBase);
+		RexxSysBase = NULL;
 	}
 	rt_lock();
 	rt_capture_shutdown();     /* saves to its file= first */

@@ -219,6 +219,7 @@
     (P_DEL (tackon #old-doc "README.md"))
     (P_DEL (tackon #old-doc "LICENSE"))
     (P_DEL (tackon #old-doc "riptide-uaenet.conf"))
+    (P_DEL (tackon #old-doc "Riptide.rexx"))
     (P_DEL (tackon #old-doc "ReadMe"))
     (if (= (exists #old-doc (noreq)) 2) (delete #old-doc (infos) (optional "nofail")))
   ))

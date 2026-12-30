@@ -1086,6 +1086,7 @@ interface NAME delete              # at run time: close the driver, drop the int
 interface NAME|all resetstats      # zero the interface and driver counters (ip link resetstats)
 user NAME [uid=N] [gid=N] [home=DIR] [realname=TEXT]
 compat aliases on|off              # publish the compat alias library (default on)
+arexx on|readonly|off              # what ARexx scripts may do (default readonly, see "ARexx")
 loglevel N
 ```
 
@@ -2698,6 +2699,67 @@ cannot hang the stack. Only `interface` lines take a moment while the
 driver opens. Messages still queued at shutdown are replied with
 `ESHUTDOWN`. Version 1 messages (`mn_Length` without the reply buffer
 fields, as sent by Riptide 0.9) are still understood.
+
+### ARexx
+
+0.43: the same `RIPTIDE` port takes ARexx commands, so a script can ask
+the stack how it is, wait for it to come online, or (if you let it) change
+settings. RexxMast must be running; it is on a standard Workbench.
+
+```rexx
+/* online.rexx: wait for a route off this network, then fetch mail */
+OPTIONS RESULTS
+ADDRESS RIPTIDE
+DO 30
+  ONLINE
+  IF RESULT = 1 THEN LEAVE
+  ADDRESS COMMAND 'Wait 2'
+END
+GETADDRESS
+SAY 'Online as' RESULT
+```
+
+A fuller example is `Docs/Riptide.rexx` in the package (`rx Riptide.rexx
+sessions`).
+
+| Command | RESULT |
+|---|---|
+| `VERSION` | `Riptide 0.43 (date)` |
+| `STATUS` | the text `Riptide STATUS` prints |
+| `ONLINE` | `1` when there is a route off the local network (IPv4 default route or a global IPv6 address), else `0` |
+| `GETHOSTNAME` | the host name |
+| `GETADDRESS [IF] [IPV6]` | the first up interface's IPv4 address, or IF's; with `IPV6` its first global IPv6 address. RC 5 and an empty RESULT when there is none yet, RC 10 for an unknown interface |
+| `AREXX` | what ARexx may do here: `on`, `readonly` or `off` |
+| `LASTERROR` | why the last command that gave RC 10 failed (ARexx sets no RESULT with an error) |
+| `HELP` | this list |
+| anything else | a `Riptide` command or `riptide.conf` line, as `Riptide` itself sends it: `POLICY SESSIONS proto=tcp`, `SYSCTL net.inet.tcp.cc`, `NTP STATUS`. RESULT is its answer text |
+
+The first word may be in any case; the rest goes on as written. RC is 0,
+5 (a warning) or 10 (refused or failed). A command is at most 512
+characters and must not hold control characters (so a script can't slip
+a second line in); longer ones are refused, not cut.
+
+**What scripts may do.** The `arexx` keyword sets it, in `riptide.conf` or
+with `Riptide AREXX ON` in a Shell. ARexx itself can read the setting
+but never change it.
+
+| `arexx` | |
+|---|---|
+| `readonly` (default) | `STATUS`, `VERSION`, `ONLINE`, `GETHOSTNAME`, `GETADDRESS`, `AREXX`, `LASTERROR`, `HELP`, and these queries: `POLICY` (bare, `STATUS`, `LOG [N]`, `SESSIONS` with filters but not `clear`, `TEST`, `APPS`), `NTP`/`DNS`/`MDNS` (bare or `STATUS`), `TIMEZONE`, `BACKGROUND` and `ZONE` (bare), `CAPTURE STATUS`, `PROFILE SHOW`, `DEBUG STATUS|SHOW|CATEGORIES` and `SYSCTL NAME` (no `=`). Everything else gets RC 10 with "refused: ARexx is read only" |
+| `on` | everything `Riptide` can do, including `POLICY OFF`, `IFCONFIG`, `ROUTE`, `QUIT` and `RESTART [file]` |
+| `off` | every ARexx message gets RC 10 ("ARexx is off") |
+
+**Why it's safe.** The port is an Exec message port, so only programs
+running on the same Amiga can reach it. No packet from the network ever
+becomes an ARexx command, and Riptide never runs a program, a script or a
+Shell for ARexx: it only answers. A program on the Amiga could already
+run `Riptide POLICY OFF` or send the same `RiptideMsg`, so `arexx on`
+adds no way in that wasn't there. The default is still `readonly`
+because some programs do pass network text to ARexx scripts (IRC
+clients, mail filters, web browsers with ARexx menus). A careless script
+there, with `arexx on`, could be talked into turning the firewall off.
+In read-only mode the worst such a script can do is read your address.
+Turn ARexx `off` if you don't use it.
 
 ## Happy Eyeballs
 

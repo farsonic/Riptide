@@ -15,5 +15,6 @@
 #include "gen/timer_calls.h"
 #include "gen/locale_calls.h"
 #include "gen/battclock_calls.h"
+#include "gen/rexxsyslib_calls.h"
 
 #endif

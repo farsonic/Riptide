@@ -1041,6 +1041,62 @@ downloads in one line:
 Inside it, the usual commands: `ls`, `cd`, `get`, `put`, `mget`, `mput`,
 `binary`, `passive`, `help`, `bye`.
 
+# ARexx
+
+Riptide has an ARexx port, also called `RIPTIDE`. It's handy for the
+little jobs you'd otherwise do by hand: wait until the network is up
+before fetching mail, show your address in a script, or check whether
+the firewall's on. RexxMast has to be running, and it is on a standard
+Workbench.
+
+```rexx
+/* wait for the network, then say where we are */
+OPTIONS RESULTS
+ADDRESS RIPTIDE
+DO 30
+  ONLINE
+  IF RESULT = 1 THEN LEAVE
+  ADDRESS COMMAND 'Wait 2'
+END
+GETADDRESS
+SAY 'Online as' RESULT
+```
+
+There's a longer example in `Docs/Riptide.rexx`. Run it with `rx
+Riptide.rexx`, or `rx Riptide.rexx sessions` to see the session table
+as well.
+
+The commands of its own are `VERSION`, `STATUS`, `ONLINE`,
+`GETHOSTNAME`, `GETADDRESS [IF] [IPV6]`, `AREXX` (what scripts may do),
+`LASTERROR` (why the last one failed) and `HELP`. Anything else goes to
+the stack as the `Riptide` command would send it, so `POLICY SESSIONS
+proto=tcp` or `SYSCTL net.inet.tcp.cc` work too. The answer lands in
+`RESULT` as long as you've said `OPTIONS RESULTS`.
+
+## Keeping it safe
+
+ARexx only works inside your Amiga. It's an Exec message port, so
+nothing on the network can talk to it, and Riptide never starts a
+program or a script because of it. All it does is answer.
+
+Some programs do hand text from the network to ARexx, though: IRC
+clients, mail filters, a browser's ARexx menu. A badly written script
+there could be fooled into sending Riptide something you didn't mean.
+So out of the box ARexx can only *ask*: status, addresses and the
+firewall's tables. Anything that changes a setting comes back with RC 10
+and "refused: ARexx is read only".
+
+If you want scripts to change things (turn the firewall off for a game,
+add a route, restart the network), put this in `riptide.conf`, or type
+`Riptide AREXX ON` in a Shell:
+
+```
+arexx on
+```
+
+`arexx off` turns the port off for ARexx altogether. ARexx can read
+this setting but can't change it. That has to come from you.
+
 # When things go wrong
 
 ## First checks

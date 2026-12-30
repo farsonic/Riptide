@@ -12,7 +12,7 @@
 #   C/                       Riptide, rtcheck, the network tools, ftpd-test
 #   Docs/(.info)             Riptide.guide (the guide book, from docs/GUIDE.md),
 #                            AMIGA.md, COMPARISON.md, README.md, LICENSE,
-#                            riptide-uaenet.conf (each with an icon)
+#                            riptide-uaenet.conf, Riptide.rexx (each with an icon)
 #   SDK/                     sdk/ (headers and FD file for riptide.library)
 #   Host/                    speedtest_mock.py: a test server for speedtest,
 #                            run on a PC or Mac (Python 3), and its ReadMe
@@ -90,7 +90,7 @@ fi
 
 # documentation
 cp "$top/docs/AMIGA.md" "$top/docs/COMPARISON.md" "$top/README.md" "$top/LICENSE" \
-   "$top/examples/riptide-uaenet.conf" "$pkg/Docs/"
+   "$top/examples/riptide-uaenet.conf" "$top/examples/Riptide.rexx" "$pkg/Docs/"
 $PYTHON -I "$top/tools/md2guide.py" "$top/docs/GUIDE.md" "$pkg/Docs/Riptide.guide"
 cp -R "$top/sdk/." "$pkg/SDK/"
 
@@ -130,7 +130,7 @@ $mkicon project "$pkg/ReadMe.info" --image doc --tool SYS:Utilities/MultiView --
 $mkicon drawer  "$pkg/Docs.info" --image docs --window 80,60,420,150 --pos 230,10
 $mkicon tool    "$pkg/RiptidePrefs.info" --image prefs --stack 16384 --pos 310,10
 x=10 y=8
-for f in Riptide.guide AMIGA.md COMPARISON.md README.md LICENSE riptide-uaenet.conf; do
+for f in Riptide.guide AMIGA.md COMPARISON.md README.md LICENSE riptide-uaenet.conf Riptide.rexx; do
 	$mkicon project "$pkg/Docs/$f.info" --image doc --tool SYS:Utilities/MultiView --pos $x,$y
 	x=$((x + 130))
 	[ $x -gt 300 ] && x=10 y=$((y + 45))

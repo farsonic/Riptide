@@ -6,6 +6,7 @@
  * rt_config_line() is called with the stack lock held (it changes
  * interfaces, routes and the resolver configuration).
  */
+#include "rt/rt_rexx.h"
 #include "sock_internal.h"
 #include "ip6_internal.h"
 #include "rt/rt_policy.h"
@@ -1137,6 +1138,8 @@ static int cfg_dispatch(int argc, char **argv, char *err, u32 errlen,
 		return rt_policy_command(argc, argv, err, errlen);
 	if (!strcmp(k, "zone"))
 		return rt_zone_command(argc, argv, err, errlen);
+	if (!strcmp(k, "arexx"))
+		return rt_rexx_command(argc, argv, err, errlen);
 	if (!strcmp(k, "happy_eyeballs") || !strcmp(k, "happyeyeballs"))
 		return rt_he_command(argc, argv, err, errlen);
 	if (!strcmp(k, "ntp"))
@@ -1262,6 +1265,7 @@ void rt_config_reset(void)
 	rt_ip4_auto_enable = 1;
 	rt_qos_reset();
 	rt_policy_reset();
+	rt_rexx_reset();
 	rt_netsvc_reset();
 	rt_arch_reset();
 }

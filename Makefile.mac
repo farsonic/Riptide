@@ -88,7 +88,7 @@ APP_OBJ := $(APP)/mac/app/crt0.o $(APP)/mac/app/ostraps.o $(APP)/gen/toolbox_glu
            $(APP)/mac/prefs/driver_mac.o \
            $(patsubst %,$(APP)/amiga/prefs/%.o,$(PREFS_AMIGA)) $(APP)/amiga/prefs/mui_thunks.o \
            $(APP)/core/printf.o $(APP)/core/inet6_text.o $(APP)/amiga/libc.o
-GEN_H   := $(patsubst %,$(GEN)/%_calls.h,exec dos timer locale battclock intuition graphics gadtools icon) \
+GEN_H   := $(patsubst %,$(GEN)/%_calls.h,exec dos timer locale battclock rexxsyslib intuition graphics gadtools icon) \
            $(GEN)/muimaster_calls.h $(GEN)/openurl_calls.h $(GEN)/bsdsocket_calls.h $(GEN)/riptide_calls.h \
            $(GEN)/usergroup_calls.h $(GEN)/toolbox_gen.h
 APP_HDRS := $(wildcard include/rt/*.h src/amiga/*.h src/amiga/os/*.h src/amiga/prefs/*.h src/amiga/cmd/*.h \

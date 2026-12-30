@@ -113,6 +113,10 @@
 @lib battclock BattClockBase resource=1
 18  void WriteBattClock(ULONG time d0)
 
+# the ARexx port's answers (opened when the first ARexx message comes)
+@lib rexxsyslib RexxSysBase basetype=Library
+126 UBYTE* CreateArgstring(CONST_STRPTR string a0, ULONG length d0)
+
 # RiptidePrefs (GadTools GUI)
 @lib intuition IntuitionBase basetype=IntuitionBase
 72  void CloseWindow(struct Window* window a0)

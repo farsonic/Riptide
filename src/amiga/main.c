@@ -45,6 +45,7 @@ static const char help_text[] =
 	"Riptide POLICY [STATUS|LOG [N|CLEAR]|ZERO|TEST...|ON|OFF|FLUSH|rule]\n"
 	"                                           the security policy (host firewall)\n"
 	"Riptide ZONE NAME IF[,IF...]               a zone for policy rules\n"
+	"Riptide AREXX [ON|READONLY|OFF]            what ARexx scripts may do (ADDRESS RIPTIDE)\n"
 	"Riptide CAPTURE start|status|stop|save|clear [...]   packet capture to pcap\n"
 	"Riptide PROFILE start|show|stop|reset      where the CPU time goes\n"
 	"Riptide DEBUG [category,...|SHOW|DUMP f|NONE]  debug log\n"
@@ -152,7 +153,7 @@ static int send_verb(const char *verb, const char *first, char **more)
 static int raw_verb(void)
 {
 	static const char *const verbs[] = { "ntp", "mdns", "dns", "timezone", "background", "capture", "policy",
-	                                     "zone" };
+	                                     "zone", "arexx" };
 	const char *a = (const char *)GetArgStr();
 	char line[256];
 	u32 n, i, o;
@@ -212,7 +213,8 @@ static int riptide_main(void)
 	 * (ReadArgs takes a STATUS word for the STATUS switch) */
 	if (more && (!rt_strcasecmp(more[0], "ntp") || !rt_strcasecmp(more[0], "mdns") ||
 	             !rt_strcasecmp(more[0], "timezone") || !rt_strcasecmp(more[0], "background") ||
-	             !rt_strcasecmp(more[0], "policy") || !rt_strcasecmp(more[0], "zone"))) {
+	             !rt_strcasecmp(more[0], "policy") || !rt_strcasecmp(more[0], "zone") ||
+	             !rt_strcasecmp(more[0], "arexx"))) {
 		char verb[12];
 		u32 i;
 		for (i = 0; more[0][i] && i + 1 < sizeof(verb); i++)

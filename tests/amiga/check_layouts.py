@@ -619,7 +619,7 @@ def main():
                          os.path.join(ROOT, 'sdk/fd/bsdsocket_lib.fd'))
         t = os.path.join(ROOT, 'src/amiga/os/os_lvos.txt')
         for lib, fdn in (('exec', 'exec_lib.fd'), ('dos', 'dos_lib.fd'), ('timer', 'timer_lib.fd'),
-                         ('locale', 'locale_lib.fd'), ('battclock', 'battclock_lib.fd'),
+                         ('locale', 'locale_lib.fd'), ('battclock', 'battclock_lib.fd'), ('rexxsyslib', 'rexxsyslib_lib.fd'),
                          ('intuition', 'intuition_lib.fd'), ('gadtools', 'gadtools_lib.fd'),
                          ('graphics', 'graphics_lib.fd'), ('icon', 'icon_lib.fd')):
             ok &= check_lvos(t, lib, os.path.join(ndk, 'FD', fdn))
