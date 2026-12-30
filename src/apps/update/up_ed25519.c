@@ -78,6 +78,19 @@ static void fe_sub(fe r, const fe a, const fe b)
 		r[i] = a[i] - b[i];
 }
 
+/* the 31 limbs of a product back to 16: 2^256 = 38 (mod p) */
+static void fe_fold(fe r, s64 t[31])
+{
+	int i;
+
+	for (i = 0; i < 15; i++)
+		t[i] += 38 * t[i + 16];
+	for (i = 0; i < 16; i++)
+		r[i] = t[i];
+	fe_carry(r);
+	fe_carry(r);
+}
+
 static void fe_mul(fe r, const fe a, const fe b)
 {
 	s64 t[31];
@@ -92,17 +105,23 @@ static void fe_mul(fe r, const fe a, const fe b)
 		for (j = 0; j < 16; j++)
 			t[i + j] += (s64)ai * (s32)b[j];
 	}
-	for (i = 0; i < 15; i++)
-		t[i] += 38 * t[i + 16];
-	for (i = 0; i < 16; i++)
-		r[i] = t[i];
-	fe_carry(r);
-	fe_carry(r);
+	fe_fold(r, t);
 }
 
+/* a^2: each cross product once, doubled (136 products, not 256) */
 static void fe_sq(fe r, const fe a)
 {
-	fe_mul(r, a, a);
+	s64 t[31];
+	int i, j;
+
+	memset(t, 0, sizeof(t));
+	for (i = 0; i < 16; i++) {
+		s32 ai = (s32)a[i], a2 = 2 * ai;
+		t[2 * i] += (s64)ai * ai;
+		for (j = i + 1; j < 16; j++)
+			t[i + j] += (s64)a2 * (s32)a[j];
+	}
+	fe_fold(r, t);
 }
 
 /* a^(2^255 - 21) = 1/a */
@@ -234,6 +253,30 @@ static void pt_add(struct pt *r, const struct pt *p, const struct pt *q)
 	fe_mul(r->z, f, g);
 }
 
+/* 2P, dbl-2008-hwcd for a = -1: 4 squarings and 4 products, not 9 */
+static void pt_dbl(struct pt *r, const struct pt *p)
+{
+	static fe a, b, c, e, f, g, h, t;
+
+	fe_sq(a, p->x);
+	fe_sq(b, p->y);
+	fe_sq(c, p->z);
+	fe_add(c, c, c);
+	fe_add(t, p->x, p->y);
+	fe_sq(e, t);
+	fe_sub(e, e, a);
+	fe_sub(e, e, b);                         /* E = (X+Y)^2 - A - B */
+	fe_sub(g, b, a);                         /* G = -A + B */
+	fe_sub(f, g, c);                         /* F = G - C */
+	fe_set(t, 0);
+	fe_sub(h, t, a);
+	fe_sub(h, h, b);                         /* H = -A - B */
+	fe_mul(r->x, e, f);
+	fe_mul(r->y, g, h);
+	fe_mul(r->t, e, h);
+	fe_mul(r->z, f, g);
+}
+
 static void pt_zero(struct pt *r)
 {
 	fe_set(r->x, 0);
@@ -242,19 +285,26 @@ static void pt_zero(struct pt *r)
 	fe_set(r->t, 0);
 }
 
-/* [s]P, s 32 bytes little-endian */
-static void pt_mul(struct pt *r, const struct pt *p, const u8 s[32])
+/* [s]P + [k]Q in one pass (Shamir's trick): 256 doublings and about 192
+ * additions. Not constant time, and needn't be: everything is public. */
+static void pt_mul2(struct pt *r, const struct pt *p, const u8 s[32], const struct pt *q, const u8 k[32])
 {
-	static struct pt q;
+	static struct pt acc, pq;
 	int i;
 
-	pt_zero(&q);
+	pt_add(&pq, p, q);
+	pt_zero(&acc);
 	for (i = 255; i >= 0; i--) {
-		pt_add(&q, &q, &q);
-		if ((s[i >> 3] >> (i & 7)) & 1)
-			pt_add(&q, &q, p);
+		int bs = (s[i >> 3] >> (i & 7)) & 1, bk = (k[i >> 3] >> (i & 7)) & 1;
+		pt_dbl(&acc, &acc);
+		if (bs && bk)
+			pt_add(&acc, &acc, &pq);
+		else if (bs)
+			pt_add(&acc, &acc, p);
+		else if (bk)
+			pt_add(&acc, &acc, q);
 	}
-	*r = q;
+	*r = acc;
 }
 
 /* RFC 8032 5.1.3; -1 when it is not a point */
@@ -380,7 +430,7 @@ static int below_l(const u8 s[32])
 int up_ed25519_verify(const u8 sig[64], const void *msg, u32 len, const u8 pk[32])
 {
 	static struct up_sha512 h;
-	static struct pt a, b, sb, ha;
+	static struct pt a, b, sb;
 	static fe z;
 	u8 dig[64], k[32], chk[32];
 
@@ -399,9 +449,7 @@ int up_ed25519_verify(const u8 sig[64], const void *msg, u32 len, const u8 pk[32
 	fe_set(z, 0);
 	fe_sub(a.x, z, a.x);
 	fe_sub(a.t, z, a.t);
-	pt_mul(&sb, &b, sig + 32);
-	pt_mul(&ha, &a, k);
-	pt_add(&sb, &sb, &ha);
+	pt_mul2(&sb, &b, sig + 32, &a, k);
 	pt_encode(chk, &sb);
 	return memcmp(chk, sig, 32) == 0 ? 0 : -1;
 }
