@@ -91,7 +91,7 @@ processor for the Amiga, running on an emulated Amiga:
 QUILL=/path/to/Quill MUI_DIR=/path/to/MUI tools/mkguide.sh
 ```
 
-`QUILL` is the Quill drawer unpacked from Quill's archive (0.16-test4 or
+`QUILL` is the Quill drawer unpacked from Quill's archive (0.16-test6 or
 later: it needs Quill's ARexx book commands). `tools/quill-amiga.sh` boots
 Kickstart and Workbench 3.1.4 (as in section 4) on a 68040 with 64 MB and
 starts Quill, set to British so new documents are A4. Over ARexx, Quill

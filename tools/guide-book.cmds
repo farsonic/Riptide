@@ -31,7 +31,8 @@ SETPARAGRAPH BEFORE=0 AFTER=0
 NEWSTYLE Footer BASEDON=Normal
 DELETE
 STYLE Normal
-FOOTER FIRSTPAGE @TITLE@ @VERSION@  ·  %p
+; (A4's text is 9026 twips wide: the page number against the right margin)
+FOOTER FIRSTPAGE TABS=R9026 @TITLE@ @VERSION@	%p
 ; the contents
 TOC
 ; the look, last, so it reaches the paragraphs made above: Calibri
