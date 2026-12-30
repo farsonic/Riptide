@@ -886,6 +886,151 @@ policy ipv4 out allow name="Play" program=Quake* app=Games,ping
 
 `Riptide POLICY APPS` lists them all.
 
+## Setting it up, page by page
+
+Here's how I'd set up a firewall from nothing in RiptidePrefs. You can do
+the same with lines in the settings file (each page says which lines
+it writes), but the pages make it hard to get wrong.
+
+**1. Decide what you trust (Zones).** Start here, not with the rules,
+because rules and defaults both lean on zones. Put each network card or
+VLAN you trust in a zone: type a **Name** (`Home`), the **Interfaces**
+(`eth0`, or `eth0,eth0.10` for more than one), choose what comes in by
+default (**Inbound**: As policy, Allow, Deny or Drop) and what it logs,
+then **Add**. Anything you don't put in a zone is in `Other`, so a
+card you plug in later is untrusted until you say otherwise.
+
+![The Zones page, with Home picked](guide-img/prefs-zones.png)
+
+**2. Set the defaults (Policy).** Four cycle gadgets: what happens to
+traffic no rule decides, in and out, IPv4 and IPv6. Out of the box it's
+all allow, and the firewall stays off. My usual is **Inbound: Deny** for
+both, **Outbound: Default (allow)**. Then nothing gets in unless a zone
+or a rule lets it, and your programs work as before. If you'd rather your
+Amiga didn't answer at all from outside, pick **Drop**: deny sends a
+"no" (a TCP reset or an ICMP message) so the other end gives up at once,
+drop says nothing, so it looks like nobody's home.
+
+![The Policy page](guide-img/prefs-policy.png)
+
+**3. Name what you need (Apps).** Only if the built-in apps don't cover
+it. A game or a server on odd ports gets a **Name** and its **Protocols
+and ports**, written like `tcp/27015 udp/27015-27030`. Then rules can
+say `app=Games` and the list stays readable.
+
+![The Apps page with a game's ports](guide-img/prefs-apps.png)
+
+**4. Write the rules (Rules).** **Add...** opens the rule window. Fill
+in only what matters and leave the rest empty, which means "any". For
+"Tracker may not go anywhere" that's a Name, Direction Outbound, the
+Program, and Action Deny. The **»** buttons give you the zones and apps
+you already have, so you don't have to remember the spelling.
+
+![A deny rule for one program](guide-img/prefs-rule-window.png)
+
+Order matters, so put narrow rules above wide ones: "deny Tracker"
+before "allow web". If you get it backwards, the Rules page marks the
+rule that can never match, and adding it puts a warning in the log.
+
+**5. Say where the log goes (Log).** A **Log file** (I use a file on a
+hard disk, not RAM:, so it survives a reboot) with its **File size**
+and how many **Old files** to keep, and a **Syslog server** if you want
+the log on a PC (see [Watching it on a PC](#watching-it-on-a-pc)). Left
+empty, the log stays in memory, where `Riptide POLICY LOG` shows it.
+
+![The Log page with a file and a syslog server](guide-img/prefs-log.png)
+
+**6. Try it before you trust it.** Press **Use** (or **Apply** to keep
+the window open) and then ask Riptide what it would do, without sending
+anything:
+
+```
+1> Riptide POLICY TEST out Tracker 203.0.113.5 80/tcp
+deny by rule "No telemetry"
+1> Riptide POLICY TEST in - 192.0.2.7 21/tcp eth0
+allow by zone Home's inbound default
+```
+
+Then use the Amiga for a day and look at the Report page. Rules with no
+hits, programs turned away that you didn't expect and traffic let in by
+a default are all listed there, and they're usually where the next
+change comes from. When it's right, **Save**.
+
+## Recipes
+
+A few setups I've found useful, as settings-file lines. Each one is a
+whole firewall: put it in, change the names to yours, and it works.
+
+**Home only, nothing in from anywhere else.** The most common one. The
+home network can reach your servers (FTP, a web server, Samba), the
+rest of the world can't, and going out nothing changes:
+
+```
+zone Home eth0 in=allow
+policy ipv4 in default deny
+policy ipv6 in default deny
+```
+
+**Public WiFi or a hotel.** Your Amiga goes quiet on the untrusted
+network, but you can still ping out and browse:
+
+```
+zone Home eth0 in=allow
+zone Public wlan0 in=drop log=denied
+policy ipv4 in default drop
+policy ipv6 in default drop
+```
+
+Here `drop` rather than `deny`, so a port scan gets nothing back at all.
+
+**Only the programs I know.** The strict one: going out, only the
+programs you've named get through, and everything else is turned away
+and logged. Good for finding out what an old program is really doing:
+
+```
+policy ipv4 out allow name="Browsers" program=IBrowse,AWeb*,NetSurf app=web,dns
+policy ipv4 out allow name="Mail" program=YAM,SimpleMail app=mail,dns
+policy ipv4 out allow name="IRC" program=AmIRC,WookieChat app=irc,dns
+policy ipv4 out allow name="Clock" app=ntp,dns
+policy ipv4 out default deny
+```
+
+On IPv6 the same rules again with `ipv6`, or `policy ipv6 out default deny`
+and let programs fall back to IPv4. Riptide's own lookups and DHCP aren't programs, so they never need a
+rule. The lookups your programs ask for are theirs, which is why each
+rule has `dns` in it. Watch the log for a day: anything turned away that
+you want goes in a rule.
+
+**Block one program, allow the rest.** For the old game that phones
+home:
+
+```
+policy ipv4 out deny name="No telemetry" program=Tracker log=all
+```
+
+**A server for one machine.** Your Amiga runs an FTP server, and only
+your PC at 192.168.1.10 may use it:
+
+```
+policy ipv4 in allow name="FTP from my PC" address=192.168.1.10 app=ftp log=all
+policy ipv4 in deny name="No FTP" app=ftp log=all
+```
+
+The second rule is there to make it plain in the log that someone else
+tried. With `policy ipv4 in default deny` it isn't needed.
+
+**Log everything for ELK.** Allow it all, but log every session's start
+and end with its program, bytes and time:
+
+```
+zone Home eth0 log=all
+policy syslog 192.168.1.10:5514
+```
+
+That costs a syslog packet at the start and end of every connection. On
+a busy browser that's a few a second, which a 68030 won't notice, but if
+you're downloading over a slow serial link, `log=denied` is kinder.
+
 ## Sessions
 
 The firewall is *stateful*. It checks a connection once, when it
