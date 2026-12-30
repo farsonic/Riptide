@@ -48,10 +48,13 @@ TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 ST_SRC   := $(wildcard src/apps/speedtest/*.c)
 ST_OBJ   := $(patsubst src/%.c,$(BUILD)/%.o,$(filter-out %/st_posix_main.c,$(ST_SRC)))
 ST_HDR   := $(wildcard src/apps/speedtest/*.h)
+# rtupdate's portable parts (src/apps/update): hashes, Ed25519, LHA
+UP_OBJ   := $(patsubst src/%.c,$(BUILD)/%.o,$(wildcard src/apps/update/*.c))
+UP_HDR   := $(wildcard src/apps/update/*.h)
 
-all: $(BUILD)/libriptide.a $(BUILD)/libspeedtest.a $(BUILD)/speedtest $(TEST_BIN)
+all: $(BUILD)/libriptide.a $(BUILD)/libspeedtest.a $(BUILD)/libupdate.a $(BUILD)/speedtest $(TEST_BIN)
 
-$(BUILD)/%.o: src/%.c $(wildcard include/rt/*.h) $(ST_HDR)
+$(BUILD)/%.o: src/%.c $(wildcard include/rt/*.h) $(ST_HDR) $(UP_HDR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
@@ -68,6 +71,10 @@ $(BUILD)/libspeedtest.a: $(ST_OBJ)
 	@mkdir -p $(dir $@)
 	rm -f $@ && $(AR) rcs $@ $^
 
+$(BUILD)/libupdate.a: $(UP_OBJ)
+	@mkdir -p $(dir $@)
+	rm -f $@ && $(AR) rcs $@ $^
+
 $(BUILD)/speedtest: $(BUILD)/apps/speedtest/st_posix_main.o $(BUILD)/libspeedtest.a $(BUILD)/libriptide.a
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
@@ -77,9 +84,9 @@ $(BUILD)/tests/t_prefs_wiring: $(wildcard src/amiga/prefs/conf_edit.* src/amiga/
 $(BUILD)/tests/prefs_guiplan: $(wildcard src/amiga/prefs/conf_edit.* src/amiga/prefs/prefs_fields.*)
 $(BUILD)/tests/t_prefs_status: $(wildcard src/amiga/prefs/prefs_status.* src/amiga/prefs/prefs_counters.*)
 $(BUILD)/tests/t_prefs_driver: $(wildcard src/amiga/prefs/prefs_driver.*)
-$(BUILD)/tests/%: tests/%.c $(BUILD)/libriptide.a $(BUILD)/libspeedtest.a $(ST_HDR) $(wildcard tests/*.h)
+$(BUILD)/tests/%: tests/%.c $(BUILD)/libriptide.a $(BUILD)/libspeedtest.a $(BUILD)/libupdate.a $(ST_HDR) $(UP_HDR) $(wildcard tests/*.h)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Isrc/apps/speedtest -o $@ $< $(BUILD)/libspeedtest.a $(BUILD)/libriptide.a $(LDFLAGS) -lm
+	$(CC) $(CFLAGS) -Isrc/apps/speedtest -Isrc/apps/update -o $@ $< $(BUILD)/libspeedtest.a $(BUILD)/libupdate.a $(BUILD)/libriptide.a $(LDFLAGS) -lm
 
 check: all
 	./tests/run_tests.sh $(BUILD)
