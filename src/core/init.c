@@ -70,6 +70,9 @@ u32 rt_stack_poll(void)
 		u32 f = rt_policy_flush();
 		if (f < next)
 			next = f;
+		f = rt_dhcp_flush();       /* lease files, also without the lock */
+		if (f < next)
+			next = f;
 	}
 	if (more || rt_loopback_poll())
 		return 0;

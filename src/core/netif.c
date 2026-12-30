@@ -159,7 +159,7 @@ void rt_netif_remove(struct rt_netif *nif)
 	rt_route_changed();        /* cached routes may point at nif */
 	if (nif->nvlan)
 		rt_vlan_parent_removed(nif);   /* its VLAN interfaces go first */
-	rt_dhcp_stop(nif);
+	rt_dhcp_detach(nif);       /* the lease is kept for the next start */
 	rt_netif_down(nif);
 	rt_qos_enable(nif, 0);
 	rt_ip6_ifenable(nif, 0);

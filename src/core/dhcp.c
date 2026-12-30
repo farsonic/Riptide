@@ -25,9 +25,25 @@
  * ipv4ll.c picks a 169.254/16 address (RFC 3927) while DISCOVERs go on; a
  * lease replaces it. "dhcp IF linklocal off" turns this off per interface.
  *
- * INIT-REBOOT confirms the lease when the link comes back (ST_REBOOTING);
- * the lease is not kept across restarts. Not implemented: ARP probe of an
- * offered address with DECLINE (RFC 5227), option overload (52).
+ * INIT-REBOOT confirms the lease when the link comes back (ST_REBOOTING).
+ *
+ * The lease is kept across restarts (net.inet.ip.dhcp_keep, 0.43): each new
+ * binding writes the card's hardware address and the leased address to
+ * rt_dhcp_lease_dir/dhcp-IF (written by rt_dhcp_flush(), outside the
+ * lock). The next start asks for it with INIT-REBOOT (ST_INITREBOOT: a
+ * broadcast REQUEST with option 50 and no server id, RFC 2131 3.2/4.3.2)
+ * without configuring it first; a NAK or two unanswered tries go on with
+ * DISCOVER, which still asks for the address (option 50). Removing the
+ * interface (Riptide quits) then sends no RELEASE; "dhcp IF stop|release"
+ * does, and deletes the file. The wall clock is not trusted for expiry:
+ * the server decides.
+ *
+ * A new address is probed before it is used (net.inet.ip.dhcp_acd, RFC
+ * 5227 2.1, ST_PROBING): three ARP probes 1-2 s apart after up to 1 s,
+ * then 2 s of quiet. A reply from it, or someone else probing for it,
+ * gets a DHCPDECLINE and discovery starts again 10 s later (RFC 2131
+ * 3.1.5). A confirmed INIT-REBOOT and renewals are not probed: the address
+ * was ours. Not implemented: option overload (52).
  */
 #include "sock_internal.h"
 #include "infra.h"
@@ -74,9 +90,21 @@
 
 /* REBOOTING: the link came back, the lease is being confirmed (RFC 2131
  * INIT-REBOOT with the address still configured); counts as bound */
-enum { ST_INIT, ST_SELECTING, ST_REQUESTING, ST_BOUND, ST_RENEWING, ST_REBINDING, ST_REBOOTING };
-#define HAS_LEASE(st) ((st) >= ST_BOUND)
+enum { ST_INIT, ST_SELECTING, ST_REQUESTING, ST_BOUND, ST_RENEWING, ST_REBINDING, ST_REBOOTING,
+       ST_PROBING, ST_INITREBOOT };
+/* PROBING: an ACKed address being probed (RFC 5227), not configured yet;
+ * INITREBOOT: asking for the lease of an earlier run, nothing configured */
+#define HAS_LEASE(st) ((st) >= ST_BOUND && (st) <= ST_REBOOTING)
 #define REBOOT_TRIES 3
+#define INITREBOOT_TRIES 2
+
+/* RFC 5227 1.1 */
+#define ACD_PROBE_WAIT_MS    1000
+#define ACD_PROBE_NUM        3
+#define ACD_PROBE_MIN_MS     1000
+#define ACD_PROBE_MAX_MS     2000
+#define ACD_ANNOUNCE_WAIT_MS 2000
+#define DECLINE_WAIT_MS      10000    /* RFC 2131 3.1.5 */
 
 #define DHCP_MAX_DNS 3
 #define DHCP_DAY_S   86400u
@@ -126,7 +154,17 @@ struct dhcp_client {
 	struct rt_timer ll_timer;   /* no lease yet: start ipv4ll.c */
 	u32 lease_s, t1_s, t2_s;    /* relative to lease start */
 	u32 acc_s, acc_ms;          /* seconds since lease start + base time */
+	/* RFC 5227 probe of an ACKed address */
+	struct dhcp_opts *acd_opts; /* the ACK's options, bound after the probe */
+	u32 acd_addr;
+	u8  acd_count;              /* probes sent */
+	u32 declines;
+	u8  save;                   /* the lease file is to be written */
 };
+
+s32 rt_dhcp_keep = 1;           /* net.inet.ip.dhcp_keep */
+s32 rt_dhcp_acd = 1;            /* net.inet.ip.dhcp_acd */
+char rt_dhcp_lease_dir[48];     /* "ENVARC:Riptide/" (the OS layer); "" = not kept */
 
 static struct dhcp_client *dhcp_clients;
 static struct rt_socket *dhcp_so;
@@ -224,7 +262,15 @@ static struct rt_buf *dhcp_build(struct dhcp_client *c, u8 type, u32 ciaddr)
 	 * a server on another network answers with a NAK */
 	if (type == DHCPREQUEST && c->state == ST_REBOOTING)
 		p = opt_put(p, OPT_REQIP, 4, &c->addr);
-	if (type == DHCPRELEASE) {
+	/* the lease of an earlier run: asked for again (RFC 2131 3.2), and
+	 * hinted in DISCOVER (option 50 is allowed there, 4.4.1) */
+	if ((type == DHCPREQUEST && c->state == ST_INITREBOOT) || (type == DHCPDISCOVER && c->offered))
+		p = opt_put(p, OPT_REQIP, 4, &c->offered);
+	if (type == DHCPDECLINE) {
+		/* RFC 2131 table 5: the address and the server, nothing more */
+		p = opt_put(p, OPT_REQIP, 4, &c->acd_addr);
+		p = opt_put(p, OPT_SERVERID, 4, &c->server);
+	} else if (type == DHCPRELEASE) {
 		p = opt_put(p, OPT_SERVERID, 4, &c->server);
 	} else {
 		rt_put_be16(&v16, DHCP_MAX_LEN);
@@ -387,7 +433,7 @@ static void ll_timeout(void *arg)
 {
 	struct dhcp_client *c = arg;
 
-	if (c->state < ST_BOUND && ll_enabled(c))
+	if (!HAS_LEASE(c->state) && ll_enabled(c))
 		rt_ipv4ll_start(c->nif);
 }
 
@@ -414,8 +460,17 @@ static void unconfigure(struct dhcp_client *c)
 	c->set_domain = 0;
 }
 
+static void acd_drop(struct dhcp_client *c)
+{
+	rt_free(c->acd_opts);
+	c->acd_opts = NULL;
+	c->acd_addr = 0;
+	c->acd_count = 0;
+}
+
 static void start_init(struct dhcp_client *c, u32 delay_ms)
 {
+	acd_drop(c);
 	c->state = ST_INIT;
 	RT_DBG(RT_DBG_DHCP, "%s: state INIT", c->nif->name);
 	c->tries = 0;
@@ -567,7 +622,80 @@ static void bind_lease(struct dhcp_client *c, u32 yiaddr, const struct dhcp_opts
 		arm_s(c, c->t1_s);
 	rt_log(RT_LOG_INFO, "dhcp: %s: bound to %s, lease %u s", nif->name,
 	       rt_format_ipv4(yiaddr, a), (unsigned)c->lease_s);
+	if (!renew && rt_dhcp_keep && rt_dhcp_lease_dir[0]) {
+		c->save = 1;           /* rt_dhcp_flush() writes it */
+		rt_kick();
+	}
 	notify(c, renew ? RT_DHCP_EV_RENEWED : RT_DHCP_EV_BOUND);
+}
+
+/* ---------------------------------------------------------------- RFC 5227 */
+
+static int acd_usable(const struct dhcp_client *c)
+{
+	const struct rt_netif *nif = c->nif;
+
+	return rt_dhcp_acd && nif->type != RT_IFT_PTP && nif->type != RT_IFT_LOOP && nif->hwlen == 6 &&
+	       !(nif->flags & RT_IFF_NOARP);
+}
+
+/* an ACK for an address we did not have: probe it first */
+static void acd_start(struct dhcp_client *c, u32 yiaddr, const struct dhcp_opts *o)
+{
+	acd_drop(c);
+	c->acd_opts = rt_malloc(sizeof(*o));
+	if (!c->acd_opts) {
+		bind_lease(c, yiaddr, o);
+		return;
+	}
+	memcpy(c->acd_opts, o, sizeof(*o));
+	c->acd_addr = yiaddr;
+	c->server = o->server;
+	c->state = ST_PROBING;
+	RT_DBG(RT_DBG_DHCP, "%s: state PROBING", c->nif->name);
+	rt_timer_after(&c->timer, rt_random32() % (ACD_PROBE_WAIT_MS + 1u));
+}
+
+static void acd_timeout(struct dhcp_client *c)
+{
+	struct dhcp_opts *o;
+	u32 a;
+
+	if (c->acd_count < ACD_PROBE_NUM) {
+		rt_arp_probe(c->nif, c->acd_addr);
+		c->acd_count++;
+		rt_timer_after(&c->timer, c->acd_count < ACD_PROBE_NUM ?
+		               ACD_PROBE_MIN_MS + rt_random32() % (ACD_PROBE_MAX_MS - ACD_PROBE_MIN_MS + 1u) :
+		               ACD_ANNOUNCE_WAIT_MS);
+		return;
+	}
+	/* nobody has it: bind (rt_netif_set_addr announces it) */
+	o = c->acd_opts;
+	a = c->acd_addr;
+	c->acd_opts = NULL;
+	acd_drop(c);
+	bind_lease(c, a, o);
+	rt_free(o);
+}
+
+/* From ARP input: someone has the address we probe, or probes for it */
+int rt_dhcp_arp(struct rt_netif *nif, u16 op, const u8 *sha, u32 sip, u32 tip)
+{
+	struct dhcp_client *c = client_of(nif);
+	char a[16];
+
+	if (!c || c->state != ST_PROBING || !c->acd_addr || !memcmp(sha, nif->hwaddr, 6))
+		return 0;
+	if (sip != c->acd_addr && !(op == 1 && sip == 0 && tip == c->acd_addr))
+		return 0;
+	rt_log(RT_LOG_WARN, "dhcp: %s: %s is in use by %02x:%02x:%02x:%02x:%02x:%02x, declined", nif->name,
+	       rt_format_ipv4(c->acd_addr, a), sha[0], sha[1], sha[2], sha[3], sha[4], sha[5]);
+	c->declines++;
+	c->xid = rt_random32();
+	dhcp_send(c, DHCPDECLINE);
+	c->offered = 0;            /* not this one again */
+	start_init(c, DECLINE_WAIT_MS);
+	return 1;
 }
 
 static void dhcp_timeout(void *arg)
@@ -595,6 +723,24 @@ static void dhcp_timeout(void *arg)
 		}
 		dhcp_send(c, DHCPREQUEST);
 		rt_timer_after(&c->timer, backoff_ms(c->tries++));
+		return;
+	case ST_PROBING:
+		acd_timeout(c);
+		return;
+	case ST_INITREBOOT:
+		if (c->tries >= INITREBOOT_TRIES) {
+			/* nobody confirms it: discover, still asking for it */
+			RT_DBG(RT_DBG_DHCP, "%s: earlier lease not confirmed", c->nif->name);
+			start_init(c, 0);
+			return;
+		}
+		if (c->tries == 0) {
+			c->start_ms = rt_now_ms();
+			if (!(c->nif->flags & RT_IFF_UP))
+				rt_netif_up(c->nif);
+		}
+		dhcp_send(c, DHCPREQUEST);
+		rt_timer_after(&c->timer, (1000u << c->tries++) + rt_random32() % 500u);
 		return;
 	case ST_REBOOTING:
 		if (lease_elapsed(c) >= c->lease_s) {
@@ -745,17 +891,26 @@ static void dhcp_input(const u8 *m, u32 len, u32 from)
 		break;
 	case DHCPACK:
 		if (c->state != ST_REQUESTING && c->state != ST_RENEWING && c->state != ST_REBINDING &&
-		    c->state != ST_REBOOTING)
+		    c->state != ST_REBOOTING && c->state != ST_INITREBOOT)
 			break;
 		if (!yiaddr || yiaddr == RT_INADDR_BROADCAST)
 			break;
-		bind_lease(c, yiaddr, o);
+		if (c->state == ST_REQUESTING && yiaddr != c->addr && acd_usable(c))
+			acd_start(c, yiaddr, o);
+		else
+			bind_lease(c, yiaddr, o);
 		break;
 	case DHCPNAK:
 		/* only in answer to a REQUEST of ours: in BOUND (RFC 2131 4.4)
 		 * the xid is old, and was in the broadcast ACK for all to see */
-		if (c->state == ST_REQUESTING || (HAS_LEASE(c->state) && c->state != ST_BOUND)) {
+		if (c->state == ST_INITREBOOT) {
+			/* the earlier lease is gone: discover, and forget it */
+			RT_DBG(RT_DBG_DHCP, "%s: earlier lease refused", c->nif->name);
+			c->offered = 0;
+			start_init(c, 0);
+		} else if (c->state == ST_REQUESTING || (HAS_LEASE(c->state) && c->state != ST_BOUND)) {
 			rt_log(RT_LOG_WARN, "dhcp: %s: NAK", c->nif->name);
+			c->offered = 0;    /* not asked for again */
 			lost(c);
 		}
 		break;
@@ -833,6 +988,96 @@ static void socket_close(void)
 	dhcp_rxbuf = NULL;
 }
 
+/* ---------------------------------------------------------------- the lease file */
+
+static void lease_path(const struct rt_netif *nif, char *out, u32 len)
+{
+	rt_snprintf(out, len, "%sdhcp-%s", rt_dhcp_lease_dir, nif->name);
+}
+
+static void hex_hw(const struct dhcp_client *c, char *out)
+{
+	int i, k = 0;
+
+	out[0] = 0;
+	for (i = 0; i < c->chlen; i++)
+		k += rt_snprintf(out + k, 4, "%s%02x", i ? ":" : "", c->chaddr[i]);
+}
+
+static const char *find(const char *s, const char *w)
+{
+	size_t n = strlen(w);
+
+	for (; *s; s++)
+		if (!strncmp(s, w, n))
+			return s;
+	return NULL;
+}
+
+/* "riptide-dhcp 1 hw=02:00:.. addr=A.B.C.D": the address, if the file is
+ * this card's (another card under the same name gets nothing) */
+static int lease_load(struct dhcp_client *c)
+{
+	char path[80], buf[128], hw[52], want[64];
+	const char *p;
+	u32 a;
+	int n;
+
+	if (!rt_dhcp_keep || !rt_dhcp_lease_dir[0])
+		return 0;
+	lease_path(c->nif, path, sizeof(path));
+	n = rt_file_read(path, buf, sizeof(buf) - 1);
+	if (n <= 0)
+		return 0;
+	buf[n] = 0;
+	hex_hw(c, hw);
+	rt_snprintf(want, sizeof(want), " hw=%s ", hw);
+	if (strncmp(buf, "riptide-dhcp 1 ", 15) || !find(buf, want) || !(p = find(buf, " addr=")))
+		return 0;
+	for (n = 0; p[6 + n] && p[6 + n] != '\n' && p[6 + n] != ' ' && n < 15; n++)
+		want[n] = p[6 + n];
+	want[n] = 0;
+	if (rt_parse_ipv4(want, &a) < 0 || !a || a == RT_INADDR_BROADCAST || rt_ip_is_multicast(a))
+		return 0;
+	c->offered = a;
+	return 1;
+}
+
+/* From rt_stack_poll(): write the lease files due, without the lock.
+ * Returns the ms until it wants to run again. */
+u32 rt_dhcp_flush(void)
+{
+	struct dhcp_client *c;
+	char path[80], buf[128], hw[52], a[16];
+	int held, n;
+
+	for (;;) {
+		for (c = dhcp_clients; c && !c->save; c = c->next)
+			;
+		if (!c)
+			return 0xffffffffu;
+		c->save = 0;
+		if (!HAS_LEASE(c->state) || !c->addr || !rt_dhcp_lease_dir[0])
+			continue;
+		lease_path(c->nif, path, sizeof(path));
+		hex_hw(c, hw);
+		n = rt_snprintf(buf, sizeof(buf), "riptide-dhcp 1 hw=%s addr=%s \n", hw, rt_format_ipv4(c->addr, a));
+		held = rt_lock_held();
+		if (held)
+			rt_unlock();
+		{
+			void *f = rt_file_create(path);
+			if (f) {
+				rt_file_write(f, buf, (u32)n);
+				rt_file_close(f);
+			}
+		}
+		if (held)
+			rt_lock();
+		/* c may be gone now: start again from the list */
+	}
+}
+
 int rt_dhcp_start(struct rt_netif *nif, void (*cb)(struct rt_netif *nif, int event))
 {
 	struct dhcp_client *c;
@@ -873,10 +1118,28 @@ int rt_dhcp_start(struct rt_netif *nif, void (*cb)(struct rt_netif *nif, int eve
 	c->next = dhcp_clients;
 	dhcp_clients = c;
 	start_init(c, rt_random32() % 256u);
+	if (lease_load(c)) {
+		RT_DBG(RT_DBG_DHCP, "%s: state INIT-REBOOT", c->nif->name);
+		c->state = ST_INITREBOOT;
+	}
 	return 0;
 }
 
+static void dhcp_stop(struct rt_netif *nif, int release);
+
 void rt_dhcp_stop(struct rt_netif *nif)
+{
+	dhcp_stop(nif, 1);
+}
+
+void rt_dhcp_detach(struct rt_netif *nif)
+{
+	dhcp_stop(nif, !(rt_dhcp_keep && rt_dhcp_lease_dir[0]));
+}
+
+/* release: send DHCPRELEASE and forget the lease file; otherwise the lease
+ * stays the server's and ours for the next start */
+static void dhcp_stop(struct rt_netif *nif, int release)
 {
 	struct dhcp_client **pp, *c;
 
@@ -889,10 +1152,16 @@ void rt_dhcp_stop(struct rt_netif *nif)
 	rt_timer_del(&c->timer);
 	rt_timer_del(&c->ll_timer);
 	rt_ipv4ll_stop(nif);
-	if (c->addr && HAS_LEASE(c->state)) {
+	if (release && c->addr && HAS_LEASE(c->state)) {
 		c->xid = rt_random32();
 		dhcp_send(c, DHCPRELEASE);
 	}
+	if (release && rt_dhcp_lease_dir[0]) {
+		char path[80];
+		lease_path(nif, path, sizeof(path));
+		rt_file_delete(path);
+	}
+	acd_drop(c);
 	unconfigure(c);
 	rt_free(c);
 	if (!dhcp_clients)
@@ -908,7 +1177,7 @@ int rt_dhcp_bound(const struct rt_netif *nif)
 
 static const u8 state_map[] = {
 	RT_DHCPS_INIT, RT_DHCPS_SELECTING, RT_DHCPS_REQUESTING, RT_DHCPS_BOUND,
-	RT_DHCPS_RENEWING, RT_DHCPS_REBINDING, RT_DHCPS_RENEWING
+	RT_DHCPS_RENEWING, RT_DHCPS_REBINDING, RT_DHCPS_RENEWING, RT_DHCPS_REQUESTING, RT_DHCPS_REQUESTING
 };
 
 int rt_dhcp_get_info(const struct rt_netif *nif, struct rt_dhcp_info *info)
@@ -921,6 +1190,8 @@ int rt_dhcp_get_info(const struct rt_netif *nif, struct rt_dhcp_info *info)
 		return RT_DHCPS_NONE;
 	info->state = state_map[c->state];
 	info->nroutes = c->ncls;
+	info->declines = c->declines;
+	info->probing = c->state == ST_PROBING;
 	if (HAS_LEASE(c->state)) {
 		u32 el = lease_elapsed(c);
 		info->server = c->server;
@@ -991,7 +1262,7 @@ int rt_dhcp_set_linklocal(struct rt_netif *nif, int on, int wait_s)
 	if (!ll_enabled(c)) {
 		rt_timer_del(&c->ll_timer);
 		rt_ipv4ll_stop(nif);
-	} else if (c->state < ST_BOUND) {
+	} else if (!HAS_LEASE(c->state)) {
 		rt_timer_del(&c->ll_timer);    /* the wait may have changed */
 		ll_arm(c);
 	}

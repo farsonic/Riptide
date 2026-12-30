@@ -523,6 +523,9 @@ void amiga_ipv6_secret(void)
 				DeleteFile((CONST_STRPTR)V6SECRET_FILE);
 		}
 	}
+	/* DHCP leases are kept there too (dhcp.c, 0.43) */
+	if (envarc_dir())
+		rt_strlcpy(rt_dhcp_lease_dir, SEED_DIR "/", sizeof(rt_dhcp_lease_dir));
 	seed_quiet(win);
 	if (ok) {
 		rt_lock();
@@ -1092,6 +1095,26 @@ int rt_file_rename(const char *from, const char *to)
 	r = Rename((CONST_STRPTR)from, (CONST_STRPTR)to);
 	me->pr_WindowPtr = win;
 	return r ? 0 : -1;
+}
+
+int rt_file_read(const char *path, void *buf, u32 max)
+{
+	struct Process *me = (struct Process *)FindTask(NULL);
+	APTR win;
+	BPTR fh;
+	LONG n = -1;
+
+	if (me->pr_Task.tc_Node.ln_Type != NT_PROCESS)
+		return -1;              /* dos.library needs a process */
+	win = me->pr_WindowPtr;
+	me->pr_WindowPtr = (APTR)-1;
+	fh = Open((CONST_STRPTR)path, MODE_OLDFILE);
+	if (fh) {
+		n = Read(fh, buf, (LONG)max);
+		Close(fh);
+	}
+	me->pr_WindowPtr = win;
+	return n < 0 ? -1 : (int)n;
 }
 
 int rt_file_delete(const char *path)

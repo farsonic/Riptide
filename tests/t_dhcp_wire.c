@@ -250,6 +250,7 @@ int main(void)
 	}
 	if (rt_host_start() != 0)
 		return 1;
+	rt_dhcp_acd = 0;       /* RFC 5227 probing: t_dhcp_acd.c */
 	nif = rt_host_wire_open(path_a, path_b, cli_mac);
 	CHECK(nif != NULL);
 	if (!nif)

@@ -174,6 +174,17 @@ The `169.254` fallback is IPv4 link-local addressing ([RFC 3927](https://www.rfc
 lets two machines on a bare cable, or a network whose DHCP server has
 died, still find each other.
 
+Two things happen quietly here. The first time the router gives Riptide
+an address, Riptide checks nobody's already using it
+([RFC 5227](https://www.rfc-editor.org/rfc/rfc5227)) before it takes it.
+That costs a few seconds, once. If something else has it, like a printer
+someone set up by hand, Riptide says no thanks and gets another one,
+rather than having both machines fight over it. And Riptide remembers
+the lease in `ENVARC:Riptide`, so next time it starts it simply asks for
+the same address again. That's quicker, and your Amiga keeps the same
+address from one day to the next. `ip dhcp release dev eth0` gives the
+address back if you really want a fresh one.
+
 If you want a fixed address, set it on the **IPv4** page of
 RiptidePrefs: pick **Static**, then type the address (like
 `192.168.1.50/24`), and the gateway (your router, usually `192.168.1.1`).

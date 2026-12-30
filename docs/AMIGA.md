@@ -1328,6 +1328,33 @@ it asks for:
   stays the domain; without option 119 it is the search list, as before.
   `ip dns` and `Riptide STATUS` show the list.
 
+**Checking the address first** (0.43, RFC 5227). Before Riptide uses an
+address the DHCP server hands it for the first time, it asks the network
+whether anyone has it already: three ARP probes from 0.0.0.0, a second
+or two apart, then two seconds of quiet. If another machine answers (a
+printer someone gave a fixed address inside the DHCP range, say), Riptide
+tells the server with a DHCPDECLINE, logs `dhcp: eth0: A.B.C.D is in use
+by MAC, declined` and asks again ten seconds later; the server hands out
+another one. Without this both machines would fight over the address and
+connections on both would break in odd ways. It costs three to seven
+seconds the first time, and nothing after that: a renewal or a lease
+kept from the last run is not probed. `sysctl net.inet.ip.dhcp_acd=0`
+turns it off.
+
+**The lease kept across restarts** (0.43). Each new lease is written to
+`ENVARC:Riptide/dhcp-IF` (the card's hardware address and the address,
+nothing else). The next time Riptide starts, it asks the server for the
+same address straight away (INIT-REBOOT, RFC 2131 3.2): one round trip
+instead of two, no probe, and the same address as yesterday, which
+helps with port forwards and hosts files on other machines. If the
+server says no, or doesn't answer twice, Riptide starts a normal
+discovery (still asking for the old address if the server didn't refuse
+it). The file is only used for the card it was written for. Because the
+lease is kept, quitting Riptide no longer sends a DHCPRELEASE;
+`ip dhcp release dev eth0` (or `dhcp eth0 release` in the configuration)
+still does, and deletes the file. `sysctl net.inet.ip.dhcp_keep=0` goes
+back to releasing at quit and starting from scratch.
+
 **Link-local address when DHCP fails.** When no lease has come 10 seconds
 after DHCP started (`wait S`, or `sysctl net.inet.ip.linklocal_wait`),
 the interface takes an IPv4 link-local address (RFC 3927, "ZeroConf"

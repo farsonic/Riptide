@@ -509,6 +509,18 @@ int rt_file_delete(const char *path)
 	return remove(path) == 0 ? 0 : -1;
 }
 
+int rt_file_read(const char *path, void *buf, u32 max)
+{
+	FILE *f = fopen(path, "rb");
+	size_t n;
+
+	if (!f)
+		return -1;
+	n = fread(buf, 1, max, f);
+	fclose(f);
+	return (int)n;
+}
+
 int rt_file_write(void *f, const void *p, u32 n)
 {
 	return fwrite(p, 1, n, f) == n ? 0 : -1;

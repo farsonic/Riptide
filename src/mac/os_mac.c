@@ -110,6 +110,7 @@ int   rt_file_close(void *f) { (void)f; return -1; }
 void *rt_file_append(const char *path) { (void)path; return NULL; }
 int   rt_file_rename(const char *from, const char *to) { (void)from; (void)to; return -1; }
 int   rt_file_delete(const char *path) { (void)path; return -1; }
+int   rt_file_read(const char *path, void *buf, u32 max) { (void)path; (void)buf; (void)max; return -1; }
 
 /* ---- the log: a ring in memory (the Riptide control panel shows it) ------------------------ */
 int rt_log_level = RT_LOG_INFO;

@@ -663,6 +663,20 @@ which keeps source selection trivial (RFC 3927 1.9 allows it). The
 default is on (`net.inet.ip.linklocal=1`); per interface `dhcp IF
 linklocal on|off` overrides it.
 
+RFC 5227 probing of a leased address (0.43) is a DHCP state, PROBING,
+between the ACK and `bind_lease()`: the ACK's options are kept on the
+client, three `rt_arp_probe()`s go out on the client timer, and
+`rt_dhcp_arp()` (called from `rt_arp_input()` next to the link-local
+hook) turns an ARP from the address, or another probe for it, into a
+DHCPDECLINE and a new discovery after 10 s. Only a new address in
+REQUESTING is probed. The kept lease is INITREBOOT, a state with nothing
+configured (unlike REBOOTING, the link-back case, which keeps the
+address up): a broadcast REQUEST with option 50, two tries, then
+DISCOVER. The file is written by `rt_dhcp_flush()` from `rt_stack_poll()`
+with the lock dropped (like the policy log file), and read with
+`rt_file_read()` in `rt_dhcp_start()`. `rt_netif_remove()` calls
+`rt_dhcp_detach()`, which keeps the lease instead of releasing it.
+
 ### VLAN interfaces (vlan.c)
 
 A VLAN is an ordinary `struct rt_netif` (type Ethernet, the parent's MAC)

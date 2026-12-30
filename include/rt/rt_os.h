@@ -78,6 +78,8 @@ int   rt_file_close(void *f);
 void *rt_file_append(const char *path);
 int   rt_file_rename(const char *from, const char *to);
 int   rt_file_delete(const char *path);
+/* Read up to max bytes of a small file (the DHCP lease): bytes read, or -1 */
+int   rt_file_read(const char *path, void *buf, u32 max);
 
 /* Logging. level: 0=err 1=warn 2=info 3=debug */
 #define RT_LOG_ERR   0

@@ -60,6 +60,10 @@ static const struct rt_sysctl ll_sysctl[] = {
 	  &rt_ll_enable, 0, 1, NULL, "IPv4 link-local address (169.254/16) when DHCP gets no lease" },
 	{ "net.inet.ip.linklocal_wait", RT_SYSCTL_INT, RT_SYSCTL_RW, 0, { 0 },
 	  &rt_ll_wait_s, 1, 3600, NULL, "Seconds without a DHCP lease before a link-local address" },
+	{ "net.inet.ip.dhcp_keep", RT_SYSCTL_INT, RT_SYSCTL_RW, 0, { 0 },
+	  &rt_dhcp_keep, 0, 1, NULL, "Keep the DHCP lease for the next start (no RELEASE when Riptide quits)" },
+	{ "net.inet.ip.dhcp_acd", RT_SYSCTL_INT, RT_SYSCTL_RW, 0, { 0 },
+	  &rt_dhcp_acd, 0, 1, NULL, "Probe a new DHCP address with ARP and decline it when in use (RFC 5227)" },
 };
 
 int rt_ipv4ll_is_ll(u32 addr)
@@ -254,5 +258,7 @@ void rt_ipv4ll_init(void)
 	ll_list = NULL;
 	rt_ll_enable = 1;
 	rt_ll_wait_s = 10;
+	rt_dhcp_keep = 1;
+	rt_dhcp_acd = 1;
 	rt_sysctl_register(ll_sysctl, (int)RT_ARRAY_SIZE(ll_sysctl));
 }

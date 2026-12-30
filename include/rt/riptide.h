@@ -214,8 +214,20 @@ struct rt_dhcp_info {
 	u32 ll_addr;          /* link-local address (network order), 0 = none */
 	u8  ll_state;         /* RT_LL_* */
 	u8  nroutes;          /* classless static routes (option 121/249) */
+	u8  probing;          /* 0.43: the ACKed address is being probed (RFC 5227) */
 	u32 ll_conflicts;
+	u32 declines;         /* 0.43: addresses declined: someone else had them */
 };
+/* Riptide quits or the interface goes: like rt_dhcp_stop() but, with
+ * net.inet.ip.dhcp_keep, no DHCPRELEASE: the next start asks for the same
+ * lease (INIT-REBOOT) from the file in rt_dhcp_lease_dir. */
+void rt_dhcp_detach(struct rt_netif *nif);
+extern s32  rt_dhcp_keep, rt_dhcp_acd;
+extern char rt_dhcp_lease_dir[48];
+/* lease files due, written without the lock (rt_stack_poll) */
+u32  rt_dhcp_flush(void);
+/* ARP input: a conflict with an address being probed (DECLINEd) */
+int  rt_dhcp_arp(struct rt_netif *nif, u16 op, const u8 *sha, u32 sip, u32 tip);
 int  rt_dhcp_get_info(const struct rt_netif *nif, struct rt_dhcp_info *info);
 /* Restart the lease (DHCPREQUEST now when bound, else rediscover). */
 int  rt_dhcp_renew(struct rt_netif *nif);

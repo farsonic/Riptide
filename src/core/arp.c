@@ -341,6 +341,9 @@ void rt_arp_input(struct rt_netif *nif, struct rt_buf *b)
 	/* RFC 3927 probing and defence of a link-local address */
 	if (rt_ipv4ll_arp(nif, op, sha, sip, tip))
 		goto drop;
+	/* RFC 5227 probing of a DHCP address before it is used */
+	if (rt_dhcp_arp(nif, op, sha, sip, tip))
+		goto drop;
 
 	if (rt_netif_has_addr(nif, sip)) {
 		/* Someone else claims our address (RFC 5227 2.4): defend by
