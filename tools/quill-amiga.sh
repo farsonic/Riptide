@@ -2,12 +2,14 @@
 # Riptide - run Quill on an emulated Amiga to make the guide's Word file and
 # PDF: our own word processor, on our own platform (tools/mkguide.sh).
 #
-#   tools/quill-amiga.sh IN.docx OUTDIR
+#   tools/quill-amiga.sh IN.md CMDS OUTDIR
 #
 # Boots Kickstart 3.1.4 and Workbench 3.1.4 in FS-UAE on a 68040 with 64 MB,
 # with MUI, starts Quill and drives it over its ARexx port (QUILL.1): OPEN
-# IN, SAVEAS OUTDIR/Riptide-Guide.docx, EXPORTPDF OUTDIR/Riptide-Guide.pdf.
-# The layout, the Word file and the PDF are all Quill's, made on the Amiga.
+# IN (with the picture drawers it names, beside it), each command in CMDS
+# (one a line, ; for comments; the first that fails stops it), SAVEAS
+# OUTDIR/Riptide-Guide.docx, EXPORTPDF OUTDIR/Riptide-Guide.pdf. The book,
+# its layout, the Word file and the PDF are all Quill's, made on the Amiga.
 #
 # Needs QUILL (the Quill drawer, unpacked from Quill's archive), MUI_DIR (MUI
 # 3.8's MUI drawer), KS314_ROM and KS314_SYS (tests/amiga/ks314.sh), fs-uae
@@ -18,7 +20,8 @@
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 in=$1
-outdir=$2
+cmds=$2
+outdir=$3
 KS314_REPO=$here
 . "$here/tests/amiga/ks314.sh"
 missing() { echo "quill-amiga: $*"; exit 2; }
@@ -45,14 +48,42 @@ ks314_system "$sys" "$work/pkg" || { echo "quill-amiga: cannot prepare the syste
 sed -i '/^;BEGIN Riptide/,/^;END Riptide/d' "$sys/S/User-Startup"
 rm -f "$sys/C/none" "$sys/Prefs/RiptidePrefs" "$sys/Prefs/RiptidePrefs.info"
 cp -R "$QUILL" "$sys/Quill"
+# Quill's region: British, so A4 paper. Its Automatic one goes by Locale
+# prefs, and a Workbench with none is American (US Letter). It has to be
+# set before the file is opened: the tables are made as wide as its page.
+echo "region=en-GB" >>"$sys/Quill/Quill.prefs"
 mkdir -p "$sys/guide" "$out"
-cp "$in" "$sys/guide/book.docx"
+cp "$in" "$sys/guide/book.md"
+# the drawers its pictures are in (](drawer/...)
+for dir in $(grep -o '](\([A-Za-z0-9_-]*\)/' "$in" | sed 's/^](//; s/\/$//' | sort -u); do
+	[ -d "$(dirname "$in")/$dir" ] && cp -R "$(dirname "$in")/$dir" "$sys/guide/"
+done
+# (ARexx's strings are Latin-1 on the Amiga)
+iconv -f UTF-8 -t LATIN1 "$cmds" >"$sys/guide/book.cmds" || { echo "quill-amiga: $cmds isn't Latin-1"; exit 1; }
 cat >"$sys/guide/build.rexx" <<'EOF'
 /* the guide, built by Quill */
 OPTIONS RESULTS
 ADDRESS 'QUILL.1'
-'OPEN SYS:guide/book.docx'
+'OPEN SYS:guide/book.md'
 ropen = rc
+/* the book's commands, one a line */
+cmds = 0
+rcmd = 0
+IF ropen = 0 & Open(c, 'SYS:guide/book.cmds', 'R') THEN DO
+  DO WHILE ~Eof(c)
+    line = ReadLn(c)
+    IF line = '' | Left(line, 1) = ';' THEN ITERATE
+    line
+    IF rc >= 10 THEN DO
+      rcmd = rc
+      'LASTERROR'
+      SAY 'failed:' line '(RC' rcmd':' result')'
+      LEAVE
+    END
+    cmds = cmds + 1
+  END
+  CALL Close(c)
+END
 'GETPAGES'
 pages = result
 'SAVEAS SYS:out/Riptide-Guide.docx'
@@ -60,7 +91,7 @@ rsave = rc
 'EXPORTPDF SYS:out/Riptide-Guide.pdf'
 rpdf = rc
 IF Open(f, 'SYS:out/result', 'W') THEN DO
-  CALL WriteLn(f, 'open' ropen 'pages' pages 'saveas' rsave 'exportpdf' rpdf)
+  CALL WriteLn(f, 'open' ropen 'commands' cmds 'rc' rcmd 'pages' pages 'saveas' rsave 'exportpdf' rpdf)
   CALL Close(f)
 END
 'QUIT'
@@ -115,6 +146,8 @@ done
 shot "last"
 [ -f "$out/done" ] || { echo "quill-amiga: Quill didn't finish in ${limit}s (see $work/last.png)"; exit 1; }
 echo "quill-amiga: $(cat "$out/result" 2>/dev/null) after ${t}s"
+grep -q ' rc 0 ' "$out/result" 2>/dev/null ||
+	{ echo "quill-amiga: a command failed: $(cat "$out/rx.log" 2>/dev/null)"; exit 1; }
 [ -s "$out/Riptide-Guide.pdf" ] && [ -s "$out/Riptide-Guide.docx" ] ||
 	{ echo "quill-amiga: no PDF or Word file came back"; exit 1; }
 cp "$out/Riptide-Guide.docx" "$out/Riptide-Guide.pdf" "$outdir/"

@@ -1,0 +1,42 @@
+; Riptide - the guide made into a book, with Quill's ARexx commands
+; (tools/mkguide.sh). One command per line, sent to Quill as they are: by
+; tools/quill-amiga.sh to Quill's port on an emulated Amiga, or by
+; tools/quillconv.c to Quill's own command code on this machine. Lines
+; starting with ; are left out. @TITLE@, @VERSION@ and @AUTHOR@ come from
+; GUIDE.md's front matter, which also gives the Title and Subtitle
+; paragraphs (1 and 2).
+; SPDX-License-Identifier: GPL-2.0-only
+;
+; the title page: the title well down, then the version and the author
+GOTO PARAGRAPH 1
+SETPARAGRAPH BEFORE=200pt
+GOTO PARAGRAPH 3
+TEXT "Version @VERSION@"
+NEWPARAGRAPH
+TEXT "@AUTHOR@"
+NEWPARAGRAPH
+NEWPARAGRAPH
+GOTO PARAGRAPH 3
+STYLE Subtitle
+GOTO PARAGRAPH 4
+STYLE Subtitle
+; the footer's style, small and grey, made from a letter typed in the
+; empty paragraph that then takes the contents (and taken out again)
+GOTO PARAGRAPH 5
+STYLE Normal
+TEXT x
+SELECT WHOLEPARAGRAPH
+SETFORMAT SIZE=8 COLOR=7A869A
+SETPARAGRAPH BEFORE=0 AFTER=0
+NEWSTYLE Footer BASEDON=Normal
+DELETE
+STYLE Normal
+FOOTER FIRSTPAGE @TITLE@ @VERSION@  ·  %p
+; the contents
+TOC
+; the look, last, so it reaches the paragraphs made above: Calibri
+; (Carlito) with blue headings, and each Heading 1 on a new page (the
+; contents' heading too, being one)
+THEMEFONTS Calibri
+COLORSET Blue
+STYLEPAGEBREAK "Heading 1" ON

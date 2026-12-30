@@ -91,14 +91,17 @@ processor for the Amiga, running on an emulated Amiga:
 QUILL=/path/to/Quill MUI_DIR=/path/to/MUI tools/mkguide.sh
 ```
 
-`QUILL` is the Quill drawer unpacked from Quill's archive. `tools/quillconv.c`,
-built against its `Source/core`, makes the guide a book (title page,
-contents, page numbers). `tools/quill-amiga.sh` then boots Kickstart and
-Workbench 3.1.4 (as in section 4) on a 68040 with 64 MB. It starts Quill
-with a 64 KB stack (it crashes with a Shell's 4 KB) and drives it over ARexx:
-`OPEN`, `SAVEAS`, `EXPORTPDF`. That takes about 40 seconds. Without the ROM
-and Workbench, or with `QUILL_AMIGA=0`, quillconv does the last step on the
-PC with the same code and says so. The results are in `build/guide`.
+`QUILL` is the Quill drawer unpacked from Quill's archive (0.16-test4 or
+later: it needs Quill's ARexx book commands). `tools/quill-amiga.sh` boots
+Kickstart and Workbench 3.1.4 (as in section 4) on a 68040 with 64 MB and
+starts Quill, set to British so new documents are A4. Over ARexx, Quill
+opens `GUIDE.md` (its front matter gives the title page), runs the commands
+in `tools/guide-book.cmds` (version and author, the footer, the contents,
+Calibri and blue, chapters on new pages), and saves the Word file and the
+PDF. That takes about 35 seconds. Without the ROM and Workbench, or with
+`QUILL_AMIGA=0`, `tools/quillconv.c`, built against Quill's `Source/core`,
+sends the same commands to the same code on the PC and says so. Both give
+the same text. The results are in `build/guide`.
 
 ## 4. Emulators
 
