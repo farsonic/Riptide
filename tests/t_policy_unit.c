@@ -1397,6 +1397,20 @@ static void test_sess_qos(void)
 	      file_has("build/host/t_policy_qos.txt", " if=tun0 program=voip vlan_id=20 vlan_pcp=5 state=open"));
 	CHECK(file_has("build/host/t_policy_qos.txt", " event=end ") &&
 	      file_has("build/host/t_policy_qos.txt", " vlan_id=20 vlan_pcp=5 dscp_sent=46 dscp_received=10"));
+	/* a helper task's name with a space ("AWeb retrieve") is quoted, so
+	 * key=value readers get all of it, and a rule with one reads back */
+	reset();
+	CHECK(cfg("policy ipv4 out allow name=\"Fetch\" program=\"AWeb retrieve\" proto=udp log=all") == 0);
+	CHECK((cmd("policy") == 0 && strstr(out, "program=\"AWeb retrieve\" ")) || (fprintf(stderr, "%s", out), 0));
+	CHECK(cmd("policy logfile build/host/t_policy_qos2.txt") == 0);
+	ufd = sock("AWeb retrieve", RT_SOCK_DGRAM);
+	CHECK(rt_api_bind(&ctx, ufd, &me, sizeof(me)) == 0);
+	CHECK(rt_api_sendto(&ctx, ufd, "hello", 5, 0, &g, sizeof(g)) == 5);
+	poll_stack();
+	tick(2);
+	cmd("policy logfile off");
+	CHECK(file_has("build/host/t_policy_qos2.txt", " if=tun0 program=\"AWeb retrieve\" "));
+	rt_api_close(&ctx, ufd);
 	/* without a VLAN or DSCP: neither */
 	CHECK(!file_has("build/host/t_policy_sess.txt", " vlan_id=") && !file_has("build/host/t_policy_sess.txt", " dscp_"));
 	reset();

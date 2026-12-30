@@ -1988,7 +1988,7 @@ static u32 rule_text(char *o, u32 len, u32 n, const struct pol_rule *r)
 	n = cat(o, len, n, "policy %s %s %s name=\"%s\"", r->v6 ? "ipv6" : "ipv4",
 	                      r->dir ? "in" : "out", action_names[r->action], r->name);
 	if (r->program[0])
-		n = cat(o, len, n, " program=%s", r->program);
+		n = cat(o, len, n, strchr(r->program, ' ') ? " program=\"%s\"" : " program=%s", r->program);
 	if (r->zone >= 0)
 		n = cat(o, len, n, " zone=%s", r->zone ? zones[r->zone - 1].name : ZONE_OTHER);
 	for (i = 0; i < r->naddr && n < len; i++) {
@@ -2956,14 +2956,25 @@ static u32 put_dns(char *o, u32 len, u32 k, const struct pol_log *e)
 	return k;
 }
 
+
+/* program=, quoted when the name has a space: helper tasks are often
+ * called "AWeb retrieve" or "YAM mailer", and key=value readers stop at
+ * the space */
+static u32 put_prog(char *o, u32 len, u32 k, const char *prog)
+{
+	if (!prog[0])
+		return cat(o, len, k, " program=-");
+	return cat(o, len, k, strchr(prog, ' ') ? " program=\"%s\"" : " program=%s", prog);
+}
+
 static u32 put_kv(char *o, u32 len, u32 k, const struct pol_log *e)
 {
 	int ports = e->proto == RT_IPPROTO_TCP || e->proto == RT_IPPROTO_UDP, in = e->dir == RT_POL_IN;
 
 	/* a lookup through the resolver: no packet of the program's own */
 	if (e->event == POL_EV_DNS && !e->sid) {
-		k = cat(o, len, k, "event=dns action=allow fw_action=permit dir=out app=dns resolver=riptide program=%s",
-		        e->prog[0] ? e->prog : "-");
+		k = cat(o, len, k, "event=dns action=allow fw_action=permit dir=out app=dns resolver=riptide");
+		k = put_prog(o, len, k, e->prog);
 		return put_dns(o, len, k, e);
 	}
 
@@ -2993,8 +3004,9 @@ static u32 put_kv(char *o, u32 len, u32 k, const struct pol_log *e)
 		k = cat(o, len, k, " %s=%s", in ? "src_host" : "dst_host", e->host);
 	else if (e->no_dns && e->event != POL_EV_DNS)
 		k = cat(o, len, k, " no_dns=1");
-	k = cat(o, len, k, " src_zone=%s dst_zone=%s if=%s program=%s", in ? e->zone : "Amiga", in ? "Amiga" : e->zone,
-	        e->ifname[0] ? e->ifname : "-", e->prog[0] ? e->prog : "-");
+	k = cat(o, len, k, " src_zone=%s dst_zone=%s if=%s", in ? e->zone : "Amiga", in ? "Amiga" : e->zone,
+	        e->ifname[0] ? e->ifname : "-");
+	k = put_prog(o, len, k, e->prog);
 	if (e->vlan) {
 		k = cat(o, len, k, " vlan_id=%u", (unsigned)e->vlan);
 		if (e->pcp != 0xff)
