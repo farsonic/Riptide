@@ -200,7 +200,7 @@ def main():
         c['node'] = uniq(c['title'])
         for s in c['sections']:
             s['node'] = uniq(c['title'] + ' ' + s['title'])
-    o = ['@database Riptide.guide', '@$VER: Riptide.guide %s' % ver, '@author Francois Prowse',
+    o = ['@database Riptide.guide', '@$VER: Riptide.guide %s' % ver, '@author %s' % meta.get('author', 'Francois Prowse'),
          '@(c) GPL-2.0', '@font topaz.font 8', '@width %d' % WIDTH, '@index main', '']
     o += ['@node main "%s %s"' % (title, ver), '', '@{b}%s@{ub}' % esc(title).center(WIDTH).rstrip(),
           ('Version %s' % ver).center(WIDTH).rstrip(), '']

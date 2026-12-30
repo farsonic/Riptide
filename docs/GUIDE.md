@@ -2,6 +2,7 @@
 title: The Riptide Guide
 subtitle: A TCP/IP stack for the Amiga, and how to drive it
 version: 0.42
+author: Francois Prowse
 ---
 
 # Hello

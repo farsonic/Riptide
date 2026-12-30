@@ -81,6 +81,25 @@ Releases are built with gcc (faster code; see AMIGA.md, "Building").
    --notes-file dist/RELEASE-NOTES-vX.md`. Cloud sessions cannot push tags
    or create releases; the maintainer does that step.
 
+### The guide
+
+`docs/GUIDE.md` is the source. The package gets an AmigaGuide made from it
+(`tools/md2guide.py`). The Word file and PDF are made by Quill, our word
+processor for the Amiga, running on an emulated Amiga:
+
+```
+QUILL=/path/to/Quill MUI_DIR=/path/to/MUI tools/mkguide.sh
+```
+
+`QUILL` is the Quill drawer unpacked from Quill's archive. `tools/quillconv.c`,
+built against its `Source/core`, makes the guide a book (title page,
+contents, page numbers). `tools/quill-amiga.sh` then boots Kickstart and
+Workbench 3.1.4 (as in section 4) on a 68040 with 64 MB. It starts Quill
+with a 64 KB stack (it crashes with a Shell's 4 KB) and drives it over ARexx:
+`OPEN`, `SAVEAS`, `EXPORTPDF`. That takes about 40 seconds. Without the ROM
+and Workbench, or with `QUILL_AMIGA=0`, quillconv does the last step on the
+PC with the same code and says so. The results are in `build/guide`.
+
 ## 4. Emulators
 
 | Emulator | ROM | Used by |
