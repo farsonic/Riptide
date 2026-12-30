@@ -10,6 +10,17 @@ set -e
 FEED=${1:-build/host/elk_feed}
 SECS=${2:-90}
 ES=${ES:-http://localhost:9200}
+# Logstash's pipeline must be running (a pipeline that does not compile
+# stops Logstash; its log says where)
+i=0
+until curl -sf http://localhost:9600/_node/pipelines/main >/dev/null; do
+	i=$((i + 1))
+	if [ $i -ge 30 ]; then
+		echo "FAIL Logstash's pipeline is not running: docker logs elk-logstash-1" >&2
+		exit 1
+	fi
+	sleep 5
+done
 start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 "$FEED" "$SECS" 5514 >/dev/null
 sleep 10   # Logstash's batch and Elasticsearch's refresh
@@ -50,14 +61,19 @@ checks = [
     ("Community ID", count(exists("network.community_id"))),
     ("ECS 5-tuple", count(exists("source.ip"), exists("destination.ip"), exists("destination.port"), exists("network.transport"))),
     ("totals", count(exists("network.bytes"), exists("source.bytes"))),
+    ("DNS via resolver", count(term("event.action", "dns"), term("riptide.resolver.keyword", "riptide"), exists("dns.resolved_ip"))),
+    ("DNS own query", count(term("event.action", "dns"), exists("riptide.session_id"), exists("dns.question.name"))),
+    ("DNS NXDOMAIN", count(term("dns.response_code", "NXDOMAIN"))),
+    ("DNS response time", count(term("event.action", "dns"), exists("riptide.response_ms"))),
+    ("TLS server name", count(exists("tls.client.server_name"), term("network.protocol", "tls"))),
 ]
-m = q(None, "/riptide-*/_mapping/field/destination.ip,destination.geo.location,network.bytes")
+m = q(None, "/riptide-*/_mapping/field/destination.ip,destination.geo.location,network.bytes,dns.resolved_ip")
 types = {f: v["mapping"][f.split(".")[-1]]["type"] for idx in m.values() for f, v in idx["mappings"].items()}
 bad = 0
 for name, n in checks:
     print("%-4s %-26s %d" % ("ok" if n else "FAIL", name, n))
     bad += not n
-for f, want in [("destination.ip", "ip"), ("destination.geo.location", "geo_point"), ("network.bytes", "long")]:
+for f, want in [("destination.ip", "ip"), ("destination.geo.location", "geo_point"), ("network.bytes", "long"), ("dns.resolved_ip", "ip")]:
     ok = types.get(f) == want
     print("%-4s %-26s %s" % ("ok" if ok else "FAIL", f, types.get(f)))
     bad += not ok

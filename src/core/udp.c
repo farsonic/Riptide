@@ -935,7 +935,7 @@ static int udp_send(struct rt_socket *so, const struct rt_iov *iov, int iovcnt,
 	o.allow_broadcast = (so->options & RT_SO_BROADCAST) != 0;
 	if (rt_policy_active)
 		rt_policy_sess_udp(so, RT_POL_OUT, &saddr, rt_ntohs(pcb->lport), &daddr, rt_ntohs(dport), len, NULL,
-		                   so->prog);
+		                   so->prog, (const u8 *)uh + 8);
 	rt_netif_tx_last = 0;
 	r = rt_inet_output(b, &o);
 	if (rt_netif_tx_last)
@@ -1080,7 +1080,7 @@ static void udp_deliver(struct udp_pcb *pcb, struct rt_buf *b, const rt_in6_addr
 	}
 	if (rt_policy_active)
 		rt_policy_sess_udp(pcb->so, RT_POL_IN, daddr, rt_ntohs(pcb->lport), saddr, rt_ntohs(sport), b->len,
-		                   b->netif, pcb->so->prog);
+		                   b->netif, pcb->so->prog, b->data);
 	if (rt_dgram_deliver(pcb->so, b, saddr, sport, daddr, b->netif) < 0)
 		rt_udpstat.RcvbufErrors++;
 	else

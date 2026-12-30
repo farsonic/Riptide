@@ -113,7 +113,10 @@ static void inject_tcp(u32 src, u16 sport, u16 dport, u32 seq, u32 ack, u8 flags
 	rt_unlock();
 }
 
-static void inject_udp(u32 src, u16 sport, u16 dport, u32 len)
+static u32 rnd(u32 n);
+static u32 somewhere(void);
+
+static void inject_udp_data(u32 src, u16 sport, u16 dport, u32 len, const u8 *data)
 {
 	struct rt_buf *b = rt_buf_alloc(RT_BUF_HEADROOM, 28 + len);
 	u8 *d = rt_buf_put(b, 28 + len), *uh = d + 20;
@@ -131,11 +134,68 @@ static void inject_udp(u32 src, u16 sport, u16 dport, u32 len)
 	rt_put_be16(uh, sport);
 	rt_put_be16(uh + 2, dport);
 	rt_put_be16(uh + 4, (u16)(8 + len));
+	if (data)
+		memcpy(uh + 8, data, len);
 	rt_buf_pull(b, 20);
 	b->netif = nif;
 	rt_lock();
 	rt_udp_input(b, ip);
 	rt_unlock();
+}
+
+static void inject_udp(u32 src, u16 sport, u16 dport, u32 len)
+{
+	inject_udp_data(src, sport, dport, len, NULL);
+}
+
+/* a DNS server's answer to query q: one A record (a made-up address), or
+ * NXDOMAIN for names under .invalid */
+static void dns_reply(u32 src, u16 dport, const u8 *q, u32 n)
+{
+	u8 a[512];
+	int nx;
+
+	if (n < 17 || n + 16 > sizeof(a))
+		return;
+	memcpy(a, q, n);
+	nx = n > 21 && !memcmp(q + n - 13, "\x07invalid\x00", 9);
+	a[2] = 0x81;
+	a[3] = nx ? 0x83 : 0x80;
+	a[6] = 0;
+	a[7] = nx ? 0 : 1;
+	if (!nx) {
+		static const u8 rr[] = { 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4 };
+		u32 ip = somewhere();
+		memcpy(a + n, rr, sizeof(rr));
+		rt_put_be32(a + n + sizeof(rr), ip);
+		n += sizeof(rr) + 4;
+	}
+	inject_udp_data(src, 53, dport, n, a);
+}
+
+/* a TLS ClientHello for name: what a browser sends first on port 443 */
+static u32 client_hello(const char *name, u8 *p)
+{
+	u32 nl = (u32)strlen(name), k = 0, i;
+
+	p[k++] = 22, p[k++] = 3, p[k++] = 1, k += 2;          /* record, length later */
+	p[k++] = 1, k += 3;                                     /* ClientHello, length later */
+	p[k++] = 3, p[k++] = 3;
+	for (i = 0; i < 32; i++)
+		p[k++] = (u8)rnd(256);
+	p[k++] = 0;                                             /* no session id */
+	p[k++] = 0, p[k++] = 4, p[k++] = 0x13, p[k++] = 1, p[k++] = 0xc0, p[k++] = 0x2f;
+	p[k++] = 1, p[k++] = 0;                                 /* null compression */
+	rt_put_be16(p + k, (u16)(9 + nl));                      /* extensions */
+	k += 2;
+	rt_put_be16(p + k, 0), rt_put_be16(p + k + 2, (u16)(5 + nl)), rt_put_be16(p + k + 4, (u16)(3 + nl));
+	p[k + 6] = 0;
+	rt_put_be16(p + k + 7, (u16)nl);
+	memcpy(p + k + 9, name, nl);
+	k += 9 + nl;
+	rt_put_be16(p + 3, (u16)(k - 5));
+	p[6] = 0, rt_put_be16(p + 7, (u16)(k - 9));
+	return k;
 }
 
 /* what the stack sent: syslog goes to Logstash, TCP is answered */
@@ -167,7 +227,7 @@ static void peer(void)
 			if (sendto(fwd, t + 8, n, 0, (struct sockaddr *)&logstash, sizeof(logstash)) < 0)
 				perror("sendto");
 		} else if (b->data[9] == RT_IPPROTO_UDP && rt_get_be16(t + 2) == 53) {
-			inject_udp(dst, 53, rt_get_be16(t), 96);         /* a DNS answer */
+			dns_reply(dst, rt_get_be16(t), t + 8, tl - ihl - 8);
 		} else if (b->data[9] == RT_IPPROTO_UDP && rt_get_be16(t + 2) == 123) {
 			inject_udp(dst, 123, rt_get_be16(t), 48);
 		} else if (b->data[9] == RT_IPPROTO_TCP) {
@@ -256,7 +316,7 @@ static u32 somewhere(void)
 }
 
 /* the connections and conversations going on */
-struct act { int fd, kind, left; u32 raddr; u16 rport, lport; };
+struct act { int fd, kind, left; u32 raddr; u16 rport, lport; const char *name; };
 enum { A_WEB_OUT, A_SSH_IN, A_HTTP_IN, A_GAME, A_IDLE };
 static struct act acts[32];
 
@@ -277,9 +337,18 @@ static void act_start(int kind)
 	a->kind = kind;
 	switch (kind) {
 	case A_WEB_OUT: {
-		struct rt_sockaddr_in d = t_sa(webs[rnd(4)], rnd(3) ? 443 : 80);
-		a->fd = sock(rnd(2) ? "IBrowse" : "AWeb", RT_SOCK_STREAM);
+		static const char *const names[] = { "www.example.com", "www.google.com", "eab.abime.net", "aminet.net" };
+		int w = (int)rnd(4);
+		const char *prog = rnd(2) ? "IBrowse" : "AWeb";
+		struct rt_sockaddr_in d = t_sa(webs[w], rnd(3) ? 443 : 80);
+		u32 addr;
+		/* the browser looks the name up first (the resolver logs it) */
+		rt_host_set_program(prog);
+		rt_resolve_name(names[w], &addr, 1, NULL, 0);
+		rt_host_set_program("");
+		a->fd = sock(prog, RT_SOCK_STREAM);
 		rt_api_connect(&ctx, a->fd, &d, sizeof(d));
+		a->name = d.sin_port == rt_htons(443) ? names[w] : NULL;
 		a->left = 2 + (int)rnd(20);
 		break;
 	}
@@ -368,12 +437,17 @@ static void act_step(struct act *a)
 		return;
 	}
 	if (a->kind == A_WEB_OUT) {
+		u32 n = 400;
 		memset(buf, 'g', 400);
-		if (rt_api_send(&ctx, a->fd, buf, 400, 0) < 0 && --a->left < -5) {
+		if (a->name)
+			n = client_hello(a->name, (u8 *)buf);
+		if (rt_api_send(&ctx, a->fd, buf, n, 0) < 0 && --a->left < -5) {
 			rt_api_close(&ctx, a->fd);
 			a->fd = 0;
 			return;
 		}
+		else
+			a->name = NULL;   /* sent: the rest is "encrypted" */
 		if (--a->left <= 0) {
 			rt_api_close(&ctx, a->fd);
 			a->fd = 0;
@@ -412,9 +486,22 @@ static void one_shot(int s)
 	if (s < 3) {
 		/* DNS or NTP: one question, one answer */
 		struct rt_sockaddr_in d = t_sa(s == 0 ? 0x01010101u : s == 1 ? 0x08080808u : 0xd8ef2300u, s < 2 ? 53 : 123);
+		u32 n = 48;
 		fd = sock(s < 2 ? "AmiTCP-resolver" : "SNTP", RT_SOCK_DGRAM);
 		memset(buf, 0, 48);
-		rt_api_sendto(&ctx, fd, buf, s < 2 ? 32 : 48, 0, &d, sizeof(d));
+		if (s < 2) {
+			/* a query of its own: a name, sometimes one that does not exist */
+			static const char *const q[] = { "\5amiga\3org", "\6amitcp\7example",
+			                                 "\4mail\7example\3com", "\3nas\4home\7invalid" };
+			const char *nm = q[rnd(4)];
+			rt_put_be16((u8 *)buf, (u16)rnd(65536));
+			buf[2] = 1, buf[5] = 1;
+			n = (u32)strlen(nm) + 1;
+			memcpy(buf + 12, nm, n);
+			n += 12;
+			buf[n++] = 0, buf[n++] = 1, buf[n++] = 0, buf[n++] = 1;
+		}
+		rt_api_sendto(&ctx, fd, buf, n, 0, &d, sizeof(d));
 		run(60);
 		while (rt_api_recvfrom(&ctx, fd, buf, sizeof(buf), 0, NULL, NULL) > 0)
 			;

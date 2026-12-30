@@ -40,6 +40,7 @@
 #include "sock_internal.h"
 #include "resolv_internal.h"
 #include "infra.h"
+#include "rt/rt_policy.h"
 
 #define DNS_MAX_SERVERS  6
 #define DNS_MAX_STATIC   4
@@ -2125,7 +2126,7 @@ static int worse(int a, int b)
 	return -RT_HOST_NOT_FOUND;
 }
 
-int rt_resolve_name46(const char *name, rt_in6_addr *addrs, int max, int family, char *canon, u32 canonlen)
+static int resolve_name46(const char *name, rt_in6_addr *addrs, int max, int family, char *canon, u32 canonlen)
 {
 	u32 a4[8], nl;
 	rt_in6_addr a6[8];
@@ -2225,7 +2226,7 @@ int rt_resolve_name46(const char *name, rt_in6_addr *addrs, int max, int family,
 	return n ? n : worse(e4, e6);
 }
 
-int rt_resolve_name(const char *name, u32 *addrs, int max, char *canon, u32 canonlen)
+static int resolve_name4(const char *name, u32 *addrs, int max, char *canon, u32 canonlen)
 {
 	u32 a;
 
@@ -2239,7 +2240,7 @@ int rt_resolve_name(const char *name, u32 *addrs, int max, char *canon, u32 cano
 	return resolve(name, DNS_TYPE_A, addrs, NULL, max, canon, canonlen);
 }
 
-int rt_resolve_name6(const char *name, rt_in6_addr *addrs, int max, char *canon, u32 canonlen)
+static int resolve_name6(const char *name, rt_in6_addr *addrs, int max, char *canon, u32 canonlen)
 {
 	rt_in6_addr a;
 	int plen;
@@ -2257,6 +2258,54 @@ int rt_resolve_name6(const char *name, rt_in6_addr *addrs, int max, char *canon,
 			return -RT_NO_DATA;   /* an IPv4 literal has no AAAA */
 	}
 	return resolve(name, DNS_TYPE_AAAA, NULL, addrs, max, canon, canonlen);
+}
+
+/* ---- the public lookups: each one a program makes goes to the firewall's
+ * log (policy dnslog), with what it got and how long it took ---- */
+
+static int is_literal(const char *name)
+{
+	rt_in6_addr a;
+	u32 v4;
+	int plen;
+
+	return rt_parse_ipv4(name, &v4) == 0 || (rt_inet6_parse_prefix(name, &a, &plen, NULL, 0) == 0 && plen < 0);
+}
+
+static void lookup_log(const char *name, u16 qtype, int r, const rt_in6_addr *first, u32 t0)
+{
+	if (rt_policy_active && name && !is_literal(name))
+		rt_policy_dns_lookup(name, qtype, r, first, rt_now_ms() - t0);
+}
+
+int rt_resolve_name46(const char *name, rt_in6_addr *addrs, int max, int family, char *canon, u32 canonlen)
+{
+	u32 t0 = rt_now_ms();
+	int r = resolve_name46(name, addrs, max, family, canon, canonlen);
+
+	lookup_log(name, family == RT_AF_INET ? 1 : family == RT_AF_INET6 ? 28 : 0x1c01, r, r > 0 ? addrs : NULL, t0);
+	return r;
+}
+
+int rt_resolve_name(const char *name, u32 *addrs, int max, char *canon, u32 canonlen)
+{
+	u32 t0 = rt_now_ms();
+	int r = resolve_name4(name, addrs, max, canon, canonlen);
+	rt_in6_addr a;
+
+	if (r > 0)
+		rt_in6_set_v4mapped(&a, addrs[0]);
+	lookup_log(name, 1, r, r > 0 ? &a : NULL, t0);
+	return r;
+}
+
+int rt_resolve_name6(const char *name, rt_in6_addr *addrs, int max, char *canon, u32 canonlen)
+{
+	u32 t0 = rt_now_ms();
+	int r = resolve_name6(name, addrs, max, canon, canonlen);
+
+	lookup_log(name, 28, r, r > 0 ? addrs : NULL, t0);
+	return r;
 }
 
 static int resolve_ptr(const char *qname, char *name, u32 namelen)

@@ -1385,6 +1385,15 @@ static int tcp_v4_send(struct rt_socket *so, const struct rt_iov *iov, int iovcn
 		err = 0;
 		goto out;
 	}
+	/* the policy's session gets the start of the first write: a TLS
+	 * ClientHello's server name (under the stack lock: one buffer) */
+	if (rt_policy_active && !tp->sess_peeked && !fo_syn) {
+		static u8 peek[1024];
+		u32 n = total < sizeof(peek) ? total : (u32)sizeof(peek);
+		tp->sess_peeked = 1;
+		if (rt_iov_to_buf(iov, iovcnt, 0, peek, n) == n)
+			rt_policy_sess_tls(tp, peek, n);
+	}
 	mss_now = tcp_current_mss(tp);
 	while (copied < total) {
 		struct rt_buf *skb = tp->wq.tail;

@@ -833,7 +833,7 @@ IPv4 inbound:
 ...
 ```
 
-The log keeps 320 entries (about 68 KB, taken the first time something is
+The log keeps 320 entries (about 95 KB, taken the first time something is
 logged), in local time once the clock is set (`+N s` since the start
 before that). The same thing again within 10 seconds is counted on the entry
 before ("and 3 more") and at most 50 new entries a second are written, so
@@ -843,8 +843,33 @@ a flood cannot fill it:
 2026-12-30 14:05:09 deny in "default" - ICMP 192.0.2.99:0 -> 10.0.0.15:0 eth0 (and 2 more)
 2026-12-30 14:05:17 deny out "No telemetry" Tracker TCP -> 203.0.113.5:443
 2026-12-30 14:06:02 allow out "Web" IBrowse TCP 10.0.0.15:49152 -> 93.184.216.34:443 eth0 #41 start
-2026-12-30 14:11:14 allow out "Web" IBrowse TCP 10.0.0.15:49152 -> 93.184.216.34:443 eth0 #41 end tcp-fin 312s, sent 18311, received 2204811
+2026-12-30 14:06:02 dns IBrowse www.example.com A+AAAA NOERROR 2 answers 2606:2800:21f:cb07::1 41 ms
+2026-12-30 14:11:14 allow out "Web" IBrowse TCP 10.0.0.15:49152 -> 93.184.216.34:443 (www.example.com) sni www.example.com eth0 #41 end tcp-fin 312s, sent 18311, received 2204811
 ```
+
+While the policy is in use, the log also has every name a program looks
+up (`dns` lines): the program, the name, what it asked for (`A`, `AAAA`
+or both), the answer (`NOERROR`, `NXDOMAIN` for a name that doesn't
+exist, `SERVFAIL` when no server answered), how many addresses and the
+first, and how long it took. Most programs ask Riptide (gethostbyname,
+getaddrinfo), and those lookups are logged whether the answer came from
+a DNS server, the cache or the hosts file. A program that sends its own
+DNS queries to port 53 gets its answers logged from the packets, with
+its session number and the server it asked; an answer to a query it
+didn't send isn't logged. Riptide's own lookups (the time server, the
+syslog server) aren't. `policy dnslog off` stops all of it; a firewall
+calls this a DNS log, and it's the quickest way to see what a program
+talks to, or what a new program phones home to. A name you'd rather keep
+off a log server is a reason to turn it off.
+
+A TCP connection's first write is checked for a TLS ClientHello, and the
+server name in it (SNI, [RFC 6066](https://www.rfc-editor.org/rfc/rfc6066)
+section 3) goes with the session: `sni` in `policy sessions` and the
+log, `tls_sni=` on its interim and end entries. It's the name the
+program asked the server for, so it says which site an HTTPS connection
+is to even when the address is a shared CDN's. Only the first write is
+read (the first 1 KB of it) and nothing is changed or kept beyond the
+name; a ClientHello with an encrypted name (ECH) has none to show.
 
 Zones are how the firewall knows which networks you trust. Every
 interface is in exactly one: the zone you put it in, or `Other` if you
@@ -889,7 +914,7 @@ messages carry, with names a log server can use as they are:
 
 | Field | What it is |
 |-------|------------|
-| `event` | `start`, `interim` or `end` for a session; `allow`, `deny` or `drop` for something decided alone (a ping, a refused connection) |
+| `event` | `start`, `interim` or `end` for a session; `dns` for a lookup; `allow`, `deny` or `drop` for something decided alone (a ping, a refused connection) |
 | `action` | the rule's (or default's) action: `allow`, `deny`, `drop` |
 | `fw_action` | what happened on the wire: `permit`; `reject` (refused with an answer: a reset, a port unreachable); `deny` (refused on the Amiga, the program gets `EACCES`, nothing sent); `drop` (nothing at all); `reset` (a session ended by a policy change or `CLEAR`) |
 | `session_id` | the session's number (all its entries have the same one) |
@@ -906,6 +931,9 @@ messages carry, with names a log server can use as they are:
 | `tcp_flags_sent`, `tcp_flags_received` | TCP: every flag seen each way, as NetFlow writes them (`S` SYN, `A` ACK, `P` PSH, `F` FIN, `R` RST, `U`, `E`, `C`) |
 | `syn_sent`, `syn_received`, `ack_sent`, `ack_received` | TCP: SYNs (more than one: the handshake was retried) and pure ACKs (no data, SYN, FIN or RST) each way |
 | `rtt_us`, `retransmits` | TCP, interim and end: the smoothed round trip in microseconds, the segments sent again |
+| `tls_sni` | TCP, interim and end: the server name of its TLS ClientHello |
+| `query`, `qtype`, `rcode`, `answers`, `answer`, `response_ms` | `event=dns`: the name looked up, `A`, `AAAA` or `A+AAAA` (or the type a program's own query asked), the answer's code, how many addresses, the first, and the time to the answer |
+| `resolver=riptide` | `event=dns`: a lookup through Riptide's resolver; those have no addresses or ports (a program's own query has its session's) |
 
 A connection going out that's refused is stopped before it has an
 address and port of its own, so it shows `src=-` and no `sport=`. An

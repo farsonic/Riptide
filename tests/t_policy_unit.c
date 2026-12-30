@@ -178,6 +178,29 @@ static void inject_udp(u16 sport, u16 dport)
 	poll_stack();
 }
 
+/* a datagram with this payload */
+static void inject_udp_data(u16 sport, u16 dport, const u8 *p, u32 n)
+{
+	struct rt_buf *b = rt_buf_alloc(RT_BUF_HEADROOM, 28 + n);
+	u8 *d = rt_buf_put(b, 28 + n), *uh = d + 20;
+	struct rt_iphdr *ip = (struct rt_iphdr *)d;
+
+	memset(d, 0, 28);
+	ip_hdr(ip, RT_IPPROTO_UDP);
+	ip->tot_len = rt_htons((u16)(28 + n));
+	ip->check = rt_inet_csum(d, 20);
+	rt_put_be16(uh, sport);
+	rt_put_be16(uh + 2, dport);
+	rt_put_be16(uh + 4, (u16)(8 + n));
+	memcpy(uh + 8, p, n);
+	rt_buf_pull(b, 20);
+	b->netif = &tun;
+	rt_lock();
+	rt_udp_input(b, ip);
+	rt_unlock();
+	poll_stack();
+}
+
 static void inject_echo(void)
 {
 	struct rt_iphdr ip;
@@ -703,6 +726,144 @@ static void test_apps(void)
 	CHECK(cmd("policy apps") == 0 && !strstr(out, "Games") && strstr(out, "web       tcp/80,443"));
 }
 
+/* names in the log: a TLS connection's server name, a program's own DNS
+ * query and its answer, and lookups through Riptide's resolver */
+static void test_names(void)
+{
+	/* a ClientHello for www.example.org: record, handshake header,
+	 * version, random, no session id, two suites, null compression,
+	 * then supported_versions before server_name (order varies) */
+	static const u8 hello[] = {
+		22, 3, 1, 0, 80, 1, 0, 0, 76, 3, 3,
+		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+		17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+		0, 0, 4, 0x13, 0x01, 0x13, 0x02, 1, 0, 0, 31,
+		0, 43, 0, 3, 2, 3, 4,
+		0, 0, 0, 20, 0, 18, 0, 0, 15, 'w', 'w', 'w', '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'o', 'r', 'g'
+	};
+	/* a query for www.example.org A (ID 0x4242), and its answer: a CNAME
+	 * then the address, names compressed */
+	static const u8 q[] = {
+		0x42, 0x42, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+		3, 'w', 'w', 'w', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'o', 'r', 'g', 0, 0, 1, 0, 1
+	};
+	static const u8 ans[] = {
+		0x42, 0x42, 0x81, 0x80, 0, 1, 0, 2, 0, 0, 0, 0,
+		3, 'w', 'w', 'w', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'o', 'r', 'g', 0, 0, 1, 0, 1,
+		0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 2, 0xc0, 16,
+		0xc0, 16, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 93, 184, 216, 34
+	};
+	static const u8 nx[] = {
+		0x43, 0x43, 0x81, 0x83, 0, 1, 0, 0, 0, 0, 0, 0,
+		4, 'n', 'o', 'p', 'e', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0, 0, 28, 0, 1
+	};
+	u8 q2[sizeof(q)];
+	struct rt_sockaddr_in a = t_sa(0, 21), dns = t_sa(PEER, 53), me = t_sa(0, 5353);
+	u32 addrs[4];
+	int fd, c, ufd;
+
+	reset();
+	CHECK(cfg("policy ipv4 in allow name=\"FTP\" program=ftpd proto=tcp port=21 log=all") == 0);
+	CHECK(cfg("policy ipv4 out allow name=\"DNS\" program=dig proto=udp log=all") == 0);
+	CHECK(cfg("policy ipv4 in default deny") == 0);
+	CHECK(cmd("policy logfile build/host/t_policy_names.txt") == 0);
+	/* TLS: the first write's server name */
+	fd = sock("ftpd", RT_SOCK_STREAM);
+	CHECK(rt_api_bind(&ctx, fd, &a, sizeof(a)) == 0);
+	CHECK(rt_api_listen(&ctx, fd, 4) == 0);
+	handshake(42000, 21);
+	CHECK((c = rt_api_accept(&ctx, fd, NULL, NULL)) >= 0);
+	CHECK(rt_api_send(&ctx, c, hello, sizeof(hello), 0) == (int)sizeof(hello));
+	poll_stack();
+	CHECK((cmd("policy sessions") == 0 && strstr(out, " sni www.example.org ")) || (fprintf(stderr, "%s", out), 0));
+	CHECK(cmd("policy sessions host=*.example.org") == 0 && strstr(out, "sni www.example.org"));
+	CHECK(cmd("policy sessions host=*.example.com") == 0 && !strstr(out, "sni"));
+	/* a second write is not read again; a write that is not TLS gives none */
+	inject_tcp(42000, 21, 1001, 0, F_RST);
+	handshake(42001, 21);
+	CHECK((c = rt_api_accept(&ctx, fd, NULL, NULL)) >= 0);
+	CHECK(rt_api_send(&ctx, c, "220 hello\r\n", 11, 0) == 11);
+	CHECK(rt_api_send(&ctx, c, hello, sizeof(hello), 0) == (int)sizeof(hello));
+	poll_stack();
+	CHECK(cmd("policy sessions") == 0 && !strstr(out, "sni"));
+	inject_tcp(42001, 21, 1001, 0, F_RST);
+	/* a truncated ClientHello: nothing, and nothing read past it */
+	handshake(42002, 21);
+	CHECK((c = rt_api_accept(&ctx, fd, NULL, NULL)) >= 0);
+	CHECK(rt_api_send(&ctx, c, hello, sizeof(hello) - 5, 0) == (int)sizeof(hello) - 5);
+	poll_stack();
+	CHECK(cmd("policy sessions") == 0 && !strstr(out, "sni"));
+	inject_tcp(42002, 21, 1001, 0, F_RST);
+	tick(1);
+	CHECK(file_has("build/host/t_policy_names.txt", "event=end ") &&
+	      file_has("build/host/t_policy_names.txt", " tls_sni=www.example.org"));
+	/* a program's own query: its answer is logged with the question */
+	ufd = sock("dig", RT_SOCK_DGRAM);
+	CHECK(rt_api_bind(&ctx, ufd, &me, sizeof(me)) == 0);
+	CHECK(rt_api_sendto(&ctx, ufd, q, sizeof(q), 0, &dns, sizeof(dns)) == (int)sizeof(q));
+	poll_stack();
+	rt_host_advance_clock(12);
+	cmd("policy log clear");
+	inject_udp_data(53, 5353, ans, sizeof(ans));
+	CHECK((cmd("policy log") == 0 && strstr(out, " dns dig www.example.org A NOERROR 1 answer 93.184.216.34 1") && strstr(out, " ms from 10.10.0.2 #")) ||
+	      (fprintf(stderr, "%s", out), 0));
+	tick(1);           /* to the file before the clear */
+	/* an answer to nothing it asked (or asked already answered): not logged */
+	cmd("policy log clear");
+	inject_udp_data(53, 5353, ans, sizeof(ans));
+	CHECK(cmd("policy log") == 0 && !strstr(out, " dns "));
+	/* NXDOMAIN for an AAAA */
+	memcpy(q2, q, sizeof(q));
+	q2[0] = q2[1] = 0x43;
+	CHECK(rt_api_sendto(&ctx, ufd, q2, sizeof(q2), 0, &dns, sizeof(dns)) == (int)sizeof(q2));
+	poll_stack();
+	inject_udp_data(53, 5353, nx, sizeof(nx));
+	CHECK((cmd("policy log") == 0 && strstr(out, " dns dig nope.example AAAA NXDOMAIN")) || (fprintf(stderr, "%s", out), 0));
+	/* a broken answer (a pointer loop) is not logged and does no harm */
+	{
+		u8 bad[sizeof(ans)];
+		memcpy(bad, ans, sizeof(ans));
+		bad[12] = 0xc0;
+		bad[13] = 12;
+		CHECK(rt_api_sendto(&ctx, ufd, q, sizeof(q), 0, &dns, sizeof(dns)) == (int)sizeof(q));
+		poll_stack();
+		cmd("policy log clear");
+		inject_udp_data(53, 5353, bad, sizeof(bad));
+		CHECK(cmd("policy log") == 0 && !strstr(out, " dns "));
+	}
+	/* through the resolver: the program, the name and the answer */
+	CHECK(cfg("host games.example 10.10.0.2") == 0);
+	cmd("policy log clear");
+	rt_host_set_program("AWeb");
+	CHECK(rt_resolve_name("games.example", addrs, 4, NULL, 0) == 1);
+	CHECK(rt_resolve_name("10.1.2.3", addrs, 4, NULL, 0) == 1);       /* a literal: not a lookup */
+	rt_host_set_program("");
+	CHECK(rt_resolve_name("games.example", addrs, 4, NULL, 0) == 1);   /* Riptide's own: not logged */
+	CHECK((cmd("policy log") == 0 && strstr(out, " dns AWeb games.example A NOERROR 1 answer 10.10.0.2 ") &&
+	       !strstr(out, "10.1.2.3") && strstr(out, "(the last") == NULL) || (fprintf(stderr, "%s", out), 0));
+	tick(1);
+	CHECK(file_has("build/host/t_policy_names.txt",
+	               "event=dns action=allow fw_action=permit dir=out app=dns resolver=riptide program=AWeb "
+	               "query=games.example qtype=A rcode=NOERROR answers=1 answer=10.10.0.2 response_ms=") &&
+	      file_has("build/host/t_policy_names.txt", "event=dns action=allow fw_action=permit session_id=") &&
+	      file_has("build/host/t_policy_names.txt", " query=www.example.org qtype=A rcode=NOERROR answers=1 "
+	                                                 "answer=93.184.216.34 response_ms=1"));
+	/* dnslog off: none */
+	CHECK(cmd("policy dnslog off") == 0 && cmd("policy") == 0 && strstr(out, "DNS lookups not logged"));
+	cmd("policy log clear");
+	rt_host_set_program("AWeb");
+	CHECK(rt_resolve_name("games.example", addrs, 4, NULL, 0) == 1);
+	rt_host_set_program("");
+	CHECK(cmd("policy log") == 0 && strstr(out, "empty"));
+	CHECK(cmd("policy dnslog maybe") < 0);
+	cmd("policy logfile off");
+	rt_api_close(&ctx, ufd);
+	rt_api_close(&ctx, fd);
+	poll_stack();
+	reset();
+	CHECK(cmd("policy") == 0 && !strstr(out, "DNS lookups not logged"));
+}
+
 /* the zones' log=, and the log to a rotated file and to syslog */
 /* the session table: TCP from ESTABLISHED to its end, UDP conversations
  * until idle or closed, end and interim entries, and a policy change
@@ -980,6 +1141,7 @@ int main(void)
 	test_inbound();
 	test_apps();
 	test_sessions();
+	test_names();
 	test_export();
 
 	rt_ctx_destroy(&ctx);

@@ -62,6 +62,10 @@ commit, and `make elk-up` picks them up.
   Security give a flow, so Riptide's entries can be lined up with theirs.
 - `riptide.verdict` (permit, reject, deny, drop, reset) and the TCP
   flags by name.
+- DNS lookups as ECS `dns.question.name`, `dns.question.type`,
+  `dns.response_code` and `dns.resolved_ip`, and the TLS server name as
+  `tls.client.server_name`; the dashboard lists the names looked up and
+  the TLS server names by bytes.
 
 ## Checking it
 
@@ -75,6 +79,7 @@ blocked tracker; the remote addresses are made up) into the running
 containers, then asks Elasticsearch whether every field arrived and
 has the right type: each event and verdict, states, TCP flags, SYN and
 ACK counts, RTT, zones, host names, country, AS, location, Community ID,
-the ECS 5-tuple and totals. Run it after changing the log format, the
+the ECS 5-tuple and totals, DNS lookups (through the resolver and a
+program's own, NXDOMAIN, response times) and TLS server names. Run it after changing the log format, the
 pipeline or the dashboard. `build/host/elk_feed 600` on its own makes
 ten minutes of traffic to look at.
