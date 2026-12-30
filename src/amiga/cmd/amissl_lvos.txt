@@ -1,0 +1,64 @@
+# Riptide - AmiSSL (https://github.com/jens-maus/amissl), for rtupdate's
+# HTTPS. Only the calls rtupdate makes. AmiSSL 6 (OpenSSL 4.1, API
+# AMISSL_V41x) reset the jump table, so there are two tables: amissl6 for 6.x
+# and amissl5 for 5.1-5.27 (OpenSSL 3, API AMISSL_V303). Bias and registers
+# are from AmiSSL's amissl_lib.sfd of 5.27 and 6.2, and match its generated
+# inline headers (tests/amiga/check_amissl.sh checks them against a
+# checkout). Written here, not copied: AmiSSL is Apache-2.0.
+# Format: see tools/gen_lvos.py.
+# SPDX-License-Identifier: GPL-2.0-only
+
+@lib amisslmaster AmiSSLMasterBase
+36  APTR OpenAmiSSL()
+42  void CloseAmiSSL()
+60  LONG OpenAmiSSLTagList(LONG apiVersion d0, const struct TagItem* tags a0)
+
+@lib amissl6 AmiSSL6Base callprefix=S6_
+2718   ULONG ERR_get_error()
+2760   void ERR_error_string_n(ULONG e d0, STRPTR buf a0, ULONG len d1)
+5958   void RAND_seed(const void* buf a0, LONG num d0)
+6072   APTR SSL_CTX_new(APTR meth a0)
+6078   void SSL_CTX_free(APTR ctx a0)
+6186   LONG SSL_set_fd(APTR ssl a0, LONG fd d0)
+6474   void SSL_CTX_set_verify(APTR ctx a0, LONG mode d0, APTR cb a1)
+6546   APTR SSL_new(APTR ctx a0)
+6582   void SSL_free(APTR ssl a0)
+6594   LONG SSL_connect(APTR ssl a0)
+6600   LONG SSL_read(APTR ssl a0, APTR buf a1, LONG num d0)
+6612   LONG SSL_write(APTR ssl a0, const void* buf a1, LONG num d0)
+6618   LONG SSL_ctrl(APTR ssl a0, LONG cmd d0, LONG larg d1, APTR parg a1)
+6630   LONG SSL_CTX_ctrl(APTR ctx a0, LONG cmd d0, LONG larg d1, APTR parg a1)
+6642   LONG SSL_get_error(APTR ssl a0, LONG ret d0)
+6678   LONG SSL_shutdown(APTR ssl a0)
+6846   LONG SSL_CTX_set_default_verify_paths(APTR ctx a0)
+6852   LONG SSL_CTX_load_verify_locations(APTR ctx a0, CONST_STRPTR file a1, CONST_STRPTR path a2)
+6894   LONG SSL_get_verify_result(APTR ssl a0)
+7398   CONST_STRPTR X509_verify_cert_error_string(LONG n d0)
+16086  LONG X509_VERIFY_PARAM_set1_host(APTR param a0, CONST_STRPTR name a1, ULONG namelen d0)
+16284  APTR SSL_get0_param(APTR ssl a0)
+18132  APTR TLS_client_method()
+
+@lib amissl5 AmiSSL5Base callprefix=S5_
+3960   ULONG ERR_get_error()
+4026   void ERR_error_string_n(ULONG e d0, STRPTR buf a0, ULONG len d1)
+8070   void RAND_seed(const void* buf a0, LONG num d0)
+8208   APTR SSL_CTX_new(APTR meth a0)
+8214   void SSL_CTX_free(APTR ctx a0)
+8358   LONG SSL_set_fd(APTR ssl a0, LONG fd d0)
+8700   void SSL_CTX_set_verify(APTR ctx a0, LONG mode d0, APTR cb a1)
+8784   APTR SSL_new(APTR ctx a0)
+8820   void SSL_free(APTR ssl a0)
+8832   LONG SSL_connect(APTR ssl a0)
+8838   LONG SSL_read(APTR ssl a0, APTR buf a1, LONG num d0)
+8850   LONG SSL_write(APTR ssl a0, const void* buf a1, LONG num d0)
+8856   LONG SSL_ctrl(APTR ssl a0, LONG cmd d0, LONG larg d1, APTR parg a1)
+8868   LONG SSL_CTX_ctrl(APTR ctx a0, LONG cmd d0, LONG larg d1, APTR parg a1)
+8880   LONG SSL_get_error(APTR ssl a0, LONG ret d0)
+8994   LONG SSL_shutdown(APTR ssl a0)
+9168   LONG SSL_CTX_set_default_verify_paths(APTR ctx a0)
+9174   LONG SSL_CTX_load_verify_locations(APTR ctx a0, CONST_STRPTR file a1, CONST_STRPTR path a2)
+9222   LONG SSL_get_verify_result(APTR ssl a0)
+9828   CONST_STRPTR X509_verify_cert_error_string(LONG n d0)
+24006  LONG X509_VERIFY_PARAM_set1_host(APTR param a0, CONST_STRPTR name a1, ULONG namelen d0)
+24264  APTR SSL_get0_param(APTR ssl a0)
+26934  APTR TLS_client_method()

@@ -479,13 +479,16 @@ def parse_sfd(path):
         elif line.startswith('=='):
             continue
         else:
-            m = re.match(r'.*?\b(\w+)\s*\((.*?)\)\s*\((.*?)\)\s*$', line)
-            if not m:
+            # the name before the first '(', the registers in the last ( )
+            # (an argument may be a function pointer)
+            m = re.match(r'.*?\b(\w+)\s*\(', line)
+            r = re.search(r'\)\s*\(([^()]*)\)\s*$', line)
+            if not m or not r:
                 continue
             if skip:              # the varargs stub shares the previous vector
                 skip = False
                 continue
-            regs = [r.strip().lower() for r in re.split('[,/]', m.group(3)) if r.strip()]
+            regs = [x.strip().lower() for x in re.split('[,/]', r.group(1)) if x.strip()]
             funcs[m.group(1)] = (bias, regs)
             bias += 6
     return funcs
@@ -516,7 +519,27 @@ def check_lvos(table, lib, fd, rename=None, allow_extra=(), max_bias=None):
     return ok
 
 
+def check_amissl():
+    """src/amiga/cmd/amissl_lvos.txt against AmiSSL's own SFD files:
+    AMISSL6_SFD and AMISSL5_SFD, the include/sfd folders of a 6.x and a
+    5.x checkout of github.com/jens-maus/amissl (each has amissl_lib.sfd and
+    amisslmaster_lib.sfd)."""
+    ok = True
+    t = os.path.join(ROOT, 'src/amiga/cmd/amissl_lvos.txt')
+    for env, lib in (('AMISSL6_SFD', 'amissl6'), ('AMISSL5_SFD', 'amissl5')):
+        d = os.environ.get(env)
+        if not d or not os.path.isfile(os.path.join(d, 'amissl_lib.sfd')):
+            print('SKIP %s: set %s to the include/sfd folder of an AmiSSL checkout' % (lib, env))
+            continue
+        ok &= check_lvos(t, lib, os.path.join(d, 'amissl_lib.sfd'))
+        ok &= check_lvos(t, 'amisslmaster', os.path.join(d, 'amisslmaster_lib.sfd'))
+    return ok
+
+
 def main():
+    if os.environ.get('AMISSL6_SFD') or os.environ.get('AMISSL5_SFD'):
+        if not check_amissl():
+            return 1
     ndk = os.environ.get('NDK')
     compat = os.environ.get('COMPAT_SDK')
     # MUI_SDK: the Developer drawer of mui38dev.lha (C/Include, FD)
