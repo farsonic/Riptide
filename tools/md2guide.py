@@ -140,14 +140,35 @@ def body(lines):
                 item.append(lines[i].strip())
                 i += 1
             pre = '  ' * (depth + 1)
-            out += wrap(inline(esc(' '.join(item))), pre + ' ' * (len(mark) + 1), pre + mark + ' ')
-            # an indented code block inside the item
-            if i < len(lines) and lines[i].strip().startswith('```'):
-                i += 1
-                while i < len(lines) and not lines[i].strip().startswith('```'):
-                    out.append('      ' + esc(lines[i].strip('\n')))
+            cont = pre + ' ' * (len(mark) + 1)
+            out += wrap(inline(esc(' '.join(item))), cont, pre + mark + ' ')
+            # what else belongs to the item: indented code blocks and
+            # paragraphs, right after it or after a blank line
+            while True:
+                j = i
+                while j < len(lines) and not lines[j].strip():
+                    j += 1
+                if j >= len(lines) or not lines[j].startswith('   ') \
+                        or re.match(r'\s*(\*|\d+\.) ', lines[j]):
+                    break
+                if j > i:
+                    out.append('')
+                i = j
+                if lines[i].strip().startswith('```'):
+                    ind = len(lines[i]) - len(lines[i].lstrip())
                     i += 1
-                i += 1
+                    while i < len(lines) and not lines[i].strip().startswith('```'):
+                        out.append(cont + '  ' + esc(lines[i][ind:] if lines[i][:ind].strip() == '' else lines[i].strip()))
+                        i += 1
+                    i += 1
+                else:
+                    text = []
+                    while i < len(lines) and lines[i].startswith('   ') and lines[i].strip() \
+                            and not lines[i].strip().startswith('```') \
+                            and not re.match(r'\s*(\*|\d+\.) ', lines[i]):
+                        text.append(lines[i].strip())
+                        i += 1
+                    out += wrap(inline(esc(' '.join(text))), cont, cont)
             if i < len(lines) and not lines[i].strip():
                 out.append('')
             continue
