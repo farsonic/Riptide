@@ -131,7 +131,8 @@ static const u64 k512[80] = {
 
 static void s512_block(struct up_sha512 *s, const u8 *p)
 {
-	u64 w[80], a, b, c, d, e, f, g, h, t1, t2;
+	static u64 w[80];             /* static: 4 KB of stack on a 68k */
+	u64 a, b, c, d, e, f, g, h, t1, t2;
 	int i, j;
 
 	for (i = 0; i < 16; i++) {

@@ -70,11 +70,12 @@ static void clean_dots(char *s)
 
 int up_lha_next(const struct up_io *io, u32 *off, struct up_lha_entry *e)
 {
-	u8 h[256 + 32], x[512];
+	/* static: a 68k Shell gives commands 4 KB of stack (not reentrant) */
+	static u8 h[256 + 32], x[512];
+	static char dirpart[256];
 	s32 got;
 	u32 hsize, at = 0, base;
 	int level;
-	char dirpart[256];
 	u32 dlen = 0;
 
 	memset(e, 0, sizeof(*e));
@@ -450,13 +451,14 @@ int up_lha_extract(const struct up_io *io, const struct up_lha_entry *e, void *w
 	if (e->dir)
 		return 0;
 	if (!memcmp(e->method, "-lh0-", 5)) {
-		u8 buf[4096];
+		u8 *buf = (u8 *)work;               /* not the stack: 4 KB on a 68k */
+		const u32 bsz = 4096;
 		if (e->packed != e->size) {
 			*why = "sizes differ in a stored entry";
 			return -1;
 		}
 		while (done < e->size) {
-			u32 n = e->size - done > sizeof(buf) ? (u32)sizeof(buf) : e->size - done;
+			u32 n = e->size - done > bsz ? bsz : e->size - done;
 			if (io->read(io->ctx, e->data_off + done, buf, n) != (s32)n) {
 				*why = "archive cut short";
 				return -1;

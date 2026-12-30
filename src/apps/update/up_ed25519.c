@@ -84,9 +84,14 @@ static void fe_mul(fe r, const fe a, const fe b)
 	int i, j;
 
 	memset(t, 0, sizeof(t));
-	for (i = 0; i < 16; i++)
+	/* Limbs are below 2^18 here (carried, or a sum or difference of two
+	 * or three carried ones), so a 32x32->64 product is exact: one muls.l
+	 * on a 68020 instead of a call for a 64x64 multiply. */
+	for (i = 0; i < 16; i++) {
+		s32 ai = (s32)a[i];
 		for (j = 0; j < 16; j++)
-			t[i + j] += a[i] * b[j];
+			t[i + j] += (s64)ai * (s32)b[j];
+	}
 	for (i = 0; i < 15; i++)
 		t[i] += 38 * t[i + 16];
 	for (i = 0; i < 16; i++)
@@ -205,7 +210,9 @@ static void consts(void)
 
 static void pt_add(struct pt *r, const struct pt *p, const struct pt *q)
 {
-	fe a, b, c, d, e, f, g, h, t;
+	/* static here and below: a 68k Shell gives commands 4 KB of stack, and
+	 * a field element is 128 bytes (verification is not reentrant) */
+	static fe a, b, c, d, e, f, g, h, t;
 
 	fe_sub(a, p->y, p->x);
 	fe_sub(t, q->y, q->x);
@@ -238,7 +245,7 @@ static void pt_zero(struct pt *r)
 /* [s]P, s 32 bytes little-endian */
 static void pt_mul(struct pt *r, const struct pt *p, const u8 s[32])
 {
-	struct pt q;
+	static struct pt q;
 	int i;
 
 	pt_zero(&q);
@@ -253,7 +260,7 @@ static void pt_mul(struct pt *r, const struct pt *p, const u8 s[32])
 /* RFC 8032 5.1.3; -1 when it is not a point */
 static int pt_decode(struct pt *r, const u8 in[32])
 {
-	fe u, v, v3, x, chk, t;
+	static fe u, v, v3, x, chk, t;
 	int sign = in[31] >> 7;
 
 	fe_unpack(r->y, in);
@@ -327,7 +334,8 @@ static void mod_l(u8 r[32], const u8 in[64])
 	for (i = 63; i >= 32; i--) {
 		carry = 0;
 		for (j = i - 32; j < i - 12; j++) {
-			x[j] += carry - 16 * x[i] * L_BYTES[j - (i - 32)];
+			s64 l = L_BYTES[j - (i - 32)];
+			x[j] += carry - 16 * x[i] * l;
 			carry = (x[j] + 128) >> 8;
 			x[j] -= carry * 256;
 		}
@@ -336,15 +344,22 @@ static void mod_l(u8 r[32], const u8 in[64])
 	}
 	carry = 0;
 	for (j = 0; j < 32; j++) {
-		x[j] += carry - (x[31] >> 4) * L_BYTES[j];
+		s64 l = L_BYTES[j];
+		x[j] += carry - (x[31] >> 4) * l;
 		carry = x[j] >> 8;
 		x[j] &= 255;
 	}
-	for (j = 0; j < 32; j++)
-		x[j] -= carry * L_BYTES[j];
+	for (j = 0; j < 32; j++) {
+		s64 l = L_BYTES[j];
+		x[j] -= carry * l;
+	}
+	/* plain temporaries here and above: vbcc 0.9 miscompiles
+	 * "x[j] += carry - 16 * x[i] * L_BYTES[k]" and "x[i + 1] += x[i] >> 8;
+	 * r[i] = (u8)(x[i] & 255);" on long longs (tests/amiga: rtupdate) */
 	for (i = 0; i < 32; i++) {
-		x[i + 1] += x[i] >> 8;
-		r[i] = (u8)(x[i] & 255);
+		s64 v = x[i], c = v >> 8;
+		x[i + 1] = x[i + 1] + c;
+		r[i] = (u8)v;
 	}
 }
 
@@ -364,8 +379,9 @@ static int below_l(const u8 s[32])
 
 int up_ed25519_verify(const u8 sig[64], const void *msg, u32 len, const u8 pk[32])
 {
-	struct up_sha512 h;
-	struct pt a, b, sb, ha;
+	static struct up_sha512 h;
+	static struct pt a, b, sb, ha;
+	static fe z;
 	u8 dig[64], k[32], chk[32];
 
 	consts();
@@ -380,12 +396,9 @@ int up_ed25519_verify(const u8 sig[64], const void *msg, u32 len, const u8 pk[32
 	up_sha512_final(&h, dig);
 	mod_l(k, dig);
 	/* [S]B + [k](-A) must encode to R */
-	{
-		fe z;
-		fe_set(z, 0);
-		fe_sub(a.x, z, a.x);
-		fe_sub(a.t, z, a.t);
-	}
+	fe_set(z, 0);
+	fe_sub(a.x, z, a.x);
+	fe_sub(a.t, z, a.t);
 	pt_mul(&sb, &b, sig + 32);
 	pt_mul(&ha, &a, k);
 	pt_add(&sb, &sb, &ha);
