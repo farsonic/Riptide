@@ -116,13 +116,18 @@ static u32 ws(const char *s, u32 len, u32 p)
 	return p;
 }
 
-int up_json_string(const char *s, u32 len, const char *key, char *out, u32 outlen)
+/* the value of KEY in the object at P (a position in S), or -1 */
+static s32 json_find(const char *s, u32 len, u32 p, const char *key)
 {
-	u32 p = ws(s, len, 0), klen = (u32)strlen(key);
+	u32 klen = (u32)strlen(key);
 
-	if (p >= len || s[p] != '{' || !outlen)
+	p = ws(s, len, p);
+	if (p >= len || s[p] != '{')
 		return -1;
 	p++;
+	p = ws(s, len, p);
+	if (p < len && s[p] == '}')
+		return -1;
 	for (;;) {
 		u32 ks, ke;
 		p = ws(s, len, p);
@@ -141,41 +146,79 @@ int up_json_string(const char *s, u32 len, const char *key, char *out, u32 outle
 		if (p >= len || s[p] != ':')
 			return -1;
 		p = ws(s, len, p + 1);
-		if (ke - ks == klen && !memcmp(s + ks, key, klen)) {
-			u32 n = 0;
-			if (p >= len || s[p] != '"')
-				return -1;           /* not a string */
-			p++;
-			while (p < len && s[p] != '"') {
-				char c = s[p++];
-				if (c == '\\' && p < len) {
-					c = s[p++];
-					if (c == 'n')
-						c = '\n';
-					else if (c == 't')
-						c = '\t';
-					else if (c == 'r')
-						c = '\r';
-					else if (c == 'u') {
-						/* \uXXXX: ASCII kept, the rest as '?' */
-						u32 v = 0, i;
-						for (i = 0; i < 4 && p < len; i++) {
-							int h = hexval(s[p++]);
-							v = v << 4 | (u32)(h < 0 ? 0 : h);
-						}
-						c = v < 128 && v >= 32 ? (char)v : (v == 10 ? '\n' : '?');
-					}
-				}
-				if (n + 1 < outlen)
-					out[n++] = c;
-			}
-			out[n] = 0;
-			return p < len ? (int)n : -1;
-		}
+		if (ke - ks == klen && !memcmp(s + ks, key, klen))
+			return p < len ? (s32)p : -1;
 		p = skip_value(s, len, p);
 		p = ws(s, len, p);
 		if (p >= len || s[p] != ',')
 			return -1;
 		p++;
 	}
+}
+
+/* the string at P into OUT (cut to fit); its length, or -1 */
+static int json_get_string(const char *s, u32 len, u32 p, char *out, u32 outlen)
+{
+	u32 n = 0;
+
+	if (p >= len || s[p] != '"' || !outlen)
+		return -1;
+	p++;
+	while (p < len && s[p] != '"') {
+		char c = s[p++];
+		if (c == '\\' && p < len) {
+			c = s[p++];
+			if (c == 'n')
+				c = '\n';
+			else if (c == 't')
+				c = '\t';
+			else if (c == 'r')
+				c = '\r';
+			else if (c == 'u') {
+				/* \uXXXX: ASCII kept, the rest as '?' */
+				u32 v = 0, i;
+				for (i = 0; i < 4 && p < len; i++) {
+					int h = hexval(s[p++]);
+					v = v << 4 | (u32)(h < 0 ? 0 : h);
+				}
+				c = v < 128 && v >= 32 ? (char)v : (v == 10 ? '\n' : '?');
+			}
+		}
+		if (n + 1 < outlen)
+			out[n++] = c;
+	}
+	out[n] = 0;
+	return p < len ? (int)n : -1;
+}
+
+int up_json_string(const char *s, u32 len, const char *key, char *out, u32 outlen)
+{
+	s32 v = json_find(s, len, 0, key);
+
+	return v < 0 ? -1 : json_get_string(s, len, (u32)v, out, outlen);
+}
+
+int up_json_asset(const char *s, u32 len, const char *name, char *url, u32 urllen)
+{
+	s32 v = json_find(s, len, 0, "assets");
+	u32 p;
+	char got[256];
+
+	if (v < 0 || s[v] != '[')
+		return -1;
+	p = ws(s, len, (u32)v + 1);
+	while (p < len && s[p] != ']') {
+		s32 n = json_find(s, len, p, "name");
+		if (n >= 0 && json_get_string(s, len, (u32)n, got, sizeof(got)) >= 0 && !strcmp(got, name)) {
+			s32 u = json_find(s, len, p, "browser_download_url");
+			return u < 0 ? -1 : json_get_string(s, len, (u32)u, url, urllen);
+		}
+		p = skip_value(s, len, p);
+		p = ws(s, len, p);
+		if (p < len && s[p] == ',')
+			p = ws(s, len, p + 1);
+		else if (p >= len || s[p] != ']')
+			return -1;
+	}
+	return -1;
 }

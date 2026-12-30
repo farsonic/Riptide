@@ -62,6 +62,42 @@ int  up_version_newer(const char *a, const char *b);
 /* A string member of a JSON object at the top level (e.g. "tag_name"),
  * unescaped into out; its length, or -1 when not there. */
 int  up_json_string(const char *json, u32 len, const char *key, char *out, u32 outlen);
+/* ---- HTTPS (the TLS is the caller's) ---- */
+
+struct up_url {
+	char host[256];
+	u16  port;
+	char path[1024];     /* with the query */
+};
+/* https://host[:port][/path][?query]; anything else -1 (no http, no
+ * user@, no spaces or control characters) */
+int  up_url_parse(const char *url, struct up_url *u);
+/* a redirect's Location against the URL it came from: https:// or an
+ * absolute path only (never down to http) */
+int  up_url_resolve(const struct up_url *base, const char *loc, struct up_url *out);
+/* GET request into buf; its length, or -1 if it doesn't fit */
+int  up_http_request(char *buf, u32 n, const struct up_url *u, const char *accept, const char *agent);
+
+struct up_http {
+	int  state, status, interim, chunked, longline;
+	s32  clen;           /* -1: not given */
+	u32  max_body, got, body_seen, chunk_left, nheaders, hbytes, ll;
+	char line[2048];
+	char location[2048];
+	const char *why;     /* when it failed */
+	int (*out)(void *ctx, const u8 *p, u32 n);
+	void *octx;
+};
+/* out gets the body of a 200 answer, at most max_body bytes */
+void up_http_init(struct up_http *h, u32 max_body, int (*out)(void *ctx, const u8 *p, u32 n), void *octx);
+/* 0 more please, 1 complete, -1 broken (h->why) */
+int  up_http_feed(struct up_http *h, const u8 *p, u32 n);
+/* the connection closed: 1 if that ends the answer, -1 if it was cut */
+int  up_http_eof(struct up_http *h);
+
+/* the browser_download_url of the release asset NAME in GitHub's release
+ * JSON ("assets": [{"name": ..., "browser_download_url": ...}, ...]) */
+int  up_json_asset(const char *json, u32 len, const char *name, char *url, u32 urllen);
 /* The release key (built in) */
 extern const u8 up_release_key[32];
 

@@ -357,6 +357,194 @@ static void test_names(void)
 	CHECK(up_lha_next(&io, &off, &e) == 0);
 }
 
+/* ---- HTTPS parts ---- */
+
+static void test_url(void)
+{
+	struct up_url u, r;
+
+	CHECK(up_url_parse("https://api.github.com/repos/farsonic/riptide/releases/latest", &u) == 0);
+	CHECK(!strcmp(u.host, "api.github.com") && u.port == 443 && !strcmp(u.path, "/repos/farsonic/riptide/releases/latest"));
+	CHECK(up_url_parse("HTTPS://Example.org:8443", &u) == 0 && u.port == 8443 && !strcmp(u.path, "/"));
+	CHECK(up_url_parse("https://h.test?x=1#frag", &u) == 0 && !strcmp(u.path, "/?x=1"));
+	CHECK(up_url_parse("https://h.test/a#frag", &u) == 0 && !strcmp(u.path, "/a"));
+	CHECK(up_url_parse("http://h.test/", &u) < 0);              /* no plain http */
+	CHECK(up_url_parse("https://user@h.test/", &u) < 0);
+	CHECK(up_url_parse("https://h.test/a b", &u) < 0);
+	CHECK(up_url_parse("https://h.test/a\r\nX: y", &u) < 0);    /* no header injection */
+	CHECK(up_url_parse("https://h.test:0/", &u) < 0);
+	CHECK(up_url_parse("https://h.test:65536/", &u) < 0);
+	CHECK(up_url_parse("https://h.test:/", &u) < 0);
+	CHECK(up_url_parse("https:///x", &u) < 0);
+	CHECK(up_url_parse("https://[::1]/", &u) < 0);
+	CHECK(up_url_parse("ftp://h.test/", &u) < 0);
+	CHECK(up_url_parse("https://h.test/x", &u) == 0);
+	CHECK(up_url_resolve(&u, "https://objects.example/b?sig=1", &r) == 0 && !strcmp(r.host, "objects.example") && !strcmp(r.path, "/b?sig=1"));
+	CHECK(up_url_resolve(&u, "/other", &r) == 0 && !strcmp(r.host, "h.test") && !strcmp(r.path, "/other"));
+	CHECK(up_url_resolve(&u, "http://h.test/down", &r) < 0);    /* never downgrade */
+	CHECK(up_url_resolve(&u, "//evil.test/x", &r) < 0);
+	CHECK(up_url_resolve(&u, "relative", &r) < 0);
+	{
+		char b[512];
+		int n;
+		up_url_parse("https://h.test:8443/p?q", &u);
+		n = up_http_request(b, sizeof(b), &u, "*/*", "Riptide-rtupdate/9");
+		CHECK(n > 0 && !strncmp(b, "GET /p?q HTTP/1.1\r\nHost: h.test:8443\r\n", 38));
+		CHECK(strstr(b, "User-Agent: Riptide-rtupdate/9\r\n") && strstr(b, "Connection: close\r\n\r\n"));
+		CHECK(up_http_request(b, 40, &u, "*/*", "x") < 0);
+	}
+}
+
+struct hsink { u8 buf[4096]; u32 n; };
+static int hsink_out(void *ctx, const u8 *p, u32 n)
+{
+	struct hsink *k = ctx;
+	if (k->n + n > sizeof(k->buf))
+		return -1;
+	memcpy(k->buf + k->n, p, n);
+	k->n += n;
+	return 0;
+}
+
+/* feed a whole response (byte by byte when step is 1); the final result */
+static int feed(const char *resp, u32 len, u32 step, u32 max, struct up_http *h, struct hsink *k, int eof)
+{
+	u32 i;
+	int r = 0;
+
+	k->n = 0;
+	up_http_init(h, max, hsink_out, k);
+	for (i = 0; i < len && r == 0; i += step) {
+		u32 n = len - i < step ? len - i : step;
+		r = up_http_feed(h, (const u8 *)resp + i, n);
+	}
+	if (r == 0 && eof)
+		r = up_http_eof(h);
+	return r;
+}
+
+#define FEED(s, st, mx, eof) feed(s, (u32)strlen(s), st, mx, &h, &k, eof)
+
+static void test_http(void)
+{
+	static struct up_http h;
+	static struct hsink k;
+	u32 st;
+	const char *cl = "HTTP/1.1 200 OK\r\nServer: x\r\nContent-Length: 5\r\n\r\nhelloEXTRA";
+	const char *ch = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+	                 "4;ext=1\r\nWiki\r\n5\r\npedia\r\nE\r\n in\r\n\r\nchunks.\r\n0\r\nX-Trailer: y\r\n\r\n";
+	const char *eofb = "HTTP/1.0 200 OK\r\n\r\nall of it";
+
+	for (st = 1; st <= 64; st = st * 2 + 1) {
+		CHECK(FEED(cl, st, 1000, 0) == 1 && k.n == 5 && !memcmp(k.buf, "hello", 5));
+		CHECK(FEED(ch, st, 1000, 0) == 1 && k.n == 23 && !memcmp(k.buf, "Wikipedia in\r\n\r\nchunks.", 23));
+		CHECK(FEED(eofb, st, 1000, 1) == 1 && k.n == 9);
+	}
+	/* a redirect: its body dropped, Location kept */
+	CHECK(FEED("HTTP/1.1 302 Found\r\nLocation: https://objects.test/f?a=b\r\nContent-Length: 3\r\n\r\nabc", 1, 1000, 0) == 1);
+	CHECK(h.status == 302 && !strcmp(h.location, "https://objects.test/f?a=b") && k.n == 0);
+	/* a 100 Continue before the answer */
+	CHECK(FEED("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", 1, 10, 0) == 1 && h.status == 200 && k.n == 2);
+	/* bare LFs */
+	CHECK(FEED("HTTP/1.1 200 OK\nContent-Length: 2\n\nok", 1, 10, 0) == 1 && k.n == 2);
+	/* 404 with a body: no output */
+	CHECK(FEED("HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\nnope", 1, 10, 0) == 1 && h.status == 404 && k.n == 0);
+	/* a long header we don't use is cut, not an error */
+	{
+		static char big[6000];
+		memcpy(big, "HTTP/1.1 200 OK\r\nContent-Security-Policy: ", 42);
+		memset(big + 42, 'x', 4000);
+		strcpy(big + 4042, "\r\nContent-Length: 2\r\n\r\nok");
+		CHECK(FEED(big, 7, 10, 0) == 1 && k.n == 2);
+		memcpy(big, "HTTP/1.1 302 Found\r\nLocation: https://", 38);
+		memset(big + 38, 'a', 4000);
+		strcpy(big + 4038, "\r\n\r\n");
+		CHECK(FEED(big, 7, 10, 0) < 0);              /* a Location we can't hold */
+	}
+	/* limits and broken answers */
+	CHECK(FEED("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n", 1, 10, 0) < 0);       /* too big, said */
+	CHECK(FEED("HTTP/1.1 200 OK\r\n\r\n0123456789A", 1, 10, 1) < 0);                  /* too big, sent */
+	CHECK(FEED("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nB\r\n0123456789A\r\n0\r\n\r\n", 1, 10, 0) < 0);
+	CHECK(FEED("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel", 1, 10, 1) < 0);    /* cut */
+	CHECK(FEED("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel", 1, 10, 1) < 0);
+	CHECK(FEED("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n", 1, 10, 0) < 0);
+	CHECK(FEED("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nokX\r\n0\r\n\r\n", 1, 10, 0) < 0);
+	CHECK(FEED("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffff\r\n", 1, 10, 0) < 0);
+	CHECK(FEED("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n", 1, 10, 0) < 0);
+	CHECK(FEED("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nok", 1, 10, 0) < 0);
+	CHECK(FEED("HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n", 1, 10, 0) < 0);
+	CHECK(FEED("HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\n\r\n", 1, 10, 0) < 0);
+	CHECK(FEED("HTTP/1.1 200 OK\r\n folded\r\n\r\n", 1, 10, 0) < 0);
+	CHECK(FEED("SSH-2.0-OpenSSH\r\n", 1, 10, 0) < 0);
+	CHECK(FEED("", 1, 10, 1) < 0);
+	/* chunked wins over Content-Length (RFC 9112 6.3) */
+	CHECK(FEED("HTTP/1.1 200 OK\r\nContent-Length: 99\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n", 1, 10, 0) == 1 && k.n == 2);
+	{
+		/* too many header lines */
+		static char many[4000];
+		int i;
+		strcpy(many, "HTTP/1.1 200 OK\r\n");
+		for (i = 0; i < 120; i++)
+			strcat(many, "X-A: b\r\n");
+		strcat(many, "\r\n");
+		CHECK(FEED(many, 13, 10, 1) < 0);
+	}
+	{
+		/* random input: never past a buffer, never more than max out */
+		static u8 r[3000];
+		u32 seed = 1, round, i;
+		for (round = 0; round < 3000; round++) {
+			u32 n = 1 + (seed % sizeof(r));
+			for (i = 0; i < n; i++) {
+				seed = seed * 1103515245u + 12345u;
+				r[i] = (u8)(seed >> 16);
+			}
+			if (round & 1)
+				memcpy(r, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", n < 47 ? n : 47);
+			else if (round & 2)
+				memcpy(r, "HTTP/1.1 200 OK\r\n", n < 17 ? n : 17);
+			up_http_init(&h, 100, hsink_out, &k);
+			k.n = 0;
+			if (up_http_feed(&h, r, n) == 0)
+				up_http_eof(&h);
+			CHECK(k.n <= 100);
+		}
+	}
+}
+
+static void test_json_asset(void)
+{
+	const char *j = "{\"url\":\"x\",\"tag_name\":\"v0.44\",\"draft\":false,\"author\":{\"login\":\"a\",\"id\":1},"
+	                "\"assets\":[{\"name\":\"riptide-0.44.hdf\",\"size\":1,\"uploader\":{\"name\":\"riptide-0.44.lha\"},"
+	                "\"browser_download_url\":\"https://github.com/d/riptide-0.44.hdf\"},"
+	                "{\"browser_download_url\":\"https://github.com/d/riptide-0.44.lha\",\"name\":\"riptide-0.44.lha\"},"
+	                "{\"name\":\"SHA256SUMS\",\"browser_download_url\":\"https://github.com/d/SHA256SUMS\"}],"
+	                "\"body\":\"notes \\\"quoted\\\" [x]\"}";
+	char out[256];
+	u32 n = (u32)strlen(j);
+
+	CHECK(up_json_string(j, n, "tag_name", out, sizeof(out)) == 5 && !strcmp(out, "v0.44"));
+	CHECK(up_json_asset(j, n, "riptide-0.44.lha", out, sizeof(out)) > 0 && !strcmp(out, "https://github.com/d/riptide-0.44.lha"));
+	CHECK(up_json_asset(j, n, "SHA256SUMS", out, sizeof(out)) > 0 && !strcmp(out, "https://github.com/d/SHA256SUMS"));
+	CHECK(up_json_asset(j, n, "SHA256SUMS.sig", out, sizeof(out)) < 0);
+	CHECK(up_json_asset("{\"assets\":[]}", 13, "x", out, sizeof(out)) < 0);
+	CHECK(up_json_asset("{\"assets\":{}}", 13, "x", out, sizeof(out)) < 0);
+	CHECK(up_json_asset("{\"assets\":[{\"name\":\"x\"", 22, "x", out, sizeof(out)) < 0);
+	CHECK(up_json_asset("{\"message\":\"Not Found\"}", 23, "x", out, sizeof(out)) < 0);
+	{
+		/* every prefix of it: no read past the end */
+		u32 i;
+		for (i = 0; i < n; i++) {
+			char *c = malloc(i ? i : 1);
+			memcpy(c, j, i);
+			up_json_asset(c, i, "riptide-0.44.lha", out, sizeof(out));
+			up_json_string(c, i, "tag_name", out, sizeof(out));
+			free(c);
+		}
+		CHECK(1);
+	}
+}
+
 int main(void)
 {
 	test_sha();
@@ -364,6 +552,9 @@ int main(void)
 	test_release();
 	test_names();
 	test_lha();
+	test_url();
+	test_http();
+	test_json_asset();
 	printf("t_update: %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }
