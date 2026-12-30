@@ -148,6 +148,8 @@ Riptide NTP [STATUS|ON|OFF|SYNC|SERVER...|INTERVAL S|STEP MS|BATTCLOCK ON|OFF]
 Riptide MDNS [ON|OFF|STATUS] | TIMEZONE [+HH:MM|AUTO]
 Riptide DNS [STATUS|EDNS_SIZE N|EDNS ON|OFF|TCP ON|OFF|NEGTTL s|FAILTTL s|FLUSH|RESET]
 Riptide BACKGROUND [CLEAR] [program=NAME,...] [port=P,...] [lport=P,...] [mode=...] [target=MS]
+Riptide POLICY [STATUS|LOG [N|CLEAR]|ZERO|TEST ...|ON|OFF|FLUSH|ipv4|ipv6 ...]
+Riptide ZONE NAME [IF,...]
 ```
 
 | Argument | Meaning |
@@ -166,8 +168,9 @@ Riptide BACKGROUND [CLEAR] [program=NAME,...] [port=P,...] [lport=P,...] [mode=.
 | `NTP ...`, `MDNS ...`, `TIMEZONE ...` | The `ntp`, `mdns` and `timezone` keywords in the running stack, e.g. `Riptide NTP STATUS`, `Riptide NTP SYNC` (see "Time and .local names"). |
 | `DNS ...` | The `dns` keyword in the running stack: EDNS0 size, TCP fallback and the cache of the resolver, e.g. `Riptide DNS`, `Riptide DNS EDNS_SIZE 0`, `Riptide DNS FLUSH` (see "Resolver: EDNS0 and TCP"). |
 | `BACKGROUND ...` | The `background` keyword in the running stack: which connections yield to others (see "Background transfers"). Without arguments it shows the rules. |
+| `POLICY ...`, `ZONE ...` | The security policy in the running stack: the rules and their hits, the log, `TEST` which rule decides, `ON`/`OFF` (see "Security policy"). |
 
-`QUIT`, `STATUS`, `RESTART`, `CAPTURE`, `PROFILE`, `DEBUG`, `NTP`, `MDNS`, `DNS`, `TIMEZONE` and `BACKGROUND` talk to the running
+`QUIT`, `STATUS`, `RESTART`, `CAPTURE`, `PROFILE`, `DEBUG`, `NTP`, `MDNS`, `DNS`, `TIMEZONE`, `BACKGROUND`, `POLICY` and `ZONE` talk to the running
 stack through the public message port `RIPTIDE`. You can also signal the
 Riptide process directly:
 
@@ -623,6 +626,97 @@ tcp  10.0.0.15:49153 192.0.2.7:119 ESTABLISHED
 | `net.inet.tcp.bg_programs` | (empty) | programs, `name,name*,...` |
 | `net.inet.tcp.bg_ports` | (empty) | remote ports, `P,P-Q,...` |
 | `net.inet.tcp.bg_lports` | (empty) | local ports |
+
+### Security policy (host firewall)
+
+A list of rules that decides which programs may connect where, and who may
+connect to the Amiga. It is a firewall for one machine, not a router: no
+forwarding, no NAT. It works like a firewall's security policy: the rules
+are read from the top, the first one that matches decides, and a default
+at the bottom takes the rest. IPv4 and IPv6 each have their own rules,
+outbound and inbound, and their own two defaults.
+
+```
+zone Lab eth0.20,eth0.30                    # interfaces; all others are the zone Amiga
+policy ipv4 out allow name="Web" program=IBrowse,AWeb* proto=tcp port=http,https
+policy ipv4 out deny name="No telemetry" address=203.0.113.0/24,198.51.100.7 log=all
+policy ipv4 in allow name="FTP from the lab" zone=Lab program=ftpd proto=tcp port=21
+policy ipv4 in allow name="Ping" proto=icmp
+policy ipv4 in default deny                 # "protect my Amiga"
+policy ipv6 in default drop                 # nothing answers, not even closed ports
+```
+
+What a rule can match (all of them must match; a field left out matches
+anything):
+
+| field | |
+|---|---|
+| `program=` | the program that made the socket, without its path; `*` and `?`, case does not matter, `,` between several |
+| `zone=` | the zone of the interface: the one the packet came in on, or, going out, the one the route leaves by |
+| `address=` | the other end: addresses, prefixes `A/N`, ranges `A-B`, `,` between them |
+| `proto=` | `tcp`, `udp` or `icmp` (`icmpv6` on IPv6) |
+| `port=` | going out the remote port, coming in our own: `80`, `8000-8080`, or a service name (`ftp ssh telnet smtp dns http pop3 ntp imap https submission imaps pop3s irc mdns`); needs `proto=tcp` or `udp` |
+| `log=` | `off`, `denied` (the default: deny and drop are logged) or `all` |
+| `name=` | what the listing and the log call it (`"..."` with spaces); `Rule N` without one |
+| `disabled` | kept in the list but skipped |
+
+The action is `allow`, `deny` or `drop`. Going out, deny fails the
+`connect()` or `sendto()` with `EACCES` and drop with `ETIMEDOUT` (TCP;
+UDP gets `EACCES` too), and nothing is sent. Coming in, deny answers a
+connection with a reset (and a datagram to a closed port still gets its
+"port unreachable"), drop answers nothing.
+
+It is stateful, but without a connection table, so it costs nothing per
+packet. A TCP connection is checked once, at its `connect()` or at the
+SYN that reaches a listening socket; after that it is never looked at
+again. A UDP socket is checked at the first datagram to a new address
+going out, or from a new address coming in. Replies to what a socket sent
+come in without a check. The Amiga talking to itself (loopback, its own
+addresses) and Riptide's own sockets (DHCP, DNS, NTP, mDNS) are never
+checked. Echo requests are inbound `proto=icmp` traffic with no program.
+With an inbound default of `drop`, closed ports say nothing either: no
+reset, no "port unreachable", so a port scan sees nothing at all.
+
+At run time (`policy` or `zone` lines as in the file):
+
+```
+Riptide POLICY                        # the rules, with their hit counts
+Riptide POLICY ipv4 in default deny   # any policy line
+Riptide POLICY TEST out AmiFTP 192.0.2.7 21/tcp     # which rule decides
+Riptide POLICY TEST in - 192.0.2.7 icmp eth0        # (- = no program)
+Riptide POLICY LOG [N]                # the last N (40) denied (or log=all) connections
+Riptide POLICY LOG CLEAR | ZERO       # empty the log, zero the hit counts
+Riptide POLICY OFF | ON               # everything allowed / the rules again
+Riptide POLICY FLUSH                  # no rules, the defaults back to allow
+Riptide ZONE Lab eth0.20              # a zone (ZONE Lab alone removes it)
+```
+
+```
+policy: on, 3 rules, 1 zone besides Amiga
+zone Lab eth0.20,eth0.30
+IPv4 outbound:
+  1 policy ipv4 out allow name="Web" program=IBrowse,AWeb* proto=tcp port=80,443  [hits 12]
+  2 policy ipv4 out deny name="No telemetry" address=203.0.113.0/24,198.51.100.7 log=all  [hits 1]
+    default allow, log denied  [hits 40]
+IPv4 inbound:
+  1 policy ipv4 in allow name="FTP from the lab" zone=Lab program=ftpd proto=tcp port=21  [hits 0]
+    default deny, log denied  [hits 3]
+...
+```
+
+The log keeps 512 entries (56 KB, taken the first time something is
+logged), in local time once the clock is set (`+N s` since the start
+before that). The same thing again within 10 seconds is counted on the entry
+before ("and 3 more") and at most 50 new entries a second are written, so
+a flood cannot fill it:
+
+```
+2026-12-30 14:05:09 deny in "default" - ICMP 192.0.2.99:0 -> 10.0.0.15:0 eth0 (and 2 more)
+2026-12-30 14:05:17 deny out "No telemetry" Tracker TCP -> 203.0.113.5:443
+```
+
+`Riptide RESTART` reads the rules and zones from the file again; the log
+stays. At most 64 rules and 8 zones.
 
 ### Socket memory limits
 
