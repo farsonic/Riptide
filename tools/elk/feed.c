@@ -6,9 +6,7 @@
  * web, DNS, NTP and game traffic out, and probes the policy blocks; the
  * syslog datagrams the stack sends go to Logstash on 127.0.0.1:5514.
  *
- *   make -s build/host/libriptide.a
- *   cc -O2 -Wno-unused-variable -Iinclude -Itests -o build/host/elk_feed tools/elk/feed.c build/host/libriptide.a -lpthread -lm
- *   build/host/elk_feed [seconds] [logstash-port]
+ *   make elk-check            (or: make build/host/elk_feed; build/host/elk_feed [seconds] [port])
  *
  * SPDX-License-Identifier: GPL-2.0-only
  */
@@ -249,6 +247,14 @@ static u32 rnd(u32 n)
 	return (u32)rand() % n;
 }
 
+/* somewhere on the Internet, for the country and AS lookups: a random
+ * address in one of these /8s (made up: none of it is real traffic) */
+static u32 somewhere(void)
+{
+	static const u8 nets[] = { 5, 31, 36, 41, 46, 58, 77, 89, 101, 110, 112, 125, 151, 177, 181, 185, 189, 190, 196, 200, 203 };
+	return ((u32)nets[rnd(sizeof(nets))] << 24) | (rnd(256) << 16) | (rnd(256) << 8) | (1 + rnd(254));
+}
+
 /* the connections and conversations going on */
 struct act { int fd, kind, left; u32 raddr; u16 rport, lport; };
 enum { A_WEB_OUT, A_SSH_IN, A_HTTP_IN, A_GAME, A_IDLE };
@@ -279,7 +285,7 @@ static void act_start(int kind)
 	}
 	case A_SSH_IN:
 	case A_HTTP_IN: {
-		u32 r = kind == A_SSH_IN ? HOME_ME + 10 + rnd(5) : 0xc6336400u + 1 + rnd(200);  /* 198.51.100.x */
+		u32 r = kind == A_SSH_IN ? HOME_ME + 10 + rnd(5) : somewhere();
 		u16 lp = kind == A_SSH_IN ? 22 : 80, rp = (u16)(40000 + rnd(20000));
 		struct conn *c = conn_new(r, rp, lp, 9000);
 		if (!c)
@@ -296,7 +302,10 @@ static void act_start(int kind)
 		break;
 	}
 	case A_GAME: {
-		struct rt_sockaddr_in d = t_sa(0xcb007100u + 10 + rnd(5), 27015);   /* 203.0.113.x */
+		static u32 game_servers[3];
+		if (!game_servers[0])
+			game_servers[0] = somewhere(), game_servers[1] = somewhere(), game_servers[2] = somewhere();
+		struct rt_sockaddr_in d = t_sa(game_servers[rnd(3)], 27015);
 		a->fd = sock("quake", RT_SOCK_DGRAM);
 		a->raddr = rt_ntohl(d.sin_addr);
 		a->rport = 27015;
@@ -415,13 +424,13 @@ static void one_shot(int s)
 	if (s == 3) {
 		/* a probe from the Internet: telnet, SMB, RDP */
 		static const u16 ports[] = { 23, 445, 3389, 21 };
-		u32 r = 0xc0000200u + 1 + rnd(250);   /* 192.0.2.x */
+		u32 r = somewhere();
 		inject_tcp(r, (u16)(30000 + rnd(30000)), ports[rnd(4)], 1, 0, F_SYN, NULL, 0);
 		return;
 	}
 	if (s == 4) {
 		/* something on the Amiga trying to phone home, blocked */
-		struct rt_sockaddr_in d = t_sa(0xc6336464u, 8443);
+		struct rt_sockaddr_in d = t_sa(0xc6336464u, 8443);   /* 198.51.100.100: a made-up tracker */
 		fd = sock("Tracker", RT_SOCK_STREAM);
 		rt_api_connect(&ctx, fd, &d, sizeof(d));
 		rt_api_close(&ctx, fd);
@@ -465,10 +474,17 @@ int main(int argc, char **argv)
 	rt_unlock();
 	rt_ctx_init(&ctx, 64, NULL);
 
+	/* the names the web servers were looked up as */
+	cfg("host www.example.com 93.184.216.34");
+	cfg("host aminet.net 151.101.0.1");
+	cfg("host www.google.com 142.250.67.100");
+	cfg("host eab.abime.net 104.16.132.1");
+	cfg("host tracker.example 198.51.100.100");
 	cfg("zone Home tun0 in=allow log=all");
 	cfg("zone Internet ppp0 in=drop log=denied");
 	cfg("policy ipv4 in allow name=\"SSH from home\" zone=Home app=ssh log=all");
 	cfg("policy ipv4 in allow name=\"Web server\" app=web log=all");
+	cfg("policy ipv4 in deny name=\"No RDP\" proto=tcp port=3389");
 	cfg("policy ipv4 out deny name=\"No trackers\" program=Tracker log=all");
 	cfg("policy ipv4 out allow name=\"Browsers\" program=IBrowse,AWeb app=web log=all");
 	cfg("policy app Games udp/27015-27030");

@@ -96,6 +96,27 @@ $(BUILD)/gvpeer: $(wildcard tests/interop/gvpeer/*.go) tests/interop/gvpeer/go.m
 	cd tests/interop/gvpeer && $(GO) build -o $(CURDIR)/$@ .
 .PHONY: gvpeer
 
+# The ELK containers for the firewall log (tools/elk): Riptide's Logstash
+# and setup images, tagged with Riptide's version. elk-check runs the
+# stack on the PC into them and checks every field arrived; run it after
+# changing the log format, the pipeline or the dashboard. Needs Docker.
+RIPTIDE_VERSION := $(shell sed -n 's/.*RIPTIDE_VERSION_STRING "\(.*\)"/\1/p' include/rt/rt_version.h)
+ELK := cd tools/elk && RIPTIDE_VERSION=$(RIPTIDE_VERSION) docker compose
+$(BUILD)/elk_feed: tools/elk/feed.c $(BUILD)/libriptide.a
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Wno-unused-variable -Itests -o $@ $< $(BUILD)/libriptide.a $(LDFLAGS) -lm
+elk:
+	$(ELK) build
+	docker tag riptide/logstash:$(RIPTIDE_VERSION) riptide/logstash:latest
+	docker tag riptide/elk-setup:$(RIPTIDE_VERSION) riptide/elk-setup:latest
+elk-up: elk
+	$(ELK) up -d
+elk-down:
+	$(ELK) down
+elk-check: $(BUILD)/elk_feed
+	sh tools/elk/check.sh $(BUILD)/elk_feed $(or $(SECS),90)
+.PHONY: elk elk-up elk-down elk-check
+
 clean:
 	rm -rf build
 

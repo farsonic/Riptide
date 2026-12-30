@@ -3,12 +3,67 @@
 # riptide-*, the session log as a saved search, and charts of sessions by
 # app, bytes each way over time, zone to zone, top destinations, end
 # reasons and what the policy stopped. Run it once Kibana is up:
-#   python3 tools/elk/kibana-setup.py [http://localhost:5601]
+#   python3 tools/elk/setup/kibana-setup.py [http://localhost:5601 [http://localhost:9200]]
+# It also gives Elasticsearch an index template, so addresses are IPs and
+# locations geo points (for the map). Indexes made before it keep their
+# old types: delete them (or wait for tomorrow's) to see the map.
 # SPDX-License-Identifier: GPL-2.0-only
 import json, sys, urllib.request
 
 KIBANA = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:5601"
+ES = sys.argv[2] if len(sys.argv) > 2 else "http://localhost:9200"
 DV = "riptide-dv"
+
+GEO = {"properties": {"location": {"type": "geo_point"}, "country_iso_code": {"type": "keyword"},
+                      "country_name": {"type": "keyword"}, "city_name": {"type": "keyword"},
+                      "region_name": {"type": "keyword"}, "continent_code": {"type": "keyword"}}}
+AS = {"properties": {"number": {"type": "long"},
+                     "organization": {"properties": {"name": {"type": "keyword"}}}}}
+SIDE = {"properties": {"ip": {"type": "ip"}, "port": {"type": "long"}, "domain": {"type": "keyword"},
+                       "bytes": {"type": "long"}, "packets": {"type": "long"}, "geo": GEO, "as": AS}}
+template = {
+    "index_patterns": ["riptide-*"],
+    "template": {"mappings": {
+        "dynamic_templates": [{"strings": {"match_mapping_type": "string",
+                                           "mapping": {"type": "text", "fields": {"keyword": {"type": "keyword", "ignore_above": 256}}}}}],
+        "properties": {
+            "source": SIDE, "destination": SIDE,
+            "network": {"properties": {"bytes": {"type": "long"}, "packets": {"type": "long"},
+                                       "community_id": {"type": "keyword"}, "direction": {"type": "keyword"},
+                                       "transport": {"type": "keyword"}, "type": {"type": "keyword"},
+                                       "application": {"type": "keyword"}}},
+            "event": {"properties": {"action": {"type": "keyword"}, "outcome": {"type": "keyword"},
+                                     "reason": {"type": "keyword"}, "duration": {"type": "long"},
+                                     "kind": {"type": "keyword"}, "category": {"type": "keyword"},
+                                     "type": {"type": "keyword"}}},
+            "rule": {"properties": {"name": {"type": "keyword"}}},
+            "process": {"properties": {"name": {"type": "keyword"}}},
+            "related": {"properties": {"ip": {"type": "ip"}}},
+            "riptide": {"properties": {"remote_ip": {"type": "ip"}, "remote_as": {"type": "long"}}},
+        }}},
+}
+import time
+
+
+def wait_for(url, what):
+    """the setup container starts with the others: wait until it answers"""
+    for _ in range(120):
+        try:
+            with urllib.request.urlopen(url, timeout=5) as r:
+                body = r.read().decode()
+                if what in body:
+                    return
+        except Exception:
+            pass
+        time.sleep(5)
+    sys.exit("gave up waiting for " + url)
+
+
+wait_for(ES + "/_cluster/health", '"status"')
+wait_for(KIBANA + "/api/status", '"available"')
+req = urllib.request.Request(ES + "/_index_template/riptide", data=json.dumps(template).encode(), method="PUT",
+                             headers={"Content-Type": "application/json"})
+print("index template:", json.load(urllib.request.urlopen(req)).get("acknowledged"))
 
 
 def q(kql):
@@ -16,9 +71,9 @@ def q(kql):
             "indexRefName": "kibanaSavedObjectMeta.searchSourceJSON.index"}
 
 
-def terms(i, field, size=10, schema="segment", label=None):
+def terms(i, field, size=10, schema="segment", label=None, missing=False):
     p = {"field": field, "size": size, "order": "desc", "orderBy": "1",
-         "otherBucket": False, "missingBucket": False}
+         "otherBucket": False, "missingBucket": missing, "missingBucketLabel": "-"}
     if label:
         p["customLabel"] = label
     return {"id": str(i), "enabled": True, "type": "terms", "schema": schema, "params": p}
@@ -91,20 +146,72 @@ objs = [
     vis("rt-top-dst", "Top destinations by bytes", "table",
         [total(1, "riptide.bytes_received_delta", "received"), total(5, "riptide.bytes_sent_delta", "sent"),
          terms(2, "riptide.dst.keyword", 10, "bucket", "destination"),
+         terms(4, "destination.domain", 1, "bucket", "name", True),
          terms(3, "riptide.app.keyword", 3, "bucket", "app")], BYTES + ' and riptide.dir : "out"'),
     vis("rt-reasons", "Why sessions ended", "pie",
         [COUNT, terms(2, "riptide.reason.keyword")], 'riptide.event : "end"'),
     vis("rt-blocked", "Blocked", "table",
         [COUNT, terms(2, "riptide.src.keyword", 10, "bucket", "source"),
+         terms(6, "riptide.remote_country_name.keyword", 1, "bucket", "country", True),
          terms(3, "riptide.dport", 5, "bucket", "port"),
          terms(4, "riptide.rule.keyword", 5, "bucket", "rule"),
          terms(5, "riptide.src_zone.keyword", 3, "bucket", "zone")], 'not riptide.action : "allow"'),
+    vis("rt-countries", "Remote countries", "table",
+        [COUNT, terms(2, "riptide.remote_country_name.keyword", 10, "bucket", "country"),
+         total(3, "network.bytes", "bytes")], 'riptide.event : "end"'),
+    vis("rt-as", "Remote AS organisations by bytes", "table",
+        [total(1, "network.bytes", "bytes"), terms(2, "riptide.remote_as_org.keyword", 10, "bucket", "AS"),
+         terms(3, "riptide.app.keyword", 3, "bucket", "app")], 'riptide.event : "end"'),
+    vis("rt-blocked-country", "Blocked by country", "pie",
+        [COUNT, terms(2, "riptide.remote_country_name.keyword", 10)], 'not riptide.action : "allow"'),
+    {"type": "map", "id": "rt-map",
+     "attributes": {"title": "Where the other ends are",
+                    "mapStateJSON": json.dumps({"zoom": 1.2, "center": {"lon": 20, "lat": 25},
+                                                "timeFilters": {"from": "now-1h", "to": "now"},
+                                                "refreshConfig": {"isPaused": False, "interval": 30000},
+                                                "query": {"query": "", "language": "kuery"}, "filters": [],
+                                                "settings": {"autoFitToDataBounds": False}}),
+                    "uiStateJSON": json.dumps({"isLayerTOCOpen": True, "openTOCDetails": []}),
+                    "layerListJSON": json.dumps([
+                        {"id": "base", "type": "EMS_VECTOR_TILE", "label": None, "visible": True, "alpha": 1,
+                         "sourceDescriptor": {"type": "EMS_TMS", "isAutoSelect": True, "lightModeDefault": "road_map_desaturated"},
+                         "style": {"type": "EMS_VECTOR_TILE", "color": ""}, "minZoom": 0, "maxZoom": 24,
+                         "includeInFitToBounds": True},
+                    ] + [
+                        {"id": lid, "type": "GEOJSON_VECTOR", "label": label, "visible": True, "alpha": 0.85,
+                         "minZoom": 0, "maxZoom": 24, "includeInFitToBounds": True,
+                         "joins": [], "query": {"query": kql, "language": "kuery"},
+                         "sourceDescriptor": {"type": "ES_GEO_GRID", "id": lid + "-src", "geoField": field,
+                                              "requestType": "point", "resolution": "COARSE",
+                                              "metrics": [{"type": "count"}], "applyGlobalQuery": True,
+                                              "applyGlobalTime": True, "applyForceRefresh": True,
+                                              "indexPatternRefName": "layer_%d_source_index_pattern" % n},
+                         "style": {"type": "VECTOR", "isTimeAware": True, "properties": {
+                             "icon": {"type": "STATIC", "options": {"value": "marker"}},
+                             "fillColor": {"type": "STATIC", "options": {"color": color}},
+                             "lineColor": {"type": "STATIC", "options": {"color": "#FFFFFF"}},
+                             "lineWidth": {"type": "STATIC", "options": {"size": 1}},
+                             "iconSize": {"type": "DYNAMIC", "options": {"minSize": 5, "maxSize": 22,
+                                                                         "field": {"name": "doc_count", "origin": "source"},
+                                                                         "fieldMetaOptions": {"isEnabled": True, "sigma": 3}}},
+                             "iconOrientation": {"type": "STATIC", "options": {"orientation": 0}},
+                             "labelText": {"type": "STATIC", "options": {"value": ""}},
+                             "symbolizeAs": {"options": {"value": "circle"}}}}}
+                        for n, (lid, label, field, kql, color) in enumerate([
+                            ("out", "Sessions out (servers)", "destination.geo.location",
+                             'riptide.event : "start" and riptide.dir : "out"', "#54B399"),
+                            ("in", "Sessions in (clients)", "source.geo.location",
+                             'riptide.event : "start" and riptide.dir : "in"', "#6092C0"),
+                            ("blocked", "Blocked", "source.geo.location", 'not riptide.action : "allow"', "#E7664C")])
+                    ])},
+     "references": [{"name": "layer_%d_source_index_pattern" % n, "type": "index-pattern", "id": DV} for n in range(3)]},
     {"type": "search", "id": "rt-log",
      "attributes": {"title": "Riptide session log",
-                    "columns": ["riptide.event", "riptide.session_id", "riptide.rule", "riptide.app",
-                                "riptide.src_zone", "riptide.src", "riptide.sport", "riptide.dst_zone",
-                                "riptide.dst", "riptide.dport", "riptide.program", "riptide.bytes_sent",
-                                "riptide.bytes_received", "riptide.duration", "riptide.reason"],
+                    "columns": ["event.action", "riptide.session_id", "rule.name", "network.application",
+                                "source.ip", "source.port", "destination.ip", "destination.port",
+                                "destination.domain", "riptide.remote_country_name", "riptide.remote_as_org",
+                                "process.name", "source.bytes", "destination.bytes", "riptide.duration",
+                                "event.reason", "riptide.rtt_us", "network.community_id"],
                     "sort": [["@timestamp", "desc"]],
                     "kibanaSavedObjectMeta": {"searchSourceJSON": json.dumps(q(""))}},
      "references": [{"name": "kibanaSavedObjectMeta.searchSourceJSON.index", "type": "index-pattern", "id": DV}]},
@@ -112,9 +219,12 @@ objs = [
 
 layout = [("rt-sessions-app", "visualization", 0, 0, 16, 13), ("rt-reasons", "visualization", 16, 0, 16, 13),
           ("rt-zones", "visualization", 32, 0, 16, 13),
-          ("rt-bytes-in", "visualization", 0, 13, 24, 13), ("rt-bytes-out", "visualization", 24, 13, 24, 13),
-          ("rt-top-dst", "visualization", 0, 26, 24, 15), ("rt-blocked", "visualization", 24, 26, 24, 15),
-          ("rt-log", "search", 0, 41, 48, 20)]
+          ("rt-map", "map", 0, 13, 32, 22), ("rt-countries", "visualization", 32, 13, 16, 11),
+          ("rt-blocked-country", "visualization", 32, 24, 16, 11),
+          ("rt-bytes-in", "visualization", 0, 35, 24, 13), ("rt-bytes-out", "visualization", 24, 35, 24, 13),
+          ("rt-top-dst", "visualization", 0, 48, 24, 15), ("rt-as", "visualization", 24, 48, 24, 15),
+          ("rt-blocked", "visualization", 0, 63, 48, 13),
+          ("rt-log", "search", 0, 76, 48, 22)]
 panels, refs = [], []
 for n, (oid, otype, x, y, w, h) in enumerate(layout):
     panels.append({"panelIndex": str(n), "gridData": {"x": x, "y": y, "w": w, "h": h, "i": str(n)},

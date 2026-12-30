@@ -1,5 +1,7 @@
-# A local ELK for Riptide's firewall log: Elasticsearch, Logstash
-# (syslog on 5514/udp+tcp) and Kibana on http://localhost:5601.
+# Riptide's ELK for its firewall log: Elasticsearch, Riptide's Logstash
+# (syslog on 5514/udp+tcp), Kibana on http://localhost:5601 and a setup
+# run that loads the dashboard. "make elk" builds the two images with
+# Riptide's version as their tag; "make elk-up" starts it all.
 # For a test machine on your own network: security is off.
 services:
   elasticsearch:
@@ -9,17 +11,32 @@ services:
       - discovery.type=single-node
       - xpack.security.enabled=false
       - ES_JAVA_OPTS=-Xms1g -Xmx1g
-  logstash:
-    image: docker.elastic.co/logstash/logstash:8.17.0
-    network_mode: host
-    environment:
-      - XPACK_MONITORING_ENABLED=false
     volumes:
-      - ./logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+      - riptide-es:/usr/share/elasticsearch/data
+    restart: unless-stopped
+  logstash:
+    build:
+      context: logstash
+      args: [ "RIPTIDE_VERSION=${RIPTIDE_VERSION:-dev}" ]
+    image: riptide/logstash:${RIPTIDE_VERSION:-dev}
+    network_mode: host
     depends_on: [ elasticsearch ]
+    restart: unless-stopped
   kibana:
     image: docker.elastic.co/kibana/kibana:8.17.0
     network_mode: host
     environment:
       - ELASTICSEARCH_HOSTS=http://localhost:9200
+      - TELEMETRY_OPTIN=false
     depends_on: [ elasticsearch ]
+    restart: unless-stopped
+  setup:
+    build:
+      context: setup
+      args: [ "RIPTIDE_VERSION=${RIPTIDE_VERSION:-dev}" ]
+    image: riptide/elk-setup:${RIPTIDE_VERSION:-dev}
+    network_mode: host
+    depends_on: [ elasticsearch, kibana ]
+    restart: "no"
+volumes:
+  riptide-es:
