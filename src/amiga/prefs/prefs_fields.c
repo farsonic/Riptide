@@ -954,7 +954,7 @@ const struct rp_lfield rp_lfields[] = {
 	{ P_PRULE, LF_STR, 0, 15, 0, 0, "_Zone", NULL,
 	  "Inbound: only from the interfaces of this zone (Zones page); Amiga: those in none. Empty: any." },
 	{ P_PRULE, LF_STR, 0, 63, 0, 0, "_Address", NULL,
-	  "Inbound: who may connect: addresses, networks (192.168.1.0/24), ranges (A-B), commas. Empty: any." },
+	  "Inbound: who may connect: addresses, networks (192.168.1.0/24), ranges (A-B), names (*.example.com), commas. Empty: any." },
 	{ P_PRULE, LF_STR, 0, 47, 0, 0, "Progra_m", NULL,
 	  "Outbound: the program, without its path: IBrowse, AWeb* (* matches the rest), commas. Empty: any." },
 	{ P_PRULE, LF_STR, LF_SAMEROW, 47, 0, 0, "Por_ts", NULL,
@@ -962,7 +962,7 @@ const struct rp_lfield rp_lfields[] = {
 	{ P_PRULE, LF_STR, 0, 15, 0, 0, "Z_one", NULL,
 	  "Outbound: only through the interfaces of this zone (Zones page); Amiga: those in none. Empty: any." },
 	{ P_PRULE, LF_STR, 0, 63, 0, 0, "Add_ress", NULL,
-	  "Outbound: where to: addresses, networks (192.168.1.0/24), ranges (A-B), commas. Empty: any." },
+	  "Outbound: where to: addresses, networks (192.168.1.0/24), ranges (A-B), names (*.example.com), commas. Empty: any." },
 	{ P_PRULE, LF_STR, 0, 47, 0, 0, "Ser_ver", NULL,
 	  "Inbound: the program that answers, e.g. ftpd or a web server; commas between. Empty: any." },
 	{ P_PRULE, LF_STR, LF_SAMEROW, 47, 0, 0, "Port_s", NULL,
@@ -1445,7 +1445,7 @@ static int pol_put(const struct rp_lvals *v, const struct rp_lnames *nm, char *e
 	PROBE(fp, "program", "enter program names with commas between them, e.g. IBrowse,AWeb*");
 	PROBE(fz, "zone", "enter a zone of the Zones page, or Amiga, or leave it empty");
 	PROBE(fa, "address", fam ? "enter IPv6 addresses, prefixes such as 2001:db8::/32 or ranges A-B, with commas"
-	                          : "enter addresses, networks such as 192.168.1.0/24 or ranges A-B, with commas");
+	                          : "enter addresses, networks such as 192.168.1.0/24, ranges A-B or names, with commas");
 	PROBE(LP_SPORT, "sport", "enter ports, ranges such as 1024-65535 or names such as domain, with commas");
 	PROBE(LP_DPORT, "port", "enter ports, ranges such as 8000-8080 or names such as http, with commas");
 	PROBE(LP_APP, "app", "enter up to 4 app names with commas between them, e.g. web,dns");

@@ -106,6 +106,11 @@ void rt_policy_sess_gone(const void *so);
  * (ClientHello SNI), and a program's lookup through the resolver (qtype
  * 1 A, 28 AAAA, 0x1c01 both; r the resolver's count or -RT_* error) */
 void rt_policy_sess_tls(const void *tp, const u8 *data, u32 len);
+/* tp's session for net.riptide.tcpinfo: its number, rule, app, zone,
+ * the other side's name, and its program when prog is empty (an accepted
+ * socket: the listener's); 0 when it has none. Lock held. */
+u32 rt_policy_sess_names(const void *tp, char *rule, u32 rlen, char *app, u32 alen, char *zone, u32 zlen,
+                         char *host, u32 hlen, char *prog, u32 plen);
 void rt_policy_dns_lookup(const char *name, u16 qtype, int r, const rt_in6_addr *first, u32 ms);                             /* a UDP socket closed */
 /* TCP's counters for a session: bytes sent, received, segments sent, received (tcp_main.c) */
 struct rt_tcp_sess_info {

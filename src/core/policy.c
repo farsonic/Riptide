@@ -49,6 +49,7 @@ struct pol_rule {
 	u8  naddr, nport, nsport, napp;
 	u8  app[POL_RULEAPPS];      /* 1..: built-in app i-1; 0x80|i: apps[i] */
 	struct pol_range addr[POL_MAXADDRS];
+	char hosts[64];             /* address= names, "a,*.b" ("" = none): the name the Amiga has for the address */
 	struct pol_ports port[POL_MAXPORTS];        /* destination ports */
 	struct pol_ports sport[POL_MAXPORTS];       /* source ports */
 	u32 hits, last;             /* last: wall clock seconds (0 = never) */
@@ -336,11 +337,18 @@ static int addr_match(const struct pol_rule *r, const rt_in6_addr *a)
 {
 	int i;
 
-	if (!r->naddr)
+	if (!r->naddr && !r->hosts[0])
 		return 1;
 	for (i = 0; i < r->naddr; i++)
 		if (memcmp(a->b, r->addr[i].lo.b, 16) >= 0 && memcmp(a->b, r->addr[i].hi.b, 16) <= 0)
 			return 1;
+	/* a name: the one the hosts file, the resolver's cache or a program's
+	 * own lookup gave this address (nothing is sent to find one) */
+	if (r->hosts[0]) {
+		char name[64];
+		if (name_of(a, name, sizeof(name)) == 0 && name[0] && prog_match(r->hosts, name))
+			return 1;
+	}
 	return 0;
 }
 
@@ -1109,6 +1117,22 @@ static int tls_sni(const u8 *d, u32 n, char *out, u32 outlen)
 	return -1;
 }
 
+u32 rt_policy_sess_names(const void *tp, char *rule, u32 rlen, char *app, u32 alen, char *zone, u32 zlen,
+                         char *host, u32 hlen, char *prog, u32 plen)
+{
+	int i;
+
+	if (!rt_policy_active || !sess || (i = sess_find(tp, RT_IPPROTO_TCP, NULL, 0)) < 0)
+		return 0;
+	rt_strlcpy(rule, sess[i].rule_name, rlen);
+	rt_strlcpy(app, sess[i].app, alen);
+	rt_strlcpy(zone, sess[i].zone, zlen);
+	rt_strlcpy(host, sess[i].host, hlen);
+	if (!prog[0])
+		rt_strlcpy(prog, sess[i].prog, plen);
+	return sess[i].sid;
+}
+
 /* a program's DNS query over TCP (RFC 7766: a 2-byte length, then the
  * message), from its first write: logged with its question; the answer
  * isn't followed (it comes later, in the receive queue) */
@@ -1475,6 +1499,22 @@ static int parse_ports(const char *s, struct pol_ports *ports, u8 *n)
 	return *n ? 0 : -1;
 }
 
+/* "www.example.com", "*.aminet.net": letters, digits, '-', '.', '*' and
+ * '?', with at least one letter or wildcard and no ':' (IPv6) */
+static int is_host_pattern(const char *s)
+{
+	int named = 0;
+
+	for (; *s; s++) {
+		char c = *s;
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '*' || c == '?' || c == '_')
+			named = 1;
+		else if (!(c >= '0' && c <= '9') && c != '-' && c != '.')
+			return 0;
+	}
+	return named;
+}
+
 static int parse_addrs(const char *s, struct pol_rule *r)
 {
 	char item[64];
@@ -1493,6 +1533,14 @@ static int parse_addrs(const char *s, struct pol_rule *r)
 			continue;
 		if (!rt_strcasecmp(item, "any")) {
 			r->naddr = 0;
+			r->hosts[0] = 0;
+			continue;
+		}
+		if (is_host_pattern(item)) {
+			u32 l = (u32)strlen(r->hosts);
+			if (l + n + 2 > sizeof(r->hosts))
+				return -1;
+			rt_snprintf(r->hosts + l, sizeof(r->hosts) - l, "%s%s", l ? "," : "", item);
 			continue;
 		}
 		if (r->naddr >= POL_MAXADDRS || parse_range(r->v6, item, &r->addr[r->naddr]) < 0)
@@ -1532,7 +1580,7 @@ static const char *const log_names[] = { "off", "denied", "all", "as the zone" }
 
 static const char rule_usage[] =
 	"usage: policy ipv4|ipv6 out|in allow|deny|drop [name=TEXT] [program=A,B*] [zone=NAME] "
-	"[address=A,P/N,X-Y] [proto=tcp|udp|icmp] [sport=P,X-Y] [port=P,X-Y] [app=NAME,...]\n"
+	"[address=A,P/N,X-Y,NAME,*.DOMAIN] [proto=tcp|udp|icmp] [sport=P,X-Y] [port=P,X-Y] [app=NAME,...]\n"
 	"       [log=off|denied|all] [disabled]\n"
 	"       policy ipv4|ipv6 out|in default allow|deny|drop [log=off|denied|all]";
 
@@ -1781,6 +1829,21 @@ static int ports_cover(const struct pol_ports *a, int na, const struct pol_ports
 	return 1;
 }
 
+/* a's addresses and names take all of b's: a has none (any address), or
+ * the same names and its ranges hold b's */
+static int hosts_cover(const struct pol_rule *a, const struct pol_rule *b)
+{
+	if (!a->naddr && !a->hosts[0])
+		return 1;               /* a: any address */
+	if (!b->naddr && !b->hosts[0])
+		return 0;               /* b: any address, a: some */
+	if (b->hosts[0] && (!a->hosts[0] || !prog_covers(a->hosts, b->hosts)))
+		return 0;
+	if (b->naddr && (!a->naddr || !ranges_cover(a->addr, a->naddr, b->addr, b->naddr)))
+		return 0;
+	return 1;
+}
+
 /* does rule a (earlier) match every connection rule b would? */
 static int rule_covers(const struct pol_rule *a, const struct pol_rule *b)
 {
@@ -1805,7 +1868,7 @@ static int rule_covers(const struct pol_rule *a, const struct pol_rule *b)
 	}
 	return ports_cover(a->port, a->nport, b->port, b->nport) &&
 	       ports_cover(a->sport, a->nsport, b->sport, b->nsport) &&
-	       ranges_cover(a->addr, a->naddr, b->addr, b->naddr) && prog_covers(a->program, b->program);
+	       hosts_cover(a, b) && prog_covers(a->program, b->program);
 }
 
 /* the first rule before rules[n] that takes everything it would, or -1 */
@@ -1910,6 +1973,8 @@ static u32 rule_text(char *o, u32 len, u32 n, const struct pol_rule *r)
 			n = put_addr(o, len, n, &r->addr[i].hi);
 		}
 	}
+	if (r->hosts[0])
+		n = cat(o, len, n, "%s%s", r->naddr ? "," : " address=", r->hosts);
 	if (r->proto)
 		n = cat(o, len, n, " proto=%s", r->proto == RT_IPPROTO_TCP ? "tcp" :
 		                      r->proto == RT_IPPROTO_UDP ? "udp" : "icmp");
@@ -2837,6 +2902,50 @@ u32 rt_policy_flush(void)
 	return plog_out != plog_seq || wait ? 1000 : next;
 }
 
+/* "policy log save FILE [kv]": the log in memory, oldest first, as
+ * "policy log" shows it or (kv) as the log file has it; written without
+ * the lock */
+static int log_save(const char *path, int kv, char *out, u32 outlen)
+{
+	u32 len = POL_LOGN * 400u + 256u, k = 0, i, n = plog_count;
+	char *buf = rt_malloc(len);
+	void *f;
+	int ok, held;
+
+	if (!buf) {
+		rt_snprintf(out, outlen, "policy: no memory to save the log\n");
+		return -RT_ENOMEM;
+	}
+	if (!kv) {
+		log_show(buf, len, POL_LOGN);
+		k = (u32)strlen(buf);
+	} else {
+		for (i = 0; i < n; i++) {
+			const struct pol_log *e = &plog[(plog_head + POL_LOGN - n + i) % POL_LOGN];
+			k = e->wall ? put_stamp(buf, len, k, e) : cat(buf, len, k, "+%lus", (unsigned long)e->time);
+			k = cat(buf, len, k, " ");
+			k = put_kv(buf, len, k, e);
+			k = cat(buf, len, k, "\n");
+		}
+	}
+	held = rt_lock_held();
+	if (held)
+		rt_unlock();
+	f = rt_file_create(path);
+	ok = f && rt_file_write(f, buf, k) == 0;
+	if (f && rt_file_close(f) < 0)
+		ok = 0;
+	if (held)
+		rt_lock();
+	rt_free(buf);
+	if (!ok) {
+		rt_snprintf(out, outlen, "policy: cannot write %s\n", path);
+		return -RT_EIO;
+	}
+	rt_snprintf(out, outlen, "policy log: %lu entr%s saved to %s\n", (unsigned long)n, n == 1 ? "y" : "ies", path);
+	return 0;
+}
+
 /* "policy logfile PATH|off [size=KB] [keep=N]" */
 static int logfile_cmd(int argc, char **argv, char *out, u32 outlen)
 {
@@ -3060,7 +3169,7 @@ static void apps_list(char *o, u32 len)
 int rt_policy_command(int argc, char **argv, char *out, u32 outlen)
 {
 	static const char usage[] = "usage: policy ipv4|ipv6 out|in ... | on | off | flush | status | "
-	                            "log [N|clear] | zero | test ... | app NAME ... | apps | "
+	                            "log [N|clear|save FILE [kv]] | zero | test ... | app NAME ... | apps | "
 	                            "logfile PATH|off [size=KB] [keep=N] | "
 	                            "syslog HOST[:PORT]|off [facility=local0-7] | dnslog on|off";
 	int i;
@@ -3097,6 +3206,11 @@ int rt_policy_command(int argc, char **argv, char *out, u32 outlen)
 			plog_head = plog_count = plog_suppressed = 0;
 			plog_out = plog_seq;
 			return 0;
+		}
+		if ((argc == 4 || argc == 5) && !rt_strcasecmp(argv[2], "save")) {
+			if (argc == 5 && rt_strcasecmp(argv[4], "kv"))
+				goto usage;
+			return log_save(argv[3], argc == 5, out, outlen);
 		}
 		if (argc <= 3) {
 			const char *e;

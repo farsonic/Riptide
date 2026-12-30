@@ -1717,6 +1717,10 @@ static void test_policy_apps(void)
 	      !rp_valid_app("Games tcp/") && !rp_valid_app("Games tcp/any") && !rp_valid_app("a.b tcp") &&
 	      !rp_valid_app("Games tcp/1,2,3,4,5,6,7,8,9"));
 	CHECK(rp_valid_policy("ipv4 out allow app=web,dns") && rp_valid_policy("ipv4 out allow app=web sport=1024-65535"));
+	/* 0.43: names and patterns in address= */
+	CHECK(rp_valid_policy("ipv4 out deny address=*.ads.example,tracker.example,192.0.2.0/24") &&
+	      rp_valid_policy("ipv6 out deny address=2001:db8::/32,www.my-site.example"));
+	CHECK(!rp_valid_policy("ipv4 out deny address=bad/name") && !rp_valid_policy("ipv4 out deny address=a b"));
 	CHECK(!rp_valid_policy("ipv4 out allow app=web proto=tcp") && !rp_valid_policy("ipv4 out allow app=web port=80") &&
 	      !rp_valid_policy("ipv4 out allow app=a,b,c,d,e") && !rp_valid_policy("ipv4 out allow app=a.b"));
 	/* the forms */

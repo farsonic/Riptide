@@ -3324,6 +3324,19 @@ static int pol_addrs(int v6, const char *s)
 			return 0;
 		if (eq(item, "any"))
 			continue;
+		/* a host name or pattern (www.example.com, *.aminet.net), 0.43 */
+		{
+			const char *c = item;
+			int named = 0, ok = 1;
+			for (; *c; c++) {
+				if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || *c == '*' || *c == '?' || *c == '_')
+					named = 1;
+				else if (!(*c >= '0' && *c <= '9') && *c != '-' && *c != '.')
+					ok = 0;
+			}
+			if (named && ok)
+				continue;
+		}
 		if (strchr(item, '/')) {
 			if (!(v6 ? rp_valid_ip6(item, 1) : rp_valid_ip4(item, 1)))
 				return 0;

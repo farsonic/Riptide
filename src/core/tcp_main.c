@@ -1816,6 +1816,8 @@ static void tcp_fill_ctl_info(struct tcp_sock *tp, struct rt_ctl_tcpinfo *r)
 	}
 	if (tp->so)
 		memcpy(r->prog, tp->so->prog, sizeof(r->prog));
+	r->sess_id = rt_policy_sess_names(tp, r->rule, sizeof(r->rule), r->app, sizeof(r->app), r->zone,
+	                                  sizeof(r->zone), r->host, sizeof(r->host), r->prog, sizeof(r->prog));
 }
 
 /* net.riptide.tcpinfo (ctl.c): returns the total count */

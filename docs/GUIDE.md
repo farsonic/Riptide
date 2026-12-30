@@ -763,6 +763,13 @@ policy ipv6 in default deny
 Everything goes out except the program called Tracker. The home network
 can reach the Amiga. Anyone else gets turned away, except for pings.
 
+Addresses can be names, too: `address=*.ads.example,tracker.example`.
+Riptide doesn't look the name up to check. It uses the name it already
+has for the address: your hosts file, its DNS cache, or the answer a
+program got when it looked the name up itself. So a program that
+connects to a bare address no lookup ever gave won't match a name rule.
+That's one more reason the log marks those `(no DNS)`.
+
 Not sure what a rule will do? Ask:
 
 ```
@@ -878,6 +885,11 @@ the bytes, the packets and why it ended.
 (Wrapped here too.) The first is someone pinging from outside, turned
 away three times. The second is IBrowse looking up a name. The third is
 a secure web connection ending normally after five minutes.
+
+`Riptide POLICY LOG SAVE RAM:log.txt` puts the whole log in a file,
+which is handy for sending someone or keeping before a reboot.
+`netstat -T` shows the firewall's view of each TCP connection too: its
+session number, the rule that let it through, its app and zone.
 
 Two more things go in the log while the firewall is on:
 

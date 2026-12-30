@@ -263,6 +263,16 @@ static void show_tcpinfo_rec(const struct rt_ctl_tcpinfo *t, int v4)
 	tcpi_endpoint(l, sizeof(l), t->laddr, t->lport, v4);
 	tcpi_endpoint(f, sizeof(f), t->faddr, t->fport, v4);
 	cl_printf("%s %s %s %s\n", v4 ? "tcp " : "tcp6", l, f, rt_ctl_tcp_state_name(t->state));
+	/* who, and what the firewall made of it (Riptide 0.43; empty before) */
+	if (t->prog[0] || t->sess_id) {
+		cl_printf("  program %s", t->prog[0] ? t->prog : "-");
+		if (t->sess_id)
+			cl_printf("  session #%lu rule \"%s\" app %s zone %s", (unsigned long)t->sess_id, t->rule,
+			          t->app[0] ? t->app : "-", t->zone);
+		if (t->host[0])
+			cl_printf("  (%s)", t->host);
+		cl_puts("\n");
+	}
 	if (t->state == RT_TCPS_LISTEN) {
 		cl_printf("  syn queue %lu  rcvbuf %lu  sndbuf %lu\n", (unsigned long)t->recvq,
 		          (unsigned long)t->rcvbuf, (unsigned long)t->sndbuf);

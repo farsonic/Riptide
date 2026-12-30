@@ -392,6 +392,12 @@ struct rt_ctl_tcpinfo {
 	u32  ledbat_base_us;      /* its base (minimum) RTT */
 	/* 0.23 (check recsize) */
 	char prog[16];            /* the program that made the socket ("": not known) */
+	/* 0.43 (check recsize): its firewall session, while the policy is in use */
+	u32  sess_id;             /* 0: none */
+	char rule[24];            /* the rule that let it start ("default") */
+	char app[16];
+	char zone[16];
+	char host[40];            /* the other side's name, if the Amiga looked it up */
 };
 #define RT_CTL_TCPBG_RECV   0x01  /* rLEDBAT wanted */
 #define RT_CTL_TCPBG_SEND   0x02  /* LEDBAT wanted */

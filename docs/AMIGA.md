@@ -663,7 +663,7 @@ anything):
 |---|---|
 | `program=` | the program that made the socket, without its path; `*` and `?`, case does not matter, `,` between several |
 | `zone=` | the zone of the interface: the one the packet came in on, or, going out, the one the route leaves by; `Other` is the interfaces in no zone |
-| `address=` | the other end: addresses, prefixes `A/N`, ranges `A-B`, `,` between them |
+| `address=` | the other end: addresses, prefixes `A/N`, ranges `A-B`, and (0.43) host names and patterns such as `www.example.com` or `*.ads.example`, `,` between them. A name matches when the Amiga already has that name for the address: from the hosts file, the resolver's cache, or the answer to a program's own lookup. Nothing is looked up to check, so a connection to a bare address that was never looked up doesn't match a name |
 | `proto=` | `tcp`, `udp` or `icmp` (`icmpv6` on IPv6) |
 | `port=` | going out the remote port, coming in our own: `80`, `8000-8080`, or a service name (`ftp ssh telnet smtp dns http pop3 ntp imap https submission imaps pop3s irc mdns`); needs `proto=tcp` or `udp` |
 | `app=` | what the traffic is for: one of the apps below, or your own, up to four with `,` between; it gives the protocol and ports, so it takes the place of `proto=` and `port=` |
@@ -915,6 +915,11 @@ everything coming in or going out through the lab VLAN, `log=off`
 nothing. That's for the rules and defaults without a `log=` of their own;
 one with `log=` keeps it. Handy when you want to watch one network
 closely without a `log=all` on every rule.
+
+`policy log save FILE` (0.43) writes the whole log in memory to a file,
+as `policy log` shows it; `policy log save FILE kv` writes it as the
+log file below has it, one `key=value` line per entry. Handy for a bug
+report, or to keep what happened before a reboot.
 
 #### The log in a file and on a syslog server
 
@@ -2177,6 +2182,7 @@ look at when a transfer is slow:
 1> netstat -Tn
 TCP connection details (w/o servers)
 tcp  10.0.2.15:1027 10.0.2.2:21 ESTABLISHED
+  program AmiFTP  session #12 rule "FTP" app ftp zone Home  (ftp.example.org)
   cubic open age 12.4s  rtt 3.2/1.1 ms min 1.0 rto 204 ms backoff 0
   opts ts sack ws wscale 7/2 mss 1460/1460 advmss 1460 cwnd 10 ssthresh -
   wnd snd 65535 rcv 32768 (limit 32768)  buf rcv 32768 snd 16384
@@ -2189,6 +2195,9 @@ tcp  10.0.2.15:1027 10.0.2.2:21 ESTABLISHED
        unread 2340ms zero-wnd 0ms  last rx 10ms tx 1200ms ack 10ms ago
 ```
 
+* **program** the program the connection is for and, while the firewall
+  is in use (0.43), its session, the rule that let it start, its app and
+  zone, and the other side's name if the Amiga looked it up.
 * **rtt** smoothed RTT / variation, the lowest RTT seen, the
   retransmission timeout; **mss** send/receive.
 * **wnd snd** is the peer's window, **rcv** the one we advertise (bytes,

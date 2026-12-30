@@ -449,6 +449,8 @@ static int sock(const char *prog, int type)
 	return fd;
 }
 
+static int file_has(const char *path, const char *want);
+
 static void test_outbound(void)
 {
 	struct rt_sockaddr_in d = t_sa(PEER, 80), lo = t_sa(0x7f000001u, 9), self = t_sa(ME, 9);
@@ -533,6 +535,16 @@ static void test_outbound(void)
 	CHECK(cmd("policy log 1") == 0 && strstr(out, "(the last 1 of 5)") && strstr(out, "(and 1 more)") &&
 	      !strstr(out, "Quiet"));
 	CHECK(cmd("policy log x") < 0);
+	/* saved to a file: as shown, or as the log file has it */
+	remove("build/host/t_policy_save.txt");
+	CHECK(cmd("policy log save build/host/t_policy_save.txt") == 0 && strstr(out, " entries saved to "));
+	CHECK(file_has("build/host/t_policy_save.txt", "drop out \"Quiet\" spy TCP") &&
+	      file_has("build/host/t_policy_save.txt", "(and 1 more)"));
+	CHECK(cmd("policy log save build/host/t_policy_save.txt kv") == 0 &&
+	      file_has("build/host/t_policy_save.txt", " event=drop action=drop fw_action=drop dir=out rule=\"Quiet\"") &&
+	      !file_has("build/host/t_policy_save.txt", "(and 1 more)"));
+	CHECK(cmd("policy log save build/host/t_policy_save.txt json") < 0);
+	CHECK(cmd("policy log save /nonexistent-dir/x.txt") < 0 && strstr(out, "cannot write"));
 	CHECK(cmd("policy log clear") == 0 && cmd("policy log") == 0 && strstr(out, "empty"));
 	/* hits and zero */
 	CHECK(cmd("policy") == 0 && strstr(out, "default deny, log all  [hits"));
@@ -865,6 +877,36 @@ static void test_names(void)
 	CHECK(cmd("policy") == 0 && !strstr(out, "DNS lookups not logged"));
 }
 
+/* address= with names: matched against the name the Amiga has for the
+ * address (hosts file, cache, a program's own lookup), never looked up */
+static void test_hostnames(void)
+{
+	struct rt_sockaddr_in g = t_sa(PEER, 27015);
+	int ufd;
+
+	reset();
+	CHECK(cfg("host games.example 10.10.0.2") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"No games\" address=*.games.example,games.example") == 0);
+	CHECK(cmd("policy") == 0 && strstr(out, " address=*.games.example,games.example"));
+	ufd = sock("quake", RT_SOCK_DGRAM);
+	CHECK(rt_api_sendto(&ctx, ufd, "hi", 2, 0, &g, sizeof(g)) == -RT_EACCES);
+	rt_api_close(&ctx, ufd);
+	CHECK(test_is("out quake 10.10.0.2 27015/udp", "deny by rule \"No games\""));
+	/* another name: not matched */
+	reset();
+	CHECK(cfg("host games.example 10.10.0.2") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"Other\" address=other.example,192.0.2.0/24") == 0);
+	CHECK(cmd("policy") == 0 && strstr(out, " address=192.0.2.0/24,other.example"));
+	ufd = sock("quake", RT_SOCK_DGRAM);
+	CHECK(rt_api_sendto(&ctx, ufd, "hi", 2, 0, &g, sizeof(g)) == 2);
+	rt_api_close(&ctx, ufd);
+	poll_stack();
+	/* not names: an IPv6 address, junk */
+	CHECK(cfg("policy ipv4 out deny address=bad/name") < 0);
+	CHECK(cfg("policy ipv6 out deny address=2001:db8::1,example.org") == 0);
+	reset();
+}
+
 /* a rule that can never match: one above takes everything it would */
 static void test_shadowed(void)
 {
@@ -899,6 +941,16 @@ static void test_shadowed(void)
 	CHECK(cfg("policy ipv4 in deny name=\"Lab SSH\" zone=Lab app=ssh") == 0);
 	CHECK(cfg("policy ipv4 in deny name=\"Any SSH\" app=ssh") == 0);
 	CHECK(cmd("policy") == 0 && strstr(out, "rule 1 \"Lab\" above") && !strstr(strstr(out, "Any SSH"), never));
+	/* names in address=: the same name covers, a range doesn't */
+	reset();
+	CHECK(cfg("policy ipv4 out deny name=\"Ads\" address=*.ads.example,tracker.example") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"One ad\" address=*.ads.example proto=tcp") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"Any\" proto=tcp") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"Net\" address=10.0.0.0/8 proto=tcp") == 0);
+	CHECK(cfg("policy ipv4 out deny name=\"Name\" address=x.example") == 0);
+	CHECK((cmd("policy") == 0 && strstr(out, "rule 1 \"Ads\" above") &&
+	       !strstr(strstr(out, "\"Any\""), "\"Ads\" above") && strstr(out, "rule 3 \"Any\" above") &&
+	       !strstr(strstr(out, "\"Name\""), "above")) || (fprintf(stderr, "%s", out), 0));
 	/* apps: a's apps must include b's; a disabled rule hides nothing */
 	reset();
 	CHECK(cfg("policy ipv4 out allow name=\"Mail\" app=mail,web") == 0);
@@ -1014,6 +1066,19 @@ static void test_sessions(void)
 	CHECK((cmd("policy sessions") == 0 && strstr(out, "sessions: 1 of 128") &&
 	       strstr(out, "\n#") && strstr(out, " TCP in  established 10.10.0.1:21 <- 10.10.0.2:41000 ftpd \"FTP\" ftp Other")) ||
 	      (fprintf(stderr, "%s", out), 0));
+	/* net.riptide.tcpinfo (netstat -T) has the session's rule and app */
+	{
+		static struct rt_ctl_tcpinfo ti[8];
+		int n, k, found = 0;
+		rt_lock();
+		n = rt_tcp_info_list(ti, 8);
+		rt_unlock();
+		for (k = 0; k < n && k < 8; k++)
+			if (ti[k].fport == 41000)
+				found = ti[k].sess_id != 0 && !strcmp(ti[k].rule, "FTP") && !strcmp(ti[k].app, "ftp") &&
+				        !strcmp(ti[k].zone, "Other") && !strcmp(ti[k].prog, "ftpd");
+		CHECK(found);
+	}
 	/* the peer resets it: an end entry that says so */
 	inject_tcp(41000, 21, 1001, 0, F_RST);
 	CHECK(cmd("policy sessions") == 0 && strstr(out, "sessions: 0 of 128"));
@@ -1269,6 +1334,7 @@ int main(void)
 	test_names();
 	test_no_dns();
 	test_shadowed();
+	test_hostnames();
 	test_export();
 
 	rt_ctx_destroy(&ctx);
