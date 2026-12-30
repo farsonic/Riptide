@@ -376,7 +376,8 @@ static void pol_default_cols(int k, char (*col)[RP_PCOLW])
 	rt_strlcpy(col[5], in ? tr("This Amiga") : "any", RP_PCOLW);
 	rt_strlcpy(col[6], "any", RP_PCOLW);
 	rt_strlcpy(col[7], tr(act[a >= 0 && a < 3 ? a : 0]), RP_PCOLW);
-	rt_strlcpy(col[8], lg >= 0 && lg < 3 ? tr(logs[lg]) : "", RP_PCOLW);
+	/* unset: going out, every connection no rule matched is logged */
+	rt_strlcpy(col[8], lg >= 0 && lg < 3 ? tr(logs[lg]) : in ? "" : tr(logs[2]), RP_PCOLW);
 }
 
 /* Nine columns need a wide screen: below POL_WIDE pixels the list shows
