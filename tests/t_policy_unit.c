@@ -312,7 +312,8 @@ static void test_parse(void)
 	CHECK(strstr(out, " 3 policy ipv4 out drop name=\"Rule 4\" disabled") != NULL);
 	CHECK(strstr(out, " 1 policy ipv6 in allow name=\"Rule 3\" program=ftpd address=2001:db8::/32 proto=tcp port=21") != NULL);
 	CHECK(strstr(out, "IPv4 inbound:\n    default deny, log all") != NULL);
-	CHECK(strstr(out, "IPv6 outbound:\n    default allow, log denied") != NULL);
+	/* going out, an unset default logs every connection (start and end) */
+	CHECK(strstr(out, "IPv6 outbound:\n    default allow, log all") != NULL);
 	CHECK(strstr(out, "Web") < strstr(out, "No telemetry"));
 	/* a listing longer than the buffer is cut, and says so */
 	{
@@ -534,7 +535,7 @@ static void test_outbound(void)
 	CHECK(cmd("policy log x") < 0);
 	CHECK(cmd("policy log clear") == 0 && cmd("policy log") == 0 && strstr(out, "empty"));
 	/* hits and zero */
-	CHECK(cmd("policy") == 0 && strstr(out, "default deny, log denied  [hits"));
+	CHECK(cmd("policy") == 0 && strstr(out, "default deny, log all  [hits"));
 	CHECK(cmd("policy zero") == 0 && cmd("policy") == 0 && !strstr(out, "[hits 1]") && !strstr(out, "[hits 2]"));
 	reset();
 }
@@ -864,6 +865,85 @@ static void test_names(void)
 	CHECK(cmd("policy") == 0 && !strstr(out, "DNS lookups not logged"));
 }
 
+/* connections to an address no DNS answer gave are marked no_dns; the
+ * unset outbound default logs them in full; a program's own lookups
+ * (UDP, and TCP to port 53) name the addresses they return */
+static void test_no_dns(void)
+{
+	static const u8 q[] = {
+		0x51, 0x51, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+		3, 'w', 'w', 'w', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'o', 'r', 'g', 0, 0, 1, 0, 1
+	};
+	static const u8 ans[] = {
+		0x51, 0x51, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0,
+		3, 'w', 'w', 'w', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'o', 'r', 'g', 0, 0, 1, 0, 1,
+		0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 10, 0, 2
+	};
+	struct rt_sockaddr_in g = t_sa(PEER, 27015), dns = t_sa(PEER, 53), me = t_sa(0, 5353);
+	const char *lf = "build/host/t_policy_nodns.txt";
+	u8 tq[2 + sizeof(q)];
+	struct pkt p;
+	u16 lport = 0;
+	int ufd, dfd, tfd;
+
+	reset();
+	remove(lf);
+	/* in use (an inbound default), nothing about going out */
+	CHECK(cfg("policy ipv4 in default deny") == 0);
+	CHECK(cmd("policy logfile build/host/t_policy_nodns.txt") == 0);
+	/* straight to an address: marked, and logged although no rule says log */
+	ufd = sock("quake", RT_SOCK_DGRAM);
+	CHECK(rt_api_sendto(&ctx, ufd, "hi", 2, 0, &g, sizeof(g)) == 2);
+	poll_stack();
+	CHECK((cmd("policy sessions") == 0 && strstr(out, "-> 10.10.0.2:27015 (no DNS) quake \"default\"")) ||
+	      (fprintf(stderr, "%s", out), 0));
+	rt_api_close(&ctx, ufd);
+	poll_stack();
+	tick(1);
+	CHECK(file_has(lf, " event=start ") && file_has(lf, " dport=27015 no_dns=1 ") &&
+	      file_has(lf, " event=end ") && file_has(lf, "program=quake"));
+	/* a program asks for www.example.org itself and gets 10.10.0.2: its
+	 * next conversation there has that name, and no mark */
+	dfd = sock("dig", RT_SOCK_DGRAM);
+	CHECK(rt_api_bind(&ctx, dfd, &me, sizeof(me)) == 0);
+	CHECK(rt_api_sendto(&ctx, dfd, q, sizeof(q), 0, &dns, sizeof(dns)) == (int)sizeof(q));
+	poll_stack();
+	inject_udp_data(53, 5353, ans, sizeof(ans));
+	ufd = sock("quake", RT_SOCK_DGRAM);
+	CHECK(rt_api_sendto(&ctx, ufd, "hi", 2, 0, &g, sizeof(g)) == 2);
+	poll_stack();
+	CHECK((cmd("policy sessions program=quake") == 0 && strstr(out, "-> 10.10.0.2:27015 (www.example.org) quake") &&
+	       !strstr(out, "no DNS")) || (fprintf(stderr, "%s", out), 0));
+	rt_api_close(&ctx, ufd);
+	rt_api_close(&ctx, dfd);
+	poll_stack();
+	/* DNS over TCP (RFC 7766): the query of the first write is logged */
+	drain();
+	tfd = sock("dig", RT_SOCK_STREAM);
+	CHECK(rt_api_connect(&ctx, tfd, &dns, sizeof(dns)) == -RT_EINPROGRESS);
+	poll_stack();
+	while (take(&p))
+		if (p.proto == RT_IPPROTO_TCP && (p.flags & F_SYN))
+			lport = p.sport;
+	CHECK(lport != 0);
+	inject_tcp(53, lport, 7000, last_seq + 1, F_SYN | F_ACK);
+	poll_stack();
+	tq[0] = 0;
+	tq[1] = (u8)sizeof(q);
+	memcpy(tq + 2, q, sizeof(q));
+	cmd("policy log clear");
+	CHECK(rt_api_send(&ctx, tfd, tq, sizeof(tq), 0) == (int)sizeof(tq));
+	poll_stack();
+	CHECK((cmd("policy log") == 0 && strstr(out, " dns dig www.example.org A query over TCP from 10.10.0.2 #")) || (fprintf(stderr, "%s", out), 0));
+	tick(1);
+	CHECK(file_has(lf, "event=dns action=allow fw_action=permit session_id=") &&
+	      file_has(lf, " proto=TCP ") && file_has(lf, " query=www.example.org qtype=A rcode=- answers=0"));
+	rt_api_close(&ctx, tfd);
+	poll_stack();
+	cmd("policy logfile off");
+	reset();
+}
+
 /* the zones' log=, and the log to a rotated file and to syslog */
 /* the session table: TCP from ESTABLISHED to its end, UDP conversations
  * until idle or closed, end and interim entries, and a policy change
@@ -1142,6 +1222,7 @@ int main(void)
 	test_apps();
 	test_sessions();
 	test_names();
+	test_no_dns();
 	test_export();
 
 	rt_ctx_destroy(&ctx);

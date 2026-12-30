@@ -174,6 +174,12 @@ objs = [
     vis("rt-tls", "TLS server names by bytes", "table",
         [total(1, "network.bytes", "bytes"), terms(2, "tls.client.server_name", 10, "bucket", "server name"),
          terms(3, "process.name", 3, "bucket", "program")], 'event.action : "end" and tls.client.server_name : *'),
+    vis("rt-nodns", "Connections without a DNS lookup", "table",
+        [COUNT, terms(2, "riptide.dst.keyword", 10, "bucket", "destination"),
+         terms(3, "riptide.dport", 5, "bucket", "port"),
+         terms(4, "process.name", 3, "bucket", "program"),
+         terms(5, "riptide.remote_as_org.keyword", 1, "bucket", "AS", True)],
+        'riptide.no_dns : true and riptide.event : "start"'),
     vis("rt-blocked-country", "Blocked by country", "pie",
         [COUNT, terms(2, "riptide.remote_country_name.keyword", 10)], 'not riptide.action : "allow"'),
     {"type": "map", "id": "rt-map",
@@ -238,7 +244,8 @@ layout = [("rt-sessions-app", "visualization", 0, 0, 16, 13), ("rt-reasons", "vi
           ("rt-top-dst", "visualization", 0, 48, 24, 15), ("rt-as", "visualization", 24, 48, 24, 15),
           ("rt-blocked", "visualization", 0, 63, 48, 13),
           ("rt-dns", "visualization", 0, 76, 24, 15), ("rt-tls", "visualization", 24, 76, 24, 15),
-          ("rt-log", "search", 0, 91, 48, 22)]
+          ("rt-nodns", "visualization", 0, 91, 48, 13),
+          ("rt-log", "search", 0, 104, 48, 22)]
 panels, refs = [], []
 for n, (oid, otype, x, y, w, h) in enumerate(layout):
     panels.append({"panelIndex": str(n), "gridData": {"x": x, "y": y, "w": w, "h": h, "i": str(n)},

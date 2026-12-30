@@ -826,7 +826,7 @@ zone Lab eth0.20,eth0.30
 IPv4 outbound:
   1 policy ipv4 out allow name="Web" program=IBrowse,AWeb* proto=tcp port=80,443  [hits 12]
   2 policy ipv4 out deny name="No telemetry" address=203.0.113.0/24,198.51.100.7 log=all  [hits 1]
-    default allow, log denied  [hits 40]
+    default allow, log all  [hits 40]
 IPv4 inbound:
   1 policy ipv4 in allow name="FTP from the lab" zone=Lab program=ftpd proto=tcp port=21  [hits 0]
     default deny, log denied  [hits 3]
@@ -861,6 +861,23 @@ syslog server) aren't. `policy dnslog off` stops all of it; a firewall
 calls this a DNS log, and it's the quickest way to see what a program
 talks to, or what a new program phones home to. A name you'd rather keep
 off a log server is a reason to turn it off.
+
+0.43: a program's DNS query over TCP to port 53 (RFC 7766) is logged too,
+from the first write: the name and type, `query over TCP` in place of the
+answer (the answer isn't followed) and `rcode=-` in the structured log.
+
+**Connections with no lookup.** Going out to an address that no DNS
+answer gave (not the hosts file, the resolver's cache, or the answers to
+a program's own queries) marks the session: `(no DNS)` in `policy
+sessions` and the log, `no_dns=1` in the structured log. That's a
+program with an address built in or typed in, which is fine for a
+machine on your own network and worth a look otherwise. DNS and DHCP
+servers, link-local, loopback and multicast addresses are never marked.
+And since 0.43 the outbound default, without a `log=` of its own, logs
+every connection no rule matched in full (start and end, `log all` in
+`policy`), so one to a bare address can't go by unseen while the
+firewall is in use. Give the default `log=denied` to go back to the old
+quiet way.
 
 A TCP connection's first write is checked for a TLS ClientHello, and the
 server name in it (SNI, [RFC 6066](https://www.rfc-editor.org/rfc/rfc6066)
@@ -926,13 +943,14 @@ messages carry, with names a log server can use as they are:
 | `reason` | why a session ended (above) |
 | `duration`, `bytes_sent`, `bytes_received`, `packets_sent`, `packets_received` | so far (interim) or in all (end) |
 | `bytes_sent_delta`, `bytes_received_delta` | since its last entry: add them up to chart traffic over time |
-| `dst_host` (`src_host` coming in) | the other side's name, if the Amiga looked it up (the hosts file or the DNS cache; nothing is sent to find it) |
+| `dst_host` (`src_host` coming in) | the other side's name, if the Amiga looked it up (the hosts file, the DNS cache or a program's own query; nothing is sent to find it) |
+| `no_dns=1` | going out, to an address no DNS answer gave (no `dst_host`; never for DNS and DHCP servers, link-local, loopback or multicast) |
 | `state` | `established` at a TCP session's start, TCP's state at an interim (`fin-wait-1`, `close-wait`...), `open` for UDP, `closed` at the end |
 | `tcp_flags_sent`, `tcp_flags_received` | TCP: every flag seen each way, as NetFlow writes them (`S` SYN, `A` ACK, `P` PSH, `F` FIN, `R` RST, `U`, `E`, `C`) |
 | `syn_sent`, `syn_received`, `ack_sent`, `ack_received` | TCP: SYNs (more than one: the handshake was retried) and pure ACKs (no data, SYN, FIN or RST) each way |
 | `rtt_us`, `retransmits` | TCP, interim and end: the smoothed round trip in microseconds, the segments sent again |
 | `tls_sni` | TCP, interim and end: the server name of its TLS ClientHello |
-| `query`, `qtype`, `rcode`, `answers`, `answer`, `response_ms` | `event=dns`: the name looked up, `A`, `AAAA` or `A+AAAA` (or the type a program's own query asked), the answer's code, how many addresses, the first, and the time to the answer |
+| `query`, `qtype`, `rcode`, `answers`, `answer`, `response_ms` | `event=dns`: the name looked up, `A`, `AAAA` or `A+AAAA` (or the type a program's own query asked), the answer's code (`-` for a query over TCP, whose answer isn't followed), how many addresses, the first, and the time to the answer |
 | `resolver=riptide` | `event=dns`: a lookup through Riptide's resolver; those have no addresses or ports (a program's own query has its session's) |
 
 A connection going out that's refused is stopped before it has an

@@ -920,13 +920,22 @@ It's worth knowing the edges:
   name lookups, the clock. Blocking those would just break things.
 * **A program that connects to a plain IP address doesn't make a DNS
   line**, because there was no lookup. The connection is still checked
-  and logged like any other; it's just not in the DNS lines.
+  and, going out, logged even with no rule asking (that's what `log all`
+  on the outbound default means). It's marked `(no DNS)`, and
+  `no_dns=1` in syslog, so you can pick them out. Kibana has a panel of
+  just those. On your own network that's normal (the printer, the NAS);
+  out on the Internet it's a program with an address built in, which is
+  worth a look.
 * **DNS hidden inside HTTPS or TLS** (DNS over HTTPS, DNS over TLS) can't
-  be read. You'll see the connection, not the names. Few Amiga programs
-  do this.
-* **Sessions are only logged if you ask.** Without `log=all` on a rule
-  or zone, allowed connections show up in `POLICY SESSIONS` but don't go
-  in the log.
+  be read. You'll see the connection, not the names. DNS over TLS goes to
+  port 853, so it shows up as app `dns-tls`; DNS over HTTPS looks like
+  any other web traffic. Few Amiga programs do either. Plain DNS over
+  TCP is read: the query's name goes in the log.
+* **Inbound sessions are only logged if you ask.** Without `log=all` on
+  a rule or zone, allowed connections coming in show up in `POLICY
+  SESSIONS` but don't go in the log. Going out, the default logs
+  everything no rule matched. Give a rule `log=all` to log its
+  connections too, or the default `log=denied` to keep the log quiet.
 
 ## What it costs
 

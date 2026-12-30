@@ -87,6 +87,7 @@ struct pol_log {
 	u32 sid;                    /* the session's number (0: none) */
 	char app[16];               /* the app: the rule's, else the one its port is */
 	char host[40];              /* the other side's name, if the Amiga looked it up */
+	u8  no_dns;                 /* going out to an address no DNS answer gave */
 	u32 rtt_us, retrans;        /* TCP: smoothed round trip, segments sent again */
 	u32 acks_out, acks_in;      /* TCP: pure ACKs, SYNs and the flags seen, each way */
 	u16 syns_out, syns_in;
@@ -158,6 +159,7 @@ struct pol_sess {
 	u32 sid;
 	char app[16];
 	char host[40];
+	u8  no_dns;                 /* out, and no DNS answer gave its address */
 	u32 rtt_us, retrans;
 	struct rt_tcp_sess_info t;  /* TCP's, as last read */
 	char sni[64];               /* TCP: the TLS server name of its ClientHello */
@@ -167,6 +169,61 @@ struct pol_sess {
 };
 static struct pol_sess *sess;
 static u32 sess_next_id = 1;
+
+/* addresses from the answers to programs' own DNS queries (they don't go
+ * through Riptide's resolver cache), so their connections have a name */
+#define POL_SEENN 32
+static struct { rt_in6_addr a; char name[40]; } seen[POL_SEENN];
+static u8 seen_next;
+
+static void seen_add(const char *name, const rt_in6_addr *a)
+{
+	int i;
+
+	for (i = 0; i < POL_SEENN; i++)
+		if (seen[i].name[0] && rt_in6_eq(&seen[i].a, a)) {
+			rt_strlcpy(seen[i].name, name, sizeof(seen[i].name));
+			return;
+		}
+	seen[seen_next].a = *a;
+	rt_strlcpy(seen[seen_next].name, name, sizeof(seen[seen_next].name));
+	seen_next = (u8)((seen_next + 1) % POL_SEENN);
+}
+
+static int seen_name(const rt_in6_addr *a, char *out, u32 len)
+{
+	int i;
+
+	for (i = 0; i < POL_SEENN; i++)
+		if (seen[i].name[0] && rt_in6_eq(&seen[i].a, a)) {
+			rt_strlcpy(out, seen[i].name, len);
+			return 0;
+		}
+	return -1;
+}
+
+/* the other side's name: the hosts file, the resolver's cache or a
+ * program's own lookup. 0, or -1: no DNS answer gave this address */
+static int name_of(const rt_in6_addr *a, char *out, u32 len)
+{
+	out[0] = 0;
+	if (rt_dns_cached_name(a, out, len) == 0 && out[0])
+		return 0;
+	return seen_name(a, out, len);
+}
+
+/* an address people reach without a lookup as a matter of course: a DNS
+ * or DHCP server (set by address), link-local, loopback, multicast */
+static int no_dns_expected(const rt_in6_addr *a, u16 rport)
+{
+	if (rport == 53 || rport == 853 || rport == 67 || rport == 547)
+		return 1;
+	if (rt_in6_is_v4mapped(a)) {
+		u32 h = rt_ntohl(rt_in6_v4(a));
+		return (h >> 16) == 0xa9fe || (h >> 24) == 127 || (h >> 28) == 14 || h == 0xffffffffu;
+	}
+	return rt_in6_is_linklocal(a) || rt_in6_is_mcast(a) || rt_in6_is_loopback(a);
+}
 static s16 sess_hash[POL_SESSH];
 static int sess_n;
 static u32 sess_dropped;            /* not tracked: the table was full */
@@ -441,7 +498,8 @@ static void log_add(int rule, int action, int dir, int v6, u8 proto, const char 
 		rt_strlcpy(e->ifname, nif->name, sizeof(e->ifname));
 	rt_strlcpy(e->zone, zone > 0 && zone <= nzones ? zones[zone - 1].name : ZONE_OTHER, sizeof(e->zone));
 	if (raddr)
-		rt_dns_cached_name(raddr, e->host, sizeof(e->host));
+		if (name_of(raddr, e->host, sizeof(e->host)) < 0 && dir == RT_POL_OUT && !no_dns_expected(raddr, rport))
+			e->no_dns = 1;
 	if (laddr)
 		e->laddr = *laddr;
 	e->raddr = *raddr;
@@ -514,9 +572,11 @@ static int pol_decide(int v6, int dir, const char *prog, u8 proto, const rt_in6_
 		}
 		i = -1;
 	}
-	/* no log= of its own: the zone's, else what it denies */
+	/* no log= of its own: the zone's, else what it denies; going out, a
+	 * connection no rule matched is logged in full (start and end), so
+	 * one to a bare address can't slip by unseen */
 	if (log == RT_POL_LOG_UNSET) {
-		log = RT_POL_LOG_DENIED;
+		log = i < 0 && dir == RT_POL_OUT ? RT_POL_LOG_ALL : RT_POL_LOG_DENIED;
 		if (zone_logs) {
 			if (zone < 0) {
 				if (!nif && dir == RT_POL_OUT)
@@ -756,6 +816,7 @@ static void sess_log(struct pol_sess *s, int event)
 	e->sid = s->sid;
 	rt_strlcpy(e->app, s->app, sizeof(e->app));
 	rt_strlcpy(e->host, s->host, sizeof(e->host));
+	e->no_dns = s->no_dns;
 	e->rtt_us = s->rtt_us;
 	e->retrans = s->retrans;
 	e->acks_out = s->t.acks_out;
@@ -870,7 +931,7 @@ int rt_policy_sess_open(const void *key, int proto, int dir, const char *prog, c
 	s->logall = log == RT_POL_LOG_ALL;
 	rt_strlcpy(s->app, app_of(rule >= 0 ? &rules[rule] : NULL, (u8)proto, dir == RT_POL_IN ? lport : rport),
 	           sizeof(s->app));
-	rt_dns_cached_name(raddr, s->host, sizeof(s->host));
+	s->no_dns = name_of(raddr, s->host, sizeof(s->host)) < 0 && dir == RT_POL_OUT && !no_dns_expected(raddr, rport);
 	s->sid = sess_next_id++;
 	if (!sess_next_id)
 		sess_next_id = 1;
@@ -972,6 +1033,14 @@ static int dns_answer(const u8 *m, u32 n, struct pol_log *e)
 		if (off + rdlen > n)
 			break;
 		if ((type == 1 && rdlen == 4) || (type == 28 && rdlen == 16)) {
+			rt_in6_addr a;
+			if (type == 1) {
+				u32 v4;
+				memcpy(&v4, m + off, 4);
+				rt_in6_set_v4mapped(&a, v4);
+			} else
+				memcpy(a.b, m + off, 16);
+			seen_add(e->name, &a);
 			if (!e->nans++) {
 				if (type == 1) {
 					u32 v4;
@@ -1038,12 +1107,58 @@ static int tls_sni(const u8 *d, u32 n, char *out, u32 outlen)
 	return -1;
 }
 
+/* a program's DNS query over TCP (RFC 7766: a 2-byte length, then the
+ * message), from its first write: logged with its question; the answer
+ * isn't followed (it comes later, in the receive queue) */
+static void sess_dns_tcp(struct pol_sess *s, const u8 *d, u32 len)
+{
+	struct pol_log *e;
+	const u8 *m = d + 2;           /* the message after its length */
+	u32 off = 12, n;
+
+	if (!dns_log_on || len < 14 || (m[2] & 0x80) || rt_get_be16(m + 4) != 1)
+		return;
+	n = rt_get_be16(d);
+	if (n > len - 2)
+		n = len - 2;           /* the rest of it comes in later writes */
+	if (!(e = log_slot()))
+		return;
+	if (dns_name(m, n, &off, e->name, sizeof(e->name)) < 0 || off + 4 > n) {
+		memset(e, 0, sizeof(*e));
+		return;
+	}
+	e->qtype = rt_get_be16(m + off);
+	e->rcode = 0xff;
+	e->dns_ms = 0xffffffffu;
+	e->event = POL_EV_DNS;
+	e->rule = -1;
+	e->action = RT_POL_ALLOW;
+	e->dir = RT_POL_OUT;
+	e->v6 = s->v6;
+	e->proto = RT_IPPROTO_TCP;
+	e->sid = s->sid;
+	rt_strlcpy(e->prog, s->prog, sizeof(e->prog));
+	rt_strlcpy(e->rule_name, s->rule_name, sizeof(e->rule_name));
+	rt_strlcpy(e->ifname, s->ifname, sizeof(e->ifname));
+	rt_strlcpy(e->zone, s->zone, sizeof(e->zone));
+	rt_strlcpy(e->app, s->app, sizeof(e->app));
+	e->laddr = s->laddr;
+	e->raddr = s->raddr;
+	e->lport = s->lport;
+	e->rport = s->rport;
+	log_commit();
+}
+
 void rt_policy_sess_tls(const void *key, const u8 *data, u32 len)
 {
 	int i;
 
 	if (!rt_policy_active || (i = sess_find(key, RT_IPPROTO_TCP, NULL, 0)) < 0)
 		return;
+	if (sess[i].rport == 53 && sess[i].dir == RT_POL_OUT) {
+		sess_dns_tcp(&sess[i], data, len);
+		return;
+	}
 	(void)tls_sni(data, len, sess[i].sni, sizeof(sess[i].sni));
 }
 
@@ -1739,7 +1854,7 @@ static void status(char *o, u32 len)
 			}
 			k = cat(o, len, k, "    default %s, log %s  [hits %lu]\n",
 			                      action_names[defs[v][d].action],
-			                      defs[v][d].log == RT_POL_LOG_UNSET && !zone_logs ? "denied" :
+			                      defs[v][d].log == RT_POL_LOG_UNSET && !zone_logs ? (d ? "denied" : "all") :
 			                      log_names[defs[v][d].log], (unsigned long)defs[v][d].hits);
 		}
 	if (len > 24 && k + 1 >= len)
@@ -1801,7 +1916,7 @@ static void log_show(char *o, u32 len, u32 n)
 		if (e->event == POL_EV_DNS) {
 			char b1[8], b2[8];
 			k = cat(o, len, k, " dns %s %s %s %s", e->prog[0] ? e->prog : "-", e->name[0] ? e->name : "-",
-			        qtype_name(e->qtype, b1), rcode_name(e->rcode, b2));
+			        qtype_name(e->qtype, b1), e->rcode == 0xff ? "query over TCP" : rcode_name(e->rcode, b2));
 			if (e->nans)
 				k = cat(o, len, k, " %u answer%s", (unsigned)e->nans, e->nans == 1 ? "" : "s");
 			if (e->has_answer) {
@@ -1903,6 +2018,8 @@ static u32 sess_line(char *o, u32 len, u32 k, const struct pol_sess *s, u32 now)
 	k = cat(o, len, k, ":%u", (unsigned)s->rport);
 	if (s->host[0])
 		k = cat(o, len, k, " (%s)", s->host);
+	else if (s->no_dns)
+		k = cat(o, len, k, " (no DNS)");
 	if (s->sni[0] && rt_strcasecmp(s->sni, s->host))
 		k = cat(o, len, k, " sni %s", s->sni);
 	return cat(o, len, k, " %s \"%s\" %s %s %lus sent %lu received %lu\n", s->prog[0] ? s->prog : "-", s->rule_name,
@@ -2346,6 +2463,8 @@ static const char *rcode_name(u8 r, char *b)
 
 	if (r < 6)
 		return n[r];
+	if (r == 0xff)
+		return "-";      /* a query whose answer wasn't followed */
 	rt_snprintf(b, 8, "%u", (unsigned)r);
 	return b;
 }
@@ -2401,6 +2520,8 @@ static u32 put_kv(char *o, u32 len, u32 k, const struct pol_log *e)
 		k = cat(o, len, k, " dport=%u", (unsigned)(in ? e->lport : e->rport));
 	if (e->host[0])
 		k = cat(o, len, k, " %s=%s", in ? "src_host" : "dst_host", e->host);
+	else if (e->no_dns && e->event != POL_EV_DNS)
+		k = cat(o, len, k, " no_dns=1");
 	k = cat(o, len, k, " src_zone=%s dst_zone=%s if=%s program=%s", in ? e->zone : "Amiga", in ? "Amiga" : e->zone,
 	        e->ifname[0] ? e->ifname : "-", e->prog[0] ? e->prog : "-");
 	if (e->event == POL_EV_DECIDE)
@@ -2967,6 +3088,8 @@ void rt_policy_reset(void)
 	lf.path[0] = 0;
 	sl.on = 0;
 	dns_log_on = 1;
+	memset(seen, 0, sizeof(seen));
+	seen_next = 0;
 	defaults();
 	update_active();
 }

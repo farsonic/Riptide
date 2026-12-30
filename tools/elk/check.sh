@@ -66,6 +66,8 @@ checks = [
     ("DNS NXDOMAIN", count(term("dns.response_code", "NXDOMAIN"))),
     ("DNS response time", count(term("event.action", "dns"), exists("riptide.response_ms"))),
     ("TLS server name", count(exists("tls.client.server_name"), term("network.protocol", "tls"))),
+    ("No DNS lookup", count(term("riptide.no_dns", True), term("event.action", "start"))),
+    ("DNS server not flagged", count(term("riptide.no_dns", False), term("riptide.dport", 53))),
 ]
 m = q(None, "/riptide-*/_mapping/field/destination.ip,destination.geo.location,network.bytes,dns.resolved_ip")
 types = {f: v["mapping"][f.split(".")[-1]]["type"] for idx in m.values() for f, v in idx["mappings"].items()}
