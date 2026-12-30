@@ -99,7 +99,7 @@ int  rt_policy_sess_open(const void *key, int proto, int dir, const char *prog, 
                          const rt_in6_addr *raddr, u16 rport, const struct rt_netif *nif);
 void rt_policy_sess_close(const void *key, int why);                 /* TCP */
 void rt_policy_sess_udp(const void *so, int dir, const rt_in6_addr *laddr, u16 lport, const rt_in6_addr *raddr,
-                        u16 rport, u32 len, const struct rt_netif *nif, const char *prog,
+                        u16 rport, u32 len, u8 tos, const struct rt_netif *nif, const char *prog,
                         const u8 *data);   /* the payload, for DNS (NULL: none) */
 void rt_policy_sess_gone(const void *so);
 /* names for the log: the TLS server name of a connection's first write
@@ -117,6 +117,9 @@ struct rt_tcp_sess_info {
 	u32 bytes_out, bytes_in, segs_out, segs_in, rtt_us, retrans, acks_out, acks_in;
 	u16 syns_out, syns_in;
 	u8  flags_out, flags_in;      /* TCP flags seen, or'ed */
+	u8  tos_out, tos_in;          /* the TOS byte sent, and of the last segment received */
+	u8  ecn;                      /* ECN agreed (RFC 3168) */
+	u32 ce_in;                    /* segments received marked CE (congestion) */
 	const char *state;            /* "established", "fin-wait-1", ... */
 };
 void rt_tcp_sess_counts(const void *tp, struct rt_tcp_sess_info *i);

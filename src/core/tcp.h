@@ -334,6 +334,7 @@ struct tcp_sock {
 	u8  tlp_retrans;
 	u8  rcvbuf_locked, sndbuf_locked;
 	u8  tos, ttl;
+	u8  tos_in;                     /* the TOS byte of the last segment received (the session log) */
 	u8  pingpong;
 	u8  user_keepcnt;
 	u8  ever_connected;

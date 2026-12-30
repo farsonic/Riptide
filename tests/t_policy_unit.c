@@ -156,6 +156,8 @@ static void tick(int secs)
 
 /* the IP header stays in the buffer in front of the UDP one: a port
  * unreachable quotes it */
+static u8 inject_tos;   /* the TOS byte of the datagrams injected */
+
 static void inject_udp(u16 sport, u16 dport)
 {
 	struct rt_buf *b = rt_buf_alloc(RT_BUF_HEADROOM, 32);
@@ -172,6 +174,7 @@ static void inject_udp(u16 sport, u16 dport)
 	memcpy(uh + 8, "ping", 4);
 	rt_buf_pull(b, 20);
 	b->netif = &tun;
+	b->rx_tos = inject_tos;
 	rt_lock();
 	rt_udp_input(b, ip);
 	rt_unlock();
@@ -1364,6 +1367,41 @@ static void test_export(void)
 	reset();
 }
 
+/* the VLAN a session's interface is on and the DSCP each way go in its
+ * log entries; nothing while there is none */
+static void test_sess_qos(void)
+{
+	struct rt_sockaddr_in g = t_sa(PEER, 27016), me = t_sa(0, 5016);
+	int ufd, tos = 0xb8;   /* DSCP 46, EF */
+
+	reset();
+	CHECK(cfg("policy ipv4 out allow name=\"Voice\" program=voip proto=udp log=all") == 0);
+	CHECK(cmd("policy logfile build/host/t_policy_qos.txt") == 0);
+	tun.vlan_id = 20;
+	tun.vlan_pcp = 5;
+	ufd = sock("voip", RT_SOCK_DGRAM);
+	CHECK(rt_api_bind(&ctx, ufd, &me, sizeof(me)) == 0);
+	CHECK(rt_api_setsockopt(&ctx, ufd, RT_IPPROTO_IP, RT_IP_TOS, &tos, sizeof(tos)) == 0);
+	CHECK(rt_api_sendto(&ctx, ufd, "hello", 5, 0, &g, sizeof(g)) == 5);
+	poll_stack();
+	inject_tos = 0x28;     /* DSCP 10, AF11 */
+	inject_udp(27016, 5016);
+	inject_tos = 0;
+	rt_api_close(&ctx, ufd);
+	poll_stack();
+	tick(2);
+	cmd("policy logfile off");
+	tun.vlan_id = 0;
+	tun.vlan_pcp = 0;
+	CHECK(file_has("build/host/t_policy_qos.txt", " event=start ") &&
+	      file_has("build/host/t_policy_qos.txt", " if=tun0 program=voip vlan_id=20 vlan_pcp=5 state=open"));
+	CHECK(file_has("build/host/t_policy_qos.txt", " event=end ") &&
+	      file_has("build/host/t_policy_qos.txt", " vlan_id=20 vlan_pcp=5 dscp_sent=46 dscp_received=10"));
+	/* without a VLAN or DSCP: neither */
+	CHECK(!file_has("build/host/t_policy_sess.txt", " vlan_id=") && !file_has("build/host/t_policy_sess.txt", " dscp_"));
+	reset();
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -1390,6 +1428,7 @@ int main(void)
 	test_inbound();
 	test_apps();
 	test_sessions();
+	test_sess_qos();
 	test_names();
 	test_no_dns();
 	test_shadowed();

@@ -963,6 +963,7 @@ messages carry, with names a log server can use as they are:
 | `family`, `proto`, `src`, `sport`, `dst`, `dport` | the 5-tuple, as seen on the wire: `src` is whoever started it |
 | `src_zone`, `dst_zone`, `if` | the zones each side, `Amiga` for the machine itself, and the interface |
 | `program` | the Amiga program (`-` for none) |
+| `vlan_id`, `vlan_pcp` | 0.43: the 802.1Q VLAN of the interface, and its tag's priority (no `vlan_pcp` when the priority comes from each packet's, `pcp=priority`); left out off a VLAN |
 | `count` | a decided-alone entry and its repeats within 10 seconds |
 | `reason` | why a session ended (above) |
 | `duration`, `bytes_sent`, `bytes_received`, `packets_sent`, `packets_received` | so far (interim) or in all (end) |
@@ -974,6 +975,8 @@ messages carry, with names a log server can use as they are:
 | `syn_sent`, `syn_received`, `ack_sent`, `ack_received` | TCP: SYNs (more than one: the handshake was retried) and pure ACKs (no data, SYN, FIN or RST) each way |
 | `rtt_us`, `retransmits` | TCP, interim and end: the smoothed round trip in microseconds, the segments sent again |
 | `tls_sni` | TCP, interim and end: the server name of its TLS ClientHello |
+| `dscp_sent`, `dscp_received` | 0.43, interim and end: the DSCP (RFC 2474) of the last packet each way: 46 is EF (voice, games), 10-38 the AF classes, 8 CS1 (background); left out while both are 0 |
+| `ecn=1`, `ecn_ce_received` | 0.43, TCP, interim and end: ECN (RFC 3168) was agreed, and how many segments came in marked "congestion experienced" |
 | `query`, `qtype`, `rcode`, `answers`, `answer`, `response_ms` | `event=dns`: the name looked up, `A`, `AAAA` or `A+AAAA` (or the type a program's own query asked), the answer's code (`-` for a query over TCP, whose answer isn't followed), how many addresses, the first, and the time to the answer |
 | `resolver=riptide` | `event=dns`: a lookup through Riptide's resolver; those have no addresses or ports (a program's own query has its session's) |
 

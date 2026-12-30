@@ -80,6 +80,11 @@ struct pol_log {
 	char rule_name[24];         /* the rule as it was called then */
 	char ifname[8];
 	char zone[16];
+	u16 vlan;                   /* the interface's 802.1Q VLAN ID (0: none) */
+	u8  pcp;                    /* its tag's priority, 0-7 (0xff: from each packet's priority) */
+	u8  tos_out, tos_in;        /* the TOS / traffic class byte sent and received (DSCP and ECN) */
+	u8  ecn;                    /* TCP: ECN agreed */
+	u32 ce_in;                  /* TCP: segments received marked CE */
 	u32 ms;                     /* rt_now_ms() when made: repeats fold for 10 s */
 	u8  event, why;             /* POL_EV_*; a session's end: RT_SESS_* */
 	u32 dur;                    /* a session's seconds so far */
@@ -152,6 +157,8 @@ struct pol_sess {
 	char rule_name[24];
 	char zone[16];
 	char ifname[8];
+	u16 vlan;
+	u8  pcp, tos_out, tos_in;
 	rt_in6_addr laddr, raddr;
 	u16 lport, rport;
 	u32 start, last, interim;   /* seconds (rt_now_ms() / 1000): started, last packet, last interim entry */
@@ -507,8 +514,11 @@ static void log_add(int rule, int action, int dir, int v6, u8 proto, const char 
 	rt_strlcpy(e->rule_name, rule >= 0 ? rules[rule].name : "default", sizeof(e->rule_name));
 	rt_strlcpy(e->app, app_of(rule >= 0 ? &rules[rule] : NULL, proto, dir == RT_POL_IN ? lport : rport),
 	           sizeof(e->app));
-	if (nif)
+	if (nif) {
 		rt_strlcpy(e->ifname, nif->name, sizeof(e->ifname));
+		e->vlan = nif->vlan_id;
+		e->pcp = nif->vlan_pcp_prio ? 0xff : nif->vlan_pcp;
+	}
 	rt_strlcpy(e->zone, zone > 0 && zone <= nzones ? zones[zone - 1].name : ZONE_OTHER, sizeof(e->zone));
 	if (raddr)
 		if (name_of(raddr, e->host, sizeof(e->host)) < 0 && dir == RT_POL_OUT && !no_dns_expected(raddr, rport))
@@ -813,6 +823,12 @@ static void sess_log(struct pol_sess *s, int event)
 	rt_strlcpy(e->rule_name, s->rule_name, sizeof(e->rule_name));
 	rt_strlcpy(e->ifname, s->ifname, sizeof(e->ifname));
 	rt_strlcpy(e->zone, s->zone, sizeof(e->zone));
+	e->vlan = s->vlan;
+	e->pcp = s->pcp;
+	e->tos_out = s->tos_out;
+	e->tos_in = s->tos_in;
+	e->ecn = s->t.ecn;
+	e->ce_in = s->t.ce_in;
 	e->laddr = s->laddr;
 	e->raddr = s->raddr;
 	e->lport = s->lport;
@@ -859,6 +875,8 @@ static void sess_tcp_counts(struct pol_sess *s)
 	s->pin = s->t.segs_in;
 	s->rtt_us = s->t.rtt_us;
 	s->retrans = s->t.retrans;
+	s->tos_out = s->t.tos_out;
+	s->tos_in = s->t.tos_in;
 }
 
 static void sess_free(int i)
@@ -939,8 +957,11 @@ int rt_policy_sess_open(const void *key, int proto, int dir, const char *prog, c
 		zone = rt_policy_zone_of(nif);
 	rt_strlcpy(s->rule_name, rule >= 0 ? rules[rule].name : "default", sizeof(s->rule_name));
 	rt_strlcpy(s->zone, zone > 0 && zone <= nzones ? zones[zone - 1].name : ZONE_OTHER, sizeof(s->zone));
-	if (nif)
+	if (nif) {
 		rt_strlcpy(s->ifname, nif->name, sizeof(s->ifname));
+		s->vlan = nif->vlan_id;
+		s->pcp = nif->vlan_pcp_prio ? 0xff : nif->vlan_pcp;
+	}
 	s->logall = log == RT_POL_LOG_ALL;
 	rt_strlcpy(s->app, app_of(rule >= 0 ? &rules[rule] : NULL, (u8)proto, dir == RT_POL_IN ? lport : rport),
 	           sizeof(s->app));
@@ -1283,7 +1304,7 @@ void rt_policy_dns_lookup(const char *name, u16 qtype, int r, const rt_in6_addr 
 }
 
 void rt_policy_sess_udp(const void *so, int dir, const rt_in6_addr *laddr, u16 lport, const rt_in6_addr *raddr,
-                        u16 rport, u32 len, const struct rt_netif *nif, const char *prog, const u8 *data)
+                        u16 rport, u32 len, u8 tos, const struct rt_netif *nif, const char *prog, const u8 *data)
 {
 	int i;
 
@@ -1300,9 +1321,11 @@ void rt_policy_sess_udp(const void *so, int dir, const rt_in6_addr *laddr, u16 l
 	if (dir == RT_POL_OUT) {
 		sess[i].bout += len;
 		sess[i].pout++;
+		sess[i].tos_out = tos;
 	} else {
 		sess[i].bin += len;
 		sess[i].pin++;
+		sess[i].tos_in = tos;
 		if (rt_in6_is_unspec(&sess[i].laddr) && laddr)
 			sess[i].laddr = *laddr;
 	}
@@ -2972,6 +2995,17 @@ static u32 put_kv(char *o, u32 len, u32 k, const struct pol_log *e)
 		k = cat(o, len, k, " no_dns=1");
 	k = cat(o, len, k, " src_zone=%s dst_zone=%s if=%s program=%s", in ? e->zone : "Amiga", in ? "Amiga" : e->zone,
 	        e->ifname[0] ? e->ifname : "-", e->prog[0] ? e->prog : "-");
+	if (e->vlan) {
+		k = cat(o, len, k, " vlan_id=%u", (unsigned)e->vlan);
+		if (e->pcp != 0xff)
+			k = cat(o, len, k, " vlan_pcp=%u", (unsigned)e->pcp);
+	}
+	/* DSCP (RFC 2474) and ECN (RFC 3168), as the last packets each way had
+	 * them: left out while both are 0 */
+	if ((e->event == POL_EV_END || e->event == POL_EV_INTERIM) && (e->tos_out | e->tos_in))
+		k = cat(o, len, k, " dscp_sent=%u dscp_received=%u", (unsigned)(e->tos_out >> 2), (unsigned)(e->tos_in >> 2));
+	if ((e->event == POL_EV_END || e->event == POL_EV_INTERIM) && e->ecn)
+		k = cat(o, len, k, " ecn=1 ecn_ce_received=%lu", (unsigned long)e->ce_in);
 	if (e->event == POL_EV_DECIDE)
 		k = cat(o, len, k, " count=%u", (unsigned)e->repeat + 1u);
 	if (e->event == POL_EV_END)

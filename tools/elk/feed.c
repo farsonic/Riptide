@@ -138,6 +138,8 @@ static void inject_udp_data(u32 src, u16 sport, u16 dport, u32 len, const u8 *da
 		memcpy(uh + 8, data, len);
 	rt_buf_pull(b, 20);
 	b->netif = nif;
+	if (sport == 27015)
+		b->rx_tos = 0xb8;   /* game servers mark their traffic EF (DSCP 46) */
 	rt_lock();
 	rt_udp_input(b, ip);
 	rt_unlock();
@@ -376,6 +378,10 @@ static void act_start(int kind)
 			game_servers[0] = somewhere(), game_servers[1] = somewhere(), game_servers[2] = somewhere();
 		struct rt_sockaddr_in d = t_sa(game_servers[rnd(3)], 27015);
 		a->fd = sock("quake", RT_SOCK_DGRAM);
+		{
+			int tos = 0xb8;   /* and so does the game */
+			rt_api_setsockopt(&ctx, a->fd, RT_IPPROTO_IP, RT_IP_TOS, &tos, sizeof(tos));
+		}
 		a->raddr = rt_ntohl(d.sin_addr);
 		a->rport = 27015;
 		rt_api_sendto(&ctx, a->fd, "connect", 7, 0, &d, sizeof(d));
@@ -547,6 +553,8 @@ int main(int argc, char **argv)
 	tun.mtu = 1500;
 	tun.link_output = fake_output;
 	ppp = tun;
+	tun.vlan_id = 10;   /* the home network is VLAN 10 (only the logs see it) */
+	tun.vlan_pcp = 0;
 	rt_strlcpy(ppp.name, "ppp0", sizeof(ppp.name));
 	rt_lock();
 	rt_netif_add(&tun);

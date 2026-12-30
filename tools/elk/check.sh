@@ -52,6 +52,8 @@ checks = [
     ("SYN and ACK counts", count(exists("riptide.syn_sent"), exists("riptide.ack_received"))),
     ("RTT", count(exists("riptide.rtt_us"))),
     ("interface", count(exists("riptide.if"))),
+    ("VLAN", count(exists("network.vlan.id"))),
+    ("DSCP", count(exists("riptide.dscp_sent"), exists("riptide.dscp_received"))),
     ("zones", count(exists("observer.ingress.zone"), exists("observer.egress.zone"))),
     ("session id", count(exists("riptide.session_id"))),
     ("host name", count(exists("destination.domain"))),

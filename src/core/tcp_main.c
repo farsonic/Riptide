@@ -587,6 +587,10 @@ void rt_tcp_sess_counts(const void *key, struct rt_tcp_sess_info *i)
 	i->syns_in = tp->syns_in;
 	i->flags_out = tp->flags_out;
 	i->flags_in = tp->flags_in;
+	i->tos_out = tp->tos;
+	i->tos_in = tp->tos_in;
+	i->ecn = (tp->ecn_flags & TCP_ECN_OK) != 0;
+	i->ce_in = tp->delivered_ce;
 	i->state = tp->state < sizeof(states) / sizeof(states[0]) ? states[tp->state] : "?";
 }
 

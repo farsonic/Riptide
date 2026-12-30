@@ -1198,6 +1198,18 @@ away, with the rule that did it). They're sent as standard syslog
 ([RFC 5424](https://www.rfc-editor.org/rfc/rfc5424)) over UDP, so any
 syslog server or SIEM can take them too, not just this one.
 
+Three more turn up when there's something to say. On a VLAN, `vlan_id=`
+(and the tag's priority, `vlan_pcp=`). For traffic that's marked for
+priority (a game or a voice program setting EF, say), `dscp_sent=` and
+`dscp_received=`, so you can see whether the marking survives the trip
+back. And for TCP with ECN agreed, `ecn=1` and how many segments the
+routers marked as congested. They're numbers Riptide has anyway, so
+logging them costs nothing.
+
+The line's third word is the Amiga's host name (`hostname` in the
+settings), so with several Amigas sending to one PC you can tell them
+apart. Kibana has it as `host.name`.
+
 On the PC, Logstash adds to each entry: the country, city and network
 (the AS, such as "Google LLC") of the other end, the standard Elastic
 names for every field so Kibana's own Security and Maps apps understand

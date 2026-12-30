@@ -2296,6 +2296,7 @@ static void tcp_rcv(struct rt_buf *b, const rt_in6_addr *saddr, const rt_in6_add
 
 process:
 	tp->segs_in++;
+	tp->tos_in = tos;
 	if (b->len > cb->hdr_len)
 		tp->data_segs_in++;
 	tp->flags_in |= cb->tcp_flags;
@@ -2478,6 +2479,7 @@ int rt_tcp_run_input(struct rt_netif *nif, struct rt_buf *b)
 	cb->window = run.win;
 	cb->hdr_len = (u8)hdr;
 	cb->ip_tos = run.tos;
+	tp->tos_in = run.tos;
 	cb->end_seq = seq + dlen;
 	/* the same options as the run's first segment: as the fast path */
 	tp->rx_opt.sack_off = 0;
