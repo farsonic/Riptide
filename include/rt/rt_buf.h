@@ -34,7 +34,7 @@ struct rt_buf {
 	u8   prio;          /* output: socket priority + 1 (rt_qos.h), 0 = none */
 	u8   users;         /* clones sharing this buffer's data (rt_buf_clone) */
 	u8   orphan;        /* freed while clones were alive: free with the last */
-	u8   resv;
+	u8   rx_tos;        /* input: the IPv4 TOS / IPv6 traffic class (IP_RECVTOS) */
 	struct rt_buf *owner; /* clone: the buffer whose data it shares */
 	union {
 		u8  b[64];

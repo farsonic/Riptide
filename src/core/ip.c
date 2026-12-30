@@ -372,6 +372,7 @@ static void ip_deliver(struct rt_buf *b)
 	u32 hlen = rt_ip_hlen(ip);
 	int nraw;
 
+	b->rx_tos = ip->tos;
 	rt_buf_pull(b, hlen);
 	nraw = rt_raw_input(b, ip);
 	switch (ip->protocol) {

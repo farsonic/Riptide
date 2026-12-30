@@ -183,6 +183,7 @@ struct rt_buf *rt_buf_copy_expand(const struct rt_buf *b, u32 headroom)
 	c->netif = b->netif;
 	c->flags = b->flags;
 	c->prio = b->prio;
+	c->rx_tos = b->rx_tos;
 	c->l3_proto = b->l3_proto;
 	c->tstamp_ms = b->tstamp_ms;
 	c->csum = b->csum;
@@ -205,6 +206,7 @@ struct rt_buf *rt_buf_copy_csum(const struct rt_buf *b, u32 *sum)
 	c->netif = b->netif;
 	c->flags = b->flags & (u16)~RT_BUFF_CSUM_PART;
 	c->prio = b->prio;
+	c->rx_tos = b->rx_tos;
 	c->l3_proto = b->l3_proto;
 	c->tstamp_ms = b->tstamp_ms;
 	c->csum = b->csum;
@@ -235,6 +237,7 @@ struct rt_buf *rt_buf_clone(struct rt_buf *b)
 	c->tstamp_ms = b->tstamp_ms;
 	c->csum = 0;
 	c->prio = b->prio;
+	c->rx_tos = b->rx_tos;
 	c->users = 0;
 	c->orphan = 0;
 	c->owner = b;
@@ -257,6 +260,7 @@ struct rt_buf *rt_buf_unshare(struct rt_buf *b)
 		c->netif = b->netif;
 		c->flags = b->flags;
 		c->prio = b->prio;
+		c->rx_tos = b->rx_tos;
 		c->l3_proto = b->l3_proto;
 		c->tstamp_ms = b->tstamp_ms;
 		c->csum = b->csum;

@@ -457,6 +457,7 @@ upper:
 		goto truncated;
 	if (b->flags & RT_BUFF_CSUM_PART)    /* subtract the headers' sum */
 		b->csum = rt_csum_add(b->csum, rt_csum_fold(rt_csum_partial(b->data, off, 0)));
+	b->rx_tos = (u8)(rt_ntohl(ip6->vtcfl) >> 20);
 	rt_buf_pull(b, off);
 	nraw = rt_raw6_input(b, ip6, nxt);
 	switch (nxt) {

@@ -772,18 +772,22 @@ LONG bsd_recvmsg(RTREG(a6) struct Library *base, RTREG(d0) LONG s, RTREG(a0) APT
 {
 	CTX;
 	struct msghdr *m = msg;
-	u32 namelen;
+	u32 namelen, ctllen;
 	int mf = 0, r;
 
 	if (!m)
 		return ret(c, -RT_EFAULT);
 	namelen = m->msg_name ? m->msg_namelen : 0;
-	r = rt_api_recvmsg(&c->sc, s, (const struct rt_iov *)m->msg_iov, (int)m->msg_iovlen, flags,
-	                   (struct rt_sockaddr_in *)m->msg_name, m->msg_name ? &namelen : NULL, &mf);
+	/* control messages (IP_RECVDSTADDR, IP_RECVTOS, IPV6_RECVTCLASS,
+	 * IPV6_RECVPKTINFO) in the 4.4BSD layout Roadshow's CMSG_* expect */
+	ctllen = m->msg_control ? m->msg_controllen : 0;
+	r = rt_api_recvmsg_ctl(&c->sc, s, (const struct rt_iov *)m->msg_iov, (int)m->msg_iovlen, flags,
+	                       (struct rt_sockaddr_in *)m->msg_name, m->msg_name ? &namelen : NULL, &mf,
+	                       m->msg_control, &ctllen);
 	if (r >= 0) {
 		if (m->msg_name)
 			m->msg_namelen = namelen;
-		m->msg_controllen = 0;     /* no ancillary data */
+		m->msg_controllen = ctllen;
 		m->msg_flags = mf;
 	}
 	return ret(c, r);

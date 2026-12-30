@@ -730,7 +730,7 @@ static int sock_sendit(struct rt_socket *so, const struct rt_iov *iov0, int iovc
 }
 
 static int sock_recvit(struct rt_socket *so, const struct rt_iov *iov0, int iovcnt,
-                       int flags, struct rt_sockaddr_in6 *from, int *msgflags)
+                       int flags, struct rt_sockaddr_in6 *from, int *msgflags, struct rt_dgram_cb *cbout)
 {
 	struct rt_iov local[SOCK_IOV_LOCAL];
 	struct rt_wait_entry we;
@@ -752,7 +752,9 @@ static int sock_recvit(struct rt_socket *so, const struct rt_iov *iov0, int iovc
 	}
 	for (;;) {
 		mf = 0;
+		so->rcv_cbout = stream ? NULL : cbout;
 		r = so->ops->recv(so, iov, cnt, flags, stream ? NULL : from, &mf);
+		so->rcv_cbout = NULL;
 		if (msgflags)
 			*msgflags |= mf;
 		if (r > 0) {
@@ -894,12 +896,67 @@ int rt_api_recvmmsg(struct rt_sockctx *c, int fd, struct rt_mmsg *v, u32 n, int 
 	return i ? (int)i : r;
 }
 
+/* one control message: 4.4BSD/Roadshow layout, a 12 byte header (u32
+ * length with the header, s32 level, s32 type), the data, the next one at
+ * a 4 byte boundary */
+static u32 cmsg_put(u8 *buf, u32 size, u32 at, int *msgflags, s32 level, s32 type, const void *data, u32 n)
+{
+	u32 len = 12u + n, h[3];
+
+	if (!buf || at + len > size) {
+		if (msgflags)
+			*msgflags |= RT_MSG_CTRUNC;
+		return at;
+	}
+	h[0] = len;
+	h[1] = (u32)level;
+	h[2] = (u32)type;
+	memcpy(buf + at, h, 12);
+	memcpy(buf + at + 12, data, n);
+	at += (len + 3u) & ~3u;
+	return at < size ? at : size;
+}
+
+static u32 rcv_ctl_build(const struct rt_dgram_cb *cb, int ctl, int dom, u8 *buf, u32 size, int *msgflags)
+{
+	u32 at = 0;
+	int v4 = rt_in6_is_v4mapped(&cb->dst);
+
+	if ((ctl & RT_RCTL_DSTADDR) && v4) {
+		u32 a = rt_in6_v4(&cb->dst);
+		at = cmsg_put(buf, size, at, msgflags, RT_IPPROTO_IP, RT_IP_RECVDSTADDR, &a, 4);
+	}
+	if ((ctl & RT_RCTL_TOS) && (v4 || dom == RT_AF_INET)) {
+		u8 t = cb->tclass;
+		at = cmsg_put(buf, size, at, msgflags, RT_IPPROTO_IP, RT_IP_RECVTOS, &t, 1);
+	}
+	if ((ctl & RT_RCTL_PKTINFO) && dom == RT_AF_INET6) {
+		u8 pi[20];
+		memcpy(pi, &cb->dst, 16);
+		memcpy(pi + 16, &cb->ifindex, 4);
+		at = cmsg_put(buf, size, at, msgflags, RT_IPPROTO_IPV6, RT_IPV6_PKTINFO, pi, 20);
+	}
+	if ((ctl & RT_RCTL_TCLASS) && dom == RT_AF_INET6) {
+		s32 t = cb->tclass;
+		at = cmsg_put(buf, size, at, msgflags, RT_IPPROTO_IPV6, RT_IPV6_TCLASS, &t, 4);
+	}
+	return at;
+}
+
 int rt_api_recvmsg(struct rt_sockctx *c, int fd, const struct rt_iov *iov, int iovcnt,
                    int flags, void *from, u32 *fromlen, int *msgflags)
 {
+	return rt_api_recvmsg_ctl(c, fd, iov, iovcnt, flags, from, fromlen, msgflags, NULL, NULL);
+}
+
+int rt_api_recvmsg_ctl(struct rt_sockctx *c, int fd, const struct rt_iov *iov, int iovcnt,
+                       int flags, void *from, u32 *fromlen, int *msgflags, void *ctl, u32 *ctllen)
+{
 	struct rt_sockaddr_in6 sin;
+	struct rt_dgram_cb cb;
 	struct rt_socket *so;
-	int r;
+	int r, mf = 0;
+	u32 ctlsize = ctllen ? *ctllen : 0;
 
 	if (iovcnt < 0 || iovcnt > SOCK_IOV_MAX || (iovcnt && !iov))
 		return -RT_EINVAL;
@@ -907,13 +964,17 @@ int rt_api_recvmsg(struct rt_sockctx *c, int fd, const struct rt_iov *iov, int i
 		return -RT_EFAULT;
 	if (msgflags)
 		*msgflags = 0;
+	if (ctllen)
+		*ctllen = 0;
 	memset(&sin, 0, sizeof(sin));
 	rt_lock();
 	r = fd_get(c, fd, &so);
 	if (r == 0) {
 		int stream = so->type == RT_SOCK_STREAM, dom = so->domain;
+		int want = ctllen && !stream ? so->rcv_ctl : 0;
 		/* 'so' may be freed by sock_recvit if it was closed meanwhile */
-		r = sock_recvit(so, iov, iovcnt, flags, from ? &sin : NULL, msgflags);
+		cb.ifindex = 0xffffffffu;       /* stays: no datagram was taken */
+		r = sock_recvit(so, iov, iovcnt, flags, from ? &sin : NULL, &mf, want ? &cb : NULL);
 		if (from && r >= 0) {
 			if (stream) {
 				*fromlen = 0;    /* no address for streams (BSD) */
@@ -921,8 +982,12 @@ int rt_api_recvmsg(struct rt_sockctx *c, int fd, const struct rt_iov *iov, int i
 				sock_addr_out(dom, &sin, from, fromlen);
 			}
 		}
+		if (want && r >= 0 && cb.ifindex != 0xffffffffu)
+			*ctllen = rcv_ctl_build(&cb, want, dom, (u8 *)ctl, ctlsize, &mf);
 	}
 	rt_unlock();
+	if (msgflags)
+		*msgflags = mf;
 	return r;
 }
 

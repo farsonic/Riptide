@@ -105,7 +105,8 @@ struct rt_timeval {
 #define RT_IP_TTL              4
 #define RT_IP_RECVOPTS         5
 #define RT_IP_RECVRETOPTS      6
-#define RT_IP_RECVDSTADDR      7
+#define RT_IP_RECVDSTADDR      7    /* bool: an IP_RECVDSTADDR message (in_addr) with each datagram */
+#define RT_IP_RECVTOS          68   /* bool: an IP_RECVTOS message (u8, ECN in the low bits; RFC 10055) */
 #define RT_IP_RETOPTS          8
 #define RT_IP_MULTICAST_IF     9
 #define RT_IP_MULTICAST_TTL    10
@@ -143,6 +144,9 @@ struct rt_ip_mreqn {
 #define RT_IPV6_V6ONLY         27
 #define RT_IPV6_TCLASS         61
 #define RT_IPV6_DONTFRAG       62
+#define RT_IPV6_RECVPKTINFO    36   /* bool: an IPV6_PKTINFO message with each datagram */
+#define RT_IPV6_PKTINFO        46   /* its type: struct in6_pktinfo (address, u32 index) */
+#define RT_IPV6_RECVTCLASS     57   /* bool: an IPV6_TCLASS message (int) with each datagram */
 struct rt_ipv6_mreq {
 	rt_in6_addr ipv6mr_multiaddr;
 	u32 ipv6mr_interface;

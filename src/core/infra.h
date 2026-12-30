@@ -128,6 +128,7 @@ struct rt_inet_opts {
 	u8 ttl;             /* 0 = default */
 	u8 tos;
 	u8 recvdstaddr;
+	u8 recvtos;         /* IP_RECVTOS */
 	u8 hdrincl;
 	u8 mcast_ttl;
 	u8 mcast_loop;
@@ -143,9 +144,14 @@ struct rt_inet_opts {
 	u8  tclass;         /* IPV6_TCLASS */
 	u8  v6only;         /* IPV6_V6ONLY */
 	u8  dontfrag;       /* IPV6_DONTFRAG */
+	u8  recvtclass;     /* IPV6_RECVTCLASS */
+	u8  recvpktinfo;    /* IPV6_RECVPKTINFO */
 	u8  mcast_loop6;
 };
 void rt_inet_opts_init(struct rt_inet_opts *o, int domain);
+/* the socket's control messages (so->rcv_ctl) from its options: after a
+ * setsockopt */
+void rt_inet_rcvctl(struct rt_socket *so, const struct rt_inet_opts *o);
 /* Leave every IPv4 group of a closing socket, free the list. */
 void rt_inet_mc_drop_all(struct rt_inet_opts *o);
 /* Is the socket a member of 'grp' on interface 'ifindex'? */

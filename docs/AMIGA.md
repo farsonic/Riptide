@@ -3417,8 +3417,26 @@ inlines from the FD file with their usual tools.
 * `getpass()` reads from the caller's console.
 * There is no utmp or lastlog: `getutent()` and `getlastlog()` return NULL.
 
-**Not supported:** `socketpair()`, ancillary data in `recvmsg()`
-(`msg_controllen` is always 0), and ARexx.
+**Control messages in `recvmsg()`** (0.43). A UDP or raw socket can ask
+for these with `setsockopt()`, and each datagram then comes with them in
+`msg_control`, laid out the way Roadshow's `CMSG_FIRSTHDR`/`CMSG_NXTHDR`
+read them:
+
+| Option (level) | Number | The message |
+|---|---|---|
+| `IP_RECVDSTADDR` (`IPPROTO_IP`) | 7 | type 7, the `struct in_addr` the datagram was sent to |
+| `IP_RECVTOS` (`IPPROTO_IP`) | 68 | type 68, one byte: the TOS, ECN in the low two bits |
+| `IPV6_RECVPKTINFO` (`IPPROTO_IPV6`) | 36 | type `IPV6_PKTINFO` (46): the destination address and the interface index |
+| `IPV6_RECVTCLASS` (`IPPROTO_IPV6`) | 57 | type `IPV6_TCLASS` (61), an `int`: the traffic class |
+
+The numbers are FreeBSD's, since Roadshow's headers only name the first.
+`IP_RECVTOS` and `IPV6_RECVTCLASS` are what a UDP program needs to see
+ECN marks, which is what [RFC 10055](https://www.rfc-editor.org/rfc/rfc10055)
+asks stacks to offer (QUIC-style transports do their own congestion
+control and want them). A buffer that's too small gets `MSG_CTRUNC`.
+
+**Not supported:** `socketpair()`, other control messages (`SCM_RIGHTS`
+and sending any in `sendmsg()`).
 
 ## CPU support
 

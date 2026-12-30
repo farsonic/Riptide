@@ -376,7 +376,7 @@ static int raw_shutdown(struct rt_socket *so, int how)
 	return 0;
 }
 
-static int raw_setsockopt(struct rt_socket *so, int level, int name, const void *val, u32 len)
+static int raw_setsockopt_1(struct rt_socket *so, int level, int name, const void *val, u32 len)
 {
 	struct raw_pcb *pcb = pcb_of(so);
 
@@ -408,6 +408,15 @@ static int raw_setsockopt(struct rt_socket *so, int level, int name, const void 
 	if (level != RT_IPPROTO_IP)
 		return -RT_ENOPROTOOPT;
 	return rt_inet_setopt(&pcb->opt, name, val, len, 1);
+}
+
+static int raw_setsockopt(struct rt_socket *so, int level, int name, const void *val, u32 len)
+{
+	int r = raw_setsockopt_1(so, level, name, val, len);
+
+	if (r == 0)
+		rt_inet_rcvctl(so, &pcb_of(so)->opt);
+	return r;
 }
 
 static int raw_getsockopt(struct rt_socket *so, int level, int name, void *val, u32 *len)

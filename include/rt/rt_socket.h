@@ -161,7 +161,13 @@ struct rt_socket {
 	u16  pol_gen;                 /* the policy's version those were for (a change: checked again) */
 	u16  pol_port, pol_in_port;   /* host order */
 	rt_in6_addr pol_peer, pol_in_peer;
+	u8   rcv_ctl;                 /* RT_RCTL_*: control messages a recvmsg gets */
+	struct rt_dgram_cb *rcv_cbout; /* during a recv: where the datagram's cb goes */
 };
+#define RT_RCTL_DSTADDR  0x01     /* IP_RECVDSTADDR */
+#define RT_RCTL_TOS      0x02     /* IP_RECVTOS */
+#define RT_RCTL_TCLASS   0x04     /* IPV6_RECVTCLASS */
+#define RT_RCTL_PKTINFO  0x08     /* IPV6_RECVPKTINFO */
 #define RT_SOQ_PRIO      0x01     /* the program set SO_PRIORITY */
 #define RT_SOQ_RULE_PRIO 0x02     /* priority from a rule */
 #define RT_SOQ_RULE_DSCP 0x04     /* rule_dscp is valid */
@@ -270,6 +276,13 @@ int  rt_api_sendmsg(struct rt_sockctx *c, int fd, const struct rt_iov *iov, int 
                     int flags, const void *to, u32 tolen);
 int  rt_api_recvmsg(struct rt_sockctx *c, int fd, const struct rt_iov *iov, int iovcnt,
                     int flags, void *from, u32 *fromlen, int *msgflags);
+/* recvmsg() with control messages: ctl/ctllen as msg_control/
+ * msg_controllen (in: its size, out: the length used), filled for a
+ * datagram socket that asked with IP_RECVDSTADDR, IP_RECVTOS,
+ * IPV6_RECVTCLASS or IPV6_RECVPKTINFO, in the 4.4BSD layout (12 byte
+ * header, 4 byte alignment); RT_MSG_CTRUNC when one does not fit. */
+int  rt_api_recvmsg_ctl(struct rt_sockctx *c, int fd, const struct rt_iov *iov, int iovcnt,
+                        int flags, void *from, u32 *fromlen, int *msgflags, void *ctl, u32 *ctllen);
 /* sendmmsg()/recvmmsg(): several datagrams per call */
 struct rt_mmsg {
 	struct rt_iov *iov;

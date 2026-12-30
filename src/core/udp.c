@@ -250,6 +250,9 @@ int rt_inet_setopt(struct rt_inet_opts *o, int name, const void *val, u32 len, i
 	case RT_IP_RECVDSTADDR:
 		o->recvdstaddr = v != 0;
 		return 0;
+	case RT_IP_RECVTOS:
+		o->recvtos = v != 0;
+		return 0;
 	case RT_IP_HDRINCL:
 		if (!allow_hdrincl)
 			return -RT_ENOPROTOOPT;
@@ -280,6 +283,9 @@ int rt_inet_getopt(const struct rt_inet_opts *o, int name, void *val, u32 *len, 
 		break;
 	case RT_IP_RECVDSTADDR:
 		v = o->recvdstaddr;
+		break;
+	case RT_IP_RECVTOS:
+		v = o->recvtos;
 		break;
 	case RT_IP_HDRINCL:
 		if (!allow_hdrincl)
@@ -318,6 +324,12 @@ int rt_inet_getopt(const struct rt_inet_opts *o, int name, void *val, u32 *len, 
 		*len = 1;
 	}
 	return 0;
+}
+
+void rt_inet_rcvctl(struct rt_socket *so, const struct rt_inet_opts *o)
+{
+	so->rcv_ctl = (u8)((o->recvdstaddr ? RT_RCTL_DSTADDR : 0) | (o->recvtos ? RT_RCTL_TOS : 0) |
+	                   (o->recvtclass ? RT_RCTL_TCLASS : 0) | (o->recvpktinfo ? RT_RCTL_PKTINFO : 0));
 }
 
 int rt_inet6_setopt(struct rt_socket *so, struct rt_inet_opts *o, int name, const void *val, u32 len)
@@ -364,6 +376,12 @@ int rt_inet6_setopt(struct rt_socket *so, struct rt_inet_opts *o, int name, cons
 	case RT_IPV6_DONTFRAG:
 		o->dontfrag = v != 0;
 		return 0;
+	case RT_IPV6_RECVTCLASS:
+		o->recvtclass = v != 0;
+		return 0;
+	case RT_IPV6_RECVPKTINFO:
+		o->recvpktinfo = v != 0;
+		return 0;
 	}
 	return -RT_ENOPROTOOPT;
 }
@@ -393,6 +411,12 @@ int rt_inet6_getopt(const struct rt_inet_opts *o, int name, void *val, u32 *len)
 		break;
 	case RT_IPV6_DONTFRAG:
 		v = o->dontfrag;
+		break;
+	case RT_IPV6_RECVTCLASS:
+		v = o->recvtclass;
+		break;
+	case RT_IPV6_RECVPKTINFO:
+		v = o->recvpktinfo;
 		break;
 	default:
 		return -RT_ENOPROTOOPT;
@@ -436,6 +460,8 @@ int rt_dgram_recv(struct rt_socket *so, const struct rt_iov *iov, int iovcnt,
 		*msgflags |= RT_MSG_FRAGMENTED;
 	if (from)
 		*from = cb->from;
+	if (so->rcv_cbout)
+		*so->rcv_cbout = *cb;           /* for the control messages */
 	if (!(flags & RT_MSG_PEEK)) {
 		rt_bufq_unlink(&so->rcvq, b);
 		rt_buf_free(b);
@@ -484,6 +510,7 @@ int rt_dgram_deliver(struct rt_socket *so, struct rt_buf *b, const rt_in6_addr *
 			memcpy(rt_buf_put(c, b->len), b->data, b->len);
 			c->netif = b->netif;
 			c->flags = b->flags;
+			c->rx_tos = b->rx_tos;
 			rt_buf_free(b);
 			b = c;
 		} else {
@@ -495,6 +522,7 @@ int rt_dgram_deliver(struct rt_socket *so, struct rt_buf *b, const rt_in6_addr *
 	rt_sin_fill(so, &cb->from, saddr, sport, nif ? nif->index : 0);
 	cb->dst = *daddr;
 	cb->ifindex = nif ? nif->index : 0;
+	cb->tclass = b->rx_tos;
 	if (rt_sock_queue_dgram(so, b) < 0) {     /* wakes readers on success */
 		rt_buf_free(b);
 		return -RT_ENOBUFS;
@@ -1012,7 +1040,7 @@ static int udp_group(struct udp_pcb *pcb, int join, const void *val, u32 len)
 	return 0;
 }
 
-static int udp_setsockopt(struct rt_socket *so, int level, int name, const void *val, u32 len)
+static int udp_setsockopt_1(struct rt_socket *so, int level, int name, const void *val, u32 len)
 {
 	struct udp_pcb *pcb = pcb_of(so);
 
@@ -1024,6 +1052,15 @@ static int udp_setsockopt(struct rt_socket *so, int level, int name, const void 
 	if (level != RT_IPPROTO_IP)
 		return -RT_ENOPROTOOPT;
 	return rt_inet_setopt(&pcb->opt, name, val, len, 0);
+}
+
+static int udp_setsockopt(struct rt_socket *so, int level, int name, const void *val, u32 len)
+{
+	int r = udp_setsockopt_1(so, level, name, val, len);
+
+	if (r == 0)
+		rt_inet_rcvctl(so, &pcb_of(so)->opt);
+	return r;
 }
 
 static int udp_getsockopt(struct rt_socket *so, int level, int name, void *val, u32 *len)
