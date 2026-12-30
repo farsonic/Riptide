@@ -331,7 +331,8 @@ u32 rt_os_mem_avail(int *chip_only)
 
 /* The program behind the calling task: a Shell's current command
  * (cli_CommandName, the fifth longword of struct CommandLineInterface)
- * without its path, else the task name ("AmiFTP", "Workbench"...). */
+ * without its path, else the task name ("AmiFTP", "Workbench"...), also
+ * without a path. */
 void rt_os_program_name(char *buf, u32 len)
 {
 	struct Task *t = FindTask(NULL);
@@ -355,8 +356,13 @@ void rt_os_program_name(char *buf, u32 len)
 			return;
 		}
 	}
-	if (t->tc_Node.ln_Name)
-		rt_strlcpy(buf, t->tc_Node.ln_Name, len);
+	if (t->tc_Node.ln_Name) {
+		const char *nm = t->tc_Node.ln_Name, *p;
+		for (p = nm; *p; p++)
+			if (*p == ':' || *p == '/')
+				nm = p + 1;
+		rt_strlcpy(buf, nm, len);
+	}
 }
 
 void *rt_malloc(size_t n)
@@ -958,30 +964,10 @@ static u32 amiga_cpu_model(void)
  * runs (cli_CommandName, a BSTR at offset 16 of struct
  * CommandLineInterface) or else the task's name. Called by the program's
  * own task inside socket(). */
+/* QoS's program= rules: the same name as the firewall's (no path) */
 static void amiga_program_name(char *buf, u32 len)
 {
-	struct Process *me = (struct Process *)FindTask(NULL);
-	const char *n = me->pr_Task.tc_Node.ln_Name;
-
-	buf[0] = 0;
-	if (me->pr_Task.tc_Node.ln_Type == NT_PROCESS && me->pr_CLI) {
-		const UBYTE *cli = BADDR(me->pr_CLI);
-		BPTR cn;
-		memcpy(&cn, cli + 16, sizeof(cn));
-		if (cn) {
-			const UBYTE *b = BADDR(cn);
-			u32 l = b[0];
-			if (l && len) {
-				if (l >= len)
-					l = len - 1;
-				memcpy(buf, b + 1, l);
-				buf[l] = 0;
-				return;
-			}
-		}
-	}
-	if (n && len)
-		rt_strlcpy(buf, n, len);
+	rt_os_program_name(buf, len);
 }
 
 int amiga_os_init(void)
