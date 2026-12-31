@@ -103,6 +103,20 @@ $(BUILD)/gvpeer: $(wildcard tests/interop/gvpeer/*.go) tests/interop/gvpeer/go.m
 	cd tests/interop/gvpeer && $(GO) build -o $(CURDIR)/$@ .
 .PHONY: gvpeer
 
+# Coverage-guided fuzzing: tests/t_fuzz.c's targets under libFuzzer (needs
+# clang), the stack built again with its instrumentation. Run it with
+#   build/fuzz/riptide_fuzz -max_total_time=3600 build/fuzz/corpus
+# (make check runs the same targets without libFuzzer, on a fixed seed)
+FUZZ_BUILD := build/fuzz
+FUZZ_SAN   := -fsanitize=address,undefined -fno-sanitize-recover=undefined
+fuzz:
+	CFLAGS="-O1 -g -fsanitize=fuzzer-no-link $(FUZZ_SAN)" $(MAKE) -s CC=clang BUILD=$(FUZZ_BUILD) \
+	    $(FUZZ_BUILD)/libriptide.a $(FUZZ_BUILD)/libupdate.a
+	clang -O1 -g -fsanitize=fuzzer $(FUZZ_SAN) -std=gnu99 -Iinclude -Isrc/apps/update -DT_FUZZ_LIBFUZZER \
+	    -o $(FUZZ_BUILD)/riptide_fuzz tests/t_fuzz.c $(FUZZ_BUILD)/libupdate.a $(FUZZ_BUILD)/libriptide.a -lm
+	@mkdir -p $(FUZZ_BUILD)/corpus
+.PHONY: fuzz
+
 # The ELK containers for the firewall log (tools/elk): Riptide's Logstash
 # and setup images, tagged with Riptide's version. elk-check runs the
 # stack on the PC into them and checks every field arrived; run it after

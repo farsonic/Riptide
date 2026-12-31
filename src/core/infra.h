@@ -229,5 +229,7 @@ extern s32 rt_ip6_v6only;           /* net.inet6.ip6.v6only: IPV6_V6ONLY default
 extern s32 rt_ip6_hlim;             /* net.inet6.ip6.hlim */
 /* SipHash-2-4 (ip6_if.c) */
 u64  rt_siphash(const void *data, u32 len, const u8 key[16]);
+/* the server name of a TLS ClientHello (policy.c): 0 found, -1 not */
+int  rt_tls_sni(const u8 *d, u32 n, char *out, u32 outlen);
 
 #endif

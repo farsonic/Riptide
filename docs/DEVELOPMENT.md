@@ -63,6 +63,26 @@ make -f Makefile.mac                         # classic Mac OS -> build/mac/
 
 Releases are built with gcc (faster code; see AMIGA.md, "Building").
 
+### The fuzzer
+
+`tests/t_fuzz.c` throws made-up and broken input at everything that reads
+bytes from outside: Ethernet frames (ARP, VLAN, IPv4 and IPv6 with their
+fragments, ICMP, IGMP, ND and MLD), TCP segments built from what the stack
+last sent so they get past the sequence checks, DHCP, DHCPv6, mDNS and NTP
+answers, and directly the DNS parser, the firewall's ClientHello reader,
+rtupdate's HTTP, JSON, URL, SHA256SUMS and LHA readers, config lines and
+ARexx commands. It checks for leaks by running two halves and comparing,
+and the stack has to answer a ping at the end.
+
+```
+make -s SAN=1 build/host/tests/t_fuzz && build/host/tests/t_fuzz   # 200,000 inputs, ~2 s (also in make check)
+FUZZ_SEED=7 FUZZ_ITERS=5000000 build/host/tests/t_fuzz             # a longer run, another seed
+FUZZ_TARGET=dhcp FUZZ_VERBOSE=1 build/host/tests/t_fuzz            # one target
+make fuzz && build/fuzz/riptide_fuzz -max_total_time=3600 build/fuzz/corpus   # libFuzzer, coverage-guided (clang)
+```
+
+Run it with `SAN=1` after changing anything that parses input.
+
 ## 3. Packaging a release
 
 1. Version in four places: `include/rt/rt_version.h`,
