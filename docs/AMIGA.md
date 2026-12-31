@@ -1320,6 +1320,98 @@ Riptide fault; reboot the emulated Amiga. It is rare when the host has
 spare CPU (about one bsdsocktest run in 50 to 100 while other emulators
 ran) and common when the host is overloaded.
 
+### Serial lines: PPP, SLIP and CSLIP
+
+Riptide does PPP, SLIP and CSLIP itself, straight on `serial.device` (or
+any driver that works like it), so you don't need a SANA-II PPP driver:
+
+```
+interface ppp0 serial=serial.device unit=0 baud=115200 protocol=ppp
+interface sl0  serial=serial.device baud=38400 protocol=cslip address=192.168.7.2 peer=192.168.7.1
+```
+
+| Option | Default | What it does |
+|---|---|---|
+| `serial=` | | the device: `serial.device`, or a card's driver |
+| `unit=` | 0 | its unit |
+| `baud=` | 115200 | 8N1 always |
+| `protocol=` | `ppp` | `ppp`, `slip`, `cslip`, or `auto` (SLIP, CSLIP once the peer sends it) |
+| `flow=` | `rtscts` | `rtscts`, `xonxoff` or `none` |
+| `user=`, `password=` | none | PAP login, if the peer asks for one |
+| `address=`, `peer=` | | SLIP: both needed. PPP: `address=` asks for that address, otherwise the peer gives one |
+| `mtu=` | 1500 PPP, 1006 SLIP | PPP asks the peer for this MRU |
+| `vj=` | on | Van Jacobson header compression (PPP: if the peer agrees) |
+| `dns=` | on | PPP: use the peer's name servers |
+| `defaultroute=` | on | default route through the peer |
+| `cd=` | off | watch carrier detect: down when it drops, up again when it's back |
+
+PPP is the client side of RFC 1661: LCP (MRU, ACCM, magic number, field
+compression), PAP, IPCP with the address, name servers (RFC 1877) and VJ.
+It keeps trying until the peer answers, so start the Amiga or the other
+end in either order. It doesn't do CHAP yet: a peer that insists on it
+gets offered PAP instead. With VJ compression on, TCP timestamps are left
+off on that interface, as VJ can't compress them.
+
+`Riptide STATUS` shows the line, the PPP phase, frames in and bad ones.
+Bad frames on a fast line mean bytes are being lost: on a stock A1200,
+115200 with other things running is about the limit of `serial.device`.
+Try `flow=rtscts` if the far end has it, or a lower `baud=`.
+
+Kickstart 3.1.4 and later have no `serial.device` in ROM; it is in
+`DEVS:` on the Workbench disk. Riptide says so if it can't open it.
+
+#### THEA1200 and ESP32 WiFi bridges
+
+The ESP32 WiFi bridge for the THEA1200
+(github.com/DIYTechnologist/thea1200_esp_wifi) is a PPP server: no login,
+it hands out 10.77.0.2, its own 10.77.0.1, name servers 1.1.1.1 and
+1.0.0.1 and an MTU of 1400, and does NAT onto your WiFi. On the THEA1200
+Amiberry passes the ESP32's USB serial port to the Amiga's `serial.device`
+(`serial_port=/dev/ttyACM0`, `serial_hardware_ctsrts=false` in its
+configuration). Then all Riptide needs is:
+
+```
+interface ppp0 serial=serial.device unit=0 baud=115200 protocol=ppp flow=xonxoff
+```
+
+`flow=xonxoff` matches the firmware's default build. With the build made
+for Roadshow (`make roadshow`, no flow control) use `flow=none`. Don't use
+`rtscts`: Amiberry doesn't pass the lines through there. The bridge needs
+a USB serial chip Linux on the THEA1200 has a driver for: CH343, the
+ESP32's native USB, or FTDI work; CP210x, CH340/341 and PL2303 don't.
+
+Tested: FS-UAE with Kickstart 3.1.4 against lwIP's PPP server set up the
+way the firmware sets it up (`tests/amiga/run_fsuae_serial.sh`). Not yet
+on a THEA1200.
+
+#### Coming from Miami
+
+| Miami | Riptide |
+|---|---|
+| Interface type PPP / SLIP / CSLIP | `protocol=ppp`, `slip`, `cslip` |
+| Serial driver, unit | `serial=`, `unit=` |
+| Baud rate | `baud=` |
+| Hardware handshake RTS/CTS | `flow=rtscts`; XON/XOFF: `flow=xonxoff` |
+| Carrier detect | `cd=on` |
+| IP address dynamic / static | no `address=` (PPP) / `address=` |
+| Gateway | `peer=` (SLIP); PPP learns it |
+| Login name, password (PAP) | `user=`, `password=` |
+| MTU | `mtu=` |
+| VJC compression | `vj=on` (default) |
+| DNS servers from the peer | `dns=on` (default) |
+| Modem, dialer scripts | not done: dial first with a terminal, or use a null-modem or a WiFi bridge |
+
+#### PLIP
+
+PLIP is a SANA-II driver (`plip.device`, magPLIP), and Riptide treats any
+SANA-II driver that isn't Ethernet as point-to-point, as Miami does:
+
+```
+interface plip0 device=plip.device unit=0
+ifconfig plip0 192.168.8.1 pointopoint 192.168.8.2
+route add default 192.168.8.2
+```
+
 ### DHCP
 
 `dhcp IF` runs the DHCP client (RFC 2131) on IF. Besides the address,

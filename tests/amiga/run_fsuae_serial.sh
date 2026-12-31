@@ -1,17 +1,22 @@
 #!/bin/sh
 # Riptide - PPP, SLIP and CSLIP over the A1200's serial port on FS-UAE with
 # Kickstart 3.1.4 (its serial.device), against a peer program on a host
-# pty that FS-UAE uses as the Amiga's serial port. The peer is lwIP: its
-# PPPoS server set up like the ESP32 WiFi bridges (THEA1200), or lwIP
-# behind SLIP / CSLIP framing (tools/serial-peer, built from lwIP's
-# source; nothing of lwIP's is in Riptide).
+# pty that FS-UAE uses as the Amiga's serial port.
 # Checks: the link comes up (PPP: address, peer, MTU 1400 and name servers
-# from the peer), ping, a 200000 byte upload, a 16000 byte echo that comes
-# back the same, a 100000 byte download that is right, VJ in use on CSLIP
-# (and on PPP with PEER_VJ=1), the throughput on the line.
+# from the peer), ping, a 1300 byte ping, a 200000 byte upload, a 16000
+# byte echo that comes back the same, a 100000 byte download that is
+# right, VJ in use on CSLIP; prints the peer's timings and TCP's resends.
 #
 #   SERIAL_PEER=path/to/peer tests/amiga/run_fsuae_serial.sh [BUILDDIR] [ppp|slip|cslip] [FLOW] [TIMEOUT]
 #
+# SERIAL_PEER is not in Riptide (the one used was built locally from lwIP
+# and Linux's slhc). It is run as "peer PROTO LINK LOG SECONDS": make a
+# pty, symlink it at LINK, stop on SIGTERM. It is 10.77.0.1 and the Amiga
+# 10.77.0.2; for PPP it gives the Amiga its address, MTU 1400 and name
+# servers 1.1.1.1 and 1.0.0.1, with no login (as the ESP32 bridges do).
+# TCP 5001 takes data, 7 echoes, 5002 sends 100000 bytes of i % 251. In LOG:
+# "sink done: N bytes", and "line: ... vj in C/U" (frames that came
+# compressed / uncompressed) when it stops.
 # FSUAE_PCAP: the fs-uae to run (any FS-UAE 3.x will do here).
 # KICKSTART_ROM: a Kickstart 3.1.4 for the A1200; WB_DIR: an installed
 # Workbench 3.1.4 for its Devs/serial.device (neither shipped).
@@ -27,7 +32,7 @@ KICKSTART_ROM=${KICKSTART_ROM:-/root/amiga-os314/rom/kick.a1200.46.143}
 # Kickstart 3.1.4 has no serial.device in ROM: it is on the Workbench disk
 WB_DIR=${WB_DIR:-/root/amiga-os314/system}
 [ -n "${FSUAE_PCAP:-}" ] && [ -x "$FSUAE_PCAP" ] || { echo "SKIP: set FSUAE_PCAP to an fs-uae"; exit 0; }
-[ -n "${SERIAL_PEER:-}" ] && [ -x "$SERIAL_PEER" ] || { echo "SKIP: set SERIAL_PEER (tools/serial-peer/build.sh)"; exit 0; }
+[ -n "${SERIAL_PEER:-}" ] && [ -x "$SERIAL_PEER" ] || { echo "SKIP: set SERIAL_PEER (see the top of this script)"; exit 0; }
 [ -f "$KICKSTART_ROM" ] || { echo "SKIP: no Kickstart 3.1.4 at $KICKSTART_ROM"; exit 0; }
 [ -f "$WB_DIR/Devs/serial.device" ] || { echo "SKIP: no Devs/serial.device in WB_DIR ($WB_DIR)"; exit 0; }
 for f in Riptide rtcheck ping nc ifconfig netstat ip; do

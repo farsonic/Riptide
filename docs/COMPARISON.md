@@ -43,10 +43,10 @@ SDK may be missing here.
 | Traffic priority | Not analysed | **Unverified** | `SO_PRIORITY`, DSCP/`IP_TOS` marking, `qos rule` lines for old programs, optional priority transmit bands |
 | IPv6 | No | Not documented (unverified, see 4) | Yes: dual-stack host (SLAAC, MLDv2, stateless DHCPv6, RDNSS; see 4) |
 | Multicast | Yes (multicast routing tools in the package) | Yes [RS-README], [RS-DOC] `-ip-` | Host side: IGMPv3 (v2/v1 fallback) and MLDv2; no multicast routing |
-| PPP | Built in (dialer, PPP, PPPoE/PPTP/L2TP) | PPP and PPPoE drivers included [RS-README] | No; needs a SANA-II PPP driver |
+| PPP | Built in (dialer, PPP, PPPoE/PPTP/L2TP) | PPP and PPPoE drivers included [RS-README] | Built in on serial.device (PAP, VJ, name servers; no CHAP, dialer or PPPoE); SLIP and CSLIP |
 | Firewall/NAT | Yes (IPFW, IP-NAT) | "IP packet filter/network address translation (firewall)" [RS-README] | No |
 | GUI | MUI/plain GUI, setup wizard | None; text configuration [RS-README] | RiptidePrefs (GadTools): every setting of the text configuration, including eight Advanced pages; Installer package |
-| Drivers | SANA-II, MNI, serial | SANA-II (R3 with DMA) [RS-README] | SANA-II (R3 with DMA), MNI (direct loader) |
+| Drivers | SANA-II, MNI, serial | SANA-II (R3 with DMA) [RS-README] | SANA-II (R3 with DMA), MNI (direct loader), serial |
 | Tested on real hardware | Yes, widely | Yes, widely | Not yet (emulators and host tests) |
 
 The short version: Riptide has the most modern protocol engine of the
@@ -58,9 +58,9 @@ memory limits and traffic priorities, all of them editable in
 RiptidePrefs. It is also the only one with its source open and its
 behaviour tested against a reference TCP (Linux). MiamiDx and Roadshow
 are complete products with decades of use on real Amigas and features
-around the protocol engine that Riptide does not have: PPP dial-up,
-firewall and NAT (and, in MiamiDx, multicast routing). Riptide implements
-Roadshow's bsdsocket.library API extensions, BPF included (section 5).
+around the protocol engine that Riptide does not have: dial-up (Riptide
+has PPP but no dialer), NAT (and, in MiamiDx, multicast routing).
+Riptide implements Roadshow's bsdsocket.library API extensions, BPF included (section 5).
 Riptide has run only in emulators so far, so its real-hardware speed and
 robustness are unproven. Section 9 lists where it is behind.
 
@@ -240,7 +240,7 @@ in `ENV:` counted the 1680 bytes that ten loopback pings moved through
 |---|---|---|---|
 | SANA-II | Yes | Yes, SANA-II R3 including DMA access [RS-README] | Yes, with buffer-management callbacks including the R3 DMA calls (0.13), checksum computed while copying; cooked or raw Ethernet; point-to-point devices |
 | MNI (MiamiDx native drivers) | Yes | No | Yes, direct loader with zero-copy receive |
-| Serial (SLIP/PPP built in) | Yes | PPP via its `ppp-serial.device`, PPPoE via `ppp-ethernet.device` [RS-1.13], [RS-README] | No |
+| Serial (SLIP/PPP built in) | Yes | PPP via its `ppp-serial.device`, PPPoE via `ppp-ethernet.device` [RS-1.13], [RS-README] | Yes: PPP, SLIP, CSLIP on `serial.device` (0.43) |
 | Configuration | GUI + settings database (IFF), setup wizard | Text files in `DEVS:` subdirectories, "mount file" style driver configuration, tracked by file notification; no GUI [RS-README] | One text file (`ENV:Riptide/riptide.conf`), edited by hand or with RiptidePrefs (which changes only the lines you change); every line can also be sent to the running stack (RIPTIDE port); an Installer script writes the first one |
 | Run-time changes | GUI | Shell commands (`AddNetInterface`, `ConfigureNetInterface`, `AddNetRoute`, `RoadshowControl`, ...) [RS-SRC] | `ip`, `ifconfig`, `route`, `arp`, `sysctl`, `hostname`, the RIPTIDE port commands; RiptidePrefs' Apply |
 
@@ -291,8 +291,8 @@ Riptide is younger and narrower. Be aware of these before choosing it:
   may notice.
 * **PPP and dial-up.** MiamiDx's main use case was modem/ISDN dial-up with
   its built-in PPP, PPPoE, PPTP and L2TP. Roadshow includes PPP and PPPoE
-  drivers. Riptide has no PPP of its own; it relies on a SANA-II PPP
-  driver configured as a point-to-point interface.
+  drivers. Riptide has PPP, SLIP and CSLIP on `serial.device` since
+  0.43, but no dialer, CHAP, PPPoE, PPTP or L2TP.
 * **No multicast routing** (MiamiDx ships mrouted and friends); IPv4
   multicast is host side only (IGMP, no source filters). IPv6, which
   neither of the others has, is there, but only host-side: no stateful
