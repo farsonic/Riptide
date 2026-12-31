@@ -133,6 +133,7 @@ $(BUILD)/rtupdate.elf: $(UP_OBJ) $(TOOL_LIB) src/amiga/link.ld
 # rtupdate trusting RFC 8032's test key, for tests/amiga/run_fsuae_rtupdate.sh only
 UP_TOBJ := $(filter-out %/up_key.o,$(UP_OBJ)) $(BUILD)/apps/update/up_key_test.o
 $(BUILD)/apps/update/up_key_test.o: src/apps/update/up_key.c $(HDRS)
+	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -DUP_TEST_KEY -c -o $@ $<
 $(BUILD)/rtupdate-testkey.elf: $(UP_TOBJ) $(TOOL_LIB) src/amiga/link.ld
 	$(LD) $(LDFLAGS) -o $@ $(TOOL_LIB) $(UP_TOBJ) $(LIBGCC)
@@ -222,6 +223,7 @@ $(BUILD)/rtupdate: $(UP_OBJ) $(TOOL_LIB)
 	$(VC) -o $@ $(UP_OBJ) $(TOOL_LIB) -lamiga
 UP_TOBJ := $(filter-out %/up_key.o,$(UP_OBJ)) $(BUILD)/apps/update/up_key_test.o
 $(BUILD)/apps/update/up_key_test.o: src/apps/update/up_key.c $(HDRS)
+	@mkdir -p $(dir $@)
 	$(VC) $(CFLAGS) -DUP_TEST_KEY -c -o $@ $<
 $(BUILD)/rtupdate-testkey: $(UP_TOBJ) $(TOOL_LIB)
 	$(VC) -o $@ $(UP_TOBJ) $(TOOL_LIB) -lamiga
