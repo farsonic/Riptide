@@ -250,6 +250,9 @@ LONG amiga_open_device(const char *ifname, const char *device, ULONG unit, struc
 /* drivers the backends hold open (OpenDevice/OpenLibrary), for STATUS:
  * a restart must not leave it higher than before */
 extern int amiga_drv_opens;
+/* "interface NAME serial=DEVICE ...": PPP or SLIP on a serial port
+ * (argv: the options after the name) */
+int  serial_open_if(const char *name, int argc, char **argv, char *err, u32 errlen);
 int  mni_open_if(const char *name, const char *driver, ULONG unit, const char *options,
                  int mtu, char *err, u32 errlen);
 struct amiga_if *amiga_if_find(const char *name);

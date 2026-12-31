@@ -171,7 +171,10 @@ int amiga_config_unknown(int argc, char **argv, char *err, u32 errlen)
 
 		if (argc < 3) {
 			rt_snprintf(err, errlen, "usage: interface NAME device=DEVICE|netdev=DEVICE|mni=DRIVER [unit=N] [mtu=N] [reads=N] "
-			            "[tcpwindow=N] [ipv4=on|off] [ipv6=on|off] [qos=on|off] [raw] [options=TEXT] [disabled]");
+			            "[tcpwindow=N] [ipv4=on|off] [ipv6=on|off] [qos=on|off] [raw] [options=TEXT] [disabled]\n"
+			            "       interface NAME serial=DEVICE [unit=N] [baud=N] [protocol=ppp|slip|cslip|auto] "
+			            "[flow=rtscts|xonxoff|none] [user=NAME password=TEXT] [address=IP] [peer=IP] [mtu=N] "
+			            "[vj=on|off] [dns=on|off] [defaultroute=on|off] [cd=on|off]");
 			return -RT_EINVAL;
 		}
 		if (strlen(argv[1]) >= RT_IFNAMSIZ) {
@@ -191,6 +194,15 @@ int amiga_config_unknown(int argc, char **argv, char *err, u32 errlen)
 			rt_snprintf(err, errlen, "interface %s exists already", argv[1]);
 			return -RT_EEXIST;
 		}
+		/* a serial line: PPP or SLIP, with options of its own */
+		for (i = 2; i < argc; i++)
+			if (kv(argv[i], "serial")) {
+				int r2;
+				rt_unlock();
+				r2 = serial_open_if(argv[1], argc - 2, argv + 2, err, errlen);
+				rt_lock();
+				return r2;
+			}
 		/* a card turned off: remembered, not opened */
 		for (i = 2; i < argc; i++)
 			if (!rt_strcasecmp(argv[i], "disabled")) {

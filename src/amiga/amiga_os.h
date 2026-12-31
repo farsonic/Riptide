@@ -31,6 +31,7 @@
 #include <exec/interrupts.h>
 #include <hardware/intbits.h>
 #include <devices/timer.h>
+#include <devices/serial.h>
 #include <dos/dos.h>
 #include <dos/dosextens.h>
 #include <dos/dosasl.h>
