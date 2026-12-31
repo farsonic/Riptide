@@ -61,6 +61,7 @@
 690 void FreeVec(APTR memoryBlock a1)
 696 APTR CreatePool(ULONG requirements d0, ULONG puddleSize d1, ULONG threshSize d2)
 702 void DeletePool(APTR poolHeader a0)
+726 void ColdReboot()
 
 @lib dos DOSBase basetype=DosLibrary
 30  BPTR Open(CONST_STRPTR name d1, LONG accessMode d2)

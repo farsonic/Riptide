@@ -35,7 +35,7 @@ UP_SRC    := up_sha up_ed25519 up_lha up_release up_http up_key
 # test programs linked like the tools (tests/amiga): a minimal FTP server for
 # the ftp test, a minimal speedtest HTTP server for the speedtest test
 AMISSL_H   = $(foreach l,amisslmaster amissl5 amissl6,$(BUILD)/gen/$(l)_calls.h)
-TESTTOOLS := ftpd-test httpd-test netbench udpblast rtupdate-testkey
+TESTTOOLS := ftpd-test httpd-test netbench udpblast stackbench rtupdate-testkey
 # RiptidePrefs (src/amiga/prefs): preferences editor for riptide.conf (MUI and GadTools)
 PREFS_SRC := riptideprefs conf_edit prefs_fields prefs_io gt_prefs mui_main mui_classes mui_theme mui_lang mui_util \
              mui_status prefs_status status_amiga mui_counters prefs_counters prefs_driver driver_amiga
@@ -144,6 +144,8 @@ $(BUILD)/netbench.elf: $(BUILD)/tests/netbench.o $(TOOL_LIB) src/amiga/link.ld
 	$(LD) $(LDFLAGS) -o $@ $(TOOL_LIB) $< $(LIBGCC)
 $(BUILD)/udpblast.elf: $(BUILD)/tests/udpblast.o $(TOOL_LIB) src/amiga/link.ld
 	$(LD) $(LDFLAGS) -o $@ $(TOOL_LIB) $< $(LIBGCC)
+$(BUILD)/stackbench.elf: $(BUILD)/tests/stackbench.o $(TOOL_LIB) src/amiga/link.ld
+	$(LD) $(LDFLAGS) -o $@ $(TOOL_LIB) $< $(LIBGCC)
 PREFS_OBJ := $(patsubst %,$(BUILD)/amiga/prefs/%.o,$(PREFS_SRC)) $(BUILD)/amiga/prefs/mui_thunks.o
 $(BUILD)/amiga/prefs/%.o: src/amiga/prefs/%.S
 	@mkdir -p $(dir $@)
@@ -230,6 +232,8 @@ $(BUILD)/httpd-test: $(BUILD)/tests/httpd_test.o $(TOOL_LIB)
 $(BUILD)/netbench: $(BUILD)/tests/netbench.o $(TOOL_LIB)
 	$(VC) -o $@ $< $(TOOL_LIB) -lamiga
 $(BUILD)/udpblast: $(BUILD)/tests/udpblast.o $(TOOL_LIB)
+	$(VC) -o $@ $< $(TOOL_LIB) -lamiga
+$(BUILD)/stackbench: $(BUILD)/tests/stackbench.o $(TOOL_LIB)
 	$(VC) -o $@ $< $(TOOL_LIB) -lamiga
 PREFS_OBJ := $(patsubst %,$(BUILD)/amiga/prefs/%.o,$(PREFS_SRC))
 $(BUILD)/RiptidePrefs: $(PREFS_OBJ) $(TOOL_LIB)

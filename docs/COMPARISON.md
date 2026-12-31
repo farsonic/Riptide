@@ -642,6 +642,9 @@ that "fast" is a number next to the others' numbers.
 JSON report (`docs/speedcmp/`); `tools/speedcmp_table.py` makes the
 tables; `docs/speedcmp/RESULTS.md` is the generated one. The full
 reports hold every run, the CPU idle figures and the notes.
+The same tests on a real Amiga: `tools/stackbench` (a kit you copy to
+the machine; it reboots into each stack in turn and the PC writes the
+report).
 
 **The machine and the measurements.** FS-UAE's A1200 preset (68020 at 14
 MHz, cycle exact, no JIT), 2 MB chip and 8 MB fast RAM, the user's
