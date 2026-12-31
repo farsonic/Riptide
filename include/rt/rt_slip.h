@@ -101,7 +101,7 @@ struct rt_slip {
 	                          * boundary, so the header VJ restores in front
 	                          * of them comes out aligned (learnt per frame) */
 	struct rt_buf *rx;       /* frame being received */
-	u32  rx_max;             /* largest frame: mtu */
+	u32  rx_max;             /* largest frame taken: RT_SLIP_MTU_MAX */
 	/* counters (ifconfig / netstat -i -v) */
 	u32  rx_frames, rx_bad_esc, rx_overruns, rx_nobuf, rx_empty;
 	u32  tx_frames, tx_bytes, rx_bytes;

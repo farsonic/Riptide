@@ -434,7 +434,8 @@ int rt_slip_init(struct rt_slip *s, struct rt_netif *nif, int mode)
 		nif->mtu = RT_SLIP_MTU;
 	if (nif->mtu > RT_SLIP_MTU_MAX)
 		nif->mtu = RT_SLIP_MTU_MAX;
-	s->rx_max = nif->mtu;
+	/* take what a peer with a bigger MTU sends: we only choose our own */
+	s->rx_max = RT_SLIP_MTU_MAX;
 	nif->type = RT_IFT_PTP;
 	nif->flags = RT_IFF_POINTOPOINT | RT_IFF_NOARP;
 	nif->hwlen = 0;

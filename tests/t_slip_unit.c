@@ -152,9 +152,18 @@ static void test_framing(void)
 		CHECK(ngot == 1 && gotlen[0] == 4 && got[0][1] == 9);
 		CHECK(s.rx_bad_esc == 1);
 	}
+	/* more than our MTU but no more than 1500: taken (the peer's MTU) */
+	{
+		static u8 mid[1302];
+		memset(mid, 0x45, sizeof(mid));
+		mid[0] = mid[sizeof(mid) - 1] = 0xC0;
+		ngot = 0;
+		rt_slip_input(&s, mid, sizeof(mid));
+		CHECK(ngot == 1 && gotlen[0] == 1300 && s.rx_overruns == 0);
+	}
 	/* an overlong frame is dropped up to its END */
 	{
-		static u8 big[1200];
+		static u8 big[1600];
 		memset(big, 0x45, sizeof(big));
 		big[0] = 0xC0;
 		ngot = 0;
