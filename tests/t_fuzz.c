@@ -31,6 +31,7 @@
 #include <sys/stat.h>
 #include "rt/rt_policy.h"
 #include "rt/rt_rexx.h"
+#include "rt/rt_slip.h"
 #include "../src/core/infra.h"
 #include "../src/core/resolv_internal.h"
 #include "update.h"
@@ -46,6 +47,8 @@ const char *__ubsan_default_options(void)
 #define PEER   0xc0a80701u    /* 192.168.7.1 */
 #define ME10   0xc0a80a02u    /* 192.168.10.2 on eth0.10 */
 #define PEER10 0xc0a80a01u
+#define MESL   0x0a630001u    /* 10.99.0.1 on sl0 (CSLIP, auto) */
+#define PEERSL 0x0a630002u
 #define DHCPS  0xc0a83201u    /* 192.168.50.1, eth1's DHCP server */
 
 /* ---- randomness: from libFuzzer's input while it lasts, else xorshift ---- */
@@ -251,7 +254,9 @@ static u32 mutate(u8 *d, u32 n, u32 cap, u32 keep)
 }
 
 /* ---- the fake links ---- */
-static struct rt_netif eth0, eth1, *vlan10;
+static struct rt_netif eth0, eth1, *vlan10, sl0;
+static struct rt_slip slip;
+static struct rt_vj slip_tx;   /* the peer's compressor */
 static struct rt_bufq outq;
 static const u8 eth0_mac[6] = { 0x02, 0, 0, 0, 0, 0x10 };
 static const u8 eth1_mac[6] = { 0x02, 0, 0, 0, 0, 0x11 };
@@ -1680,12 +1685,66 @@ static void apps(void)
 	}
 }
 
+/* CSLIP on sl0: TCP to port 80 (and other packets) compressed by a peer
+ * whose state may not match ours, framed, damaged now and then on the
+ * line, delivered in pieces */
+static void t_slip(void)
+{
+	static u8 line[RT_SLIP_ENCODED_MAX(2 * RT_VJ_HDRMAX + 1100)];
+	static u16 sport = 40000;
+	static u32 seq = 1, ack;
+	u8 hdr[RT_VJ_HDRMAX];
+	u32 ihl, thl, n, dl, hl, skip, ln, off, k;
+
+	ihl = ip4(pkt, chance(6) ? (u8)(chance(2) ? 17 : 1) : 6, PEERSL, MESL);
+	thl = 20 + (chance(6) ? 4 * rn(4) : 0);
+	memset(pkt + ihl, 0, thl);
+	put16(pkt + ihl, chance(8) ? 40000 + rn(40) : sport);
+	put16(pkt + ihl + 2, chance(4) ? rn(2000) : 80);
+	if (chance(30)) {
+		sport++;
+		seq = rnd();
+	}
+	put32(pkt + ihl + 4, chance(10) ? rnd() : seq);
+	put32(pkt + ihl + 8, chance(10) ? rnd() : ack);
+	pkt[ihl + 12] = (u8)((thl / 4) << 4);
+	pkt[ihl + 13] = (u8)(chance(10) ? rnd() : chance(20) ? 0x02 : 0x18 | (chance(8) ? 0x20 : 0));
+	put16(pkt + ihl + 14, chance(4) ? rnd() : 16384);
+	put16(pkt + ihl + 18, chance(8) ? rn(20) : 0);
+	dl = chance(3) ? rn(4) : rn(900);
+	for (k = 0; k < dl; k++)
+		pkt[ihl + thl + k] = (u8)rnd();
+	n = ihl + (pkt[9] == 6 ? thl : 8) + dl;
+	put16(pkt + 4, get16(pkt + 4) + (chance(6) ? rn(300) : 0));
+	fix4(pkt, n);
+	if (pkt[9] == 6 && !(pkt[ihl + 13] & 0x02))
+		seq += dl;
+	ack += rn(3) * 512u;
+
+	rt_vj_compress(&slip_tx, pkt, n, hdr, &hl, &skip);
+	if (chance(5) && hl)
+		hdr[rn(hl)] ^= (u8)(1u << rn(8));       /* the compressed header, damaged */
+	ln = rt_slip_encode2(line, hdr, hl, pkt + skip, n - skip);
+	if (chance(6))
+		line[rn(ln)] = (u8)(chance(3) ? RT_SLIP_END : chance(2) ? RT_SLIP_ESC : rnd());
+	if (chance(20))
+		ln -= rn(ln);                           /* cut short: the next END resynchronises */
+	for (off = 0; off < ln; off += k) {
+		k = chance(3) ? ln - off : 1 + rn(ln - off);
+		rt_lock();
+		rt_slip_input(&slip, line + off, k);
+		rt_unlock();
+	}
+	if (chance(50))
+		rt_vj_init(&slip_tx, 1);                /* the peer restarts */
+}
+
 static struct target targets[] = {
 	{ "tcp-listen", t_tcp_listen, 6, 0 }, { "tcp", t_tcp_reflect, 14, 0 }, { "udp", t_udp, 4, 0 },
 	{ "icmp", t_icmp4, 4, 0 }, { "igmp", t_igmp, 2, 0 }, { "frag", t_frag4, 2, 0 }, { "arp", t_arp, 3, 0 },
 	{ "vlan", t_vlan, 2, 0 }, { "icmp6", t_icmp6, 8, 0 }, { "frag6", t_frag6, 2, 0 }, { "ip6", t_ip6_l4, 4, 0 }, { "dhcp", t_dhcp, 4, 0 },
 	{ "dhcp6", t_dhcp6, 3, 0 }, { "mdns", t_mdns, 3, 0 }, { "ntp", t_ntp, 2, 0 }, { "dns", t_dns, 6, 0 },
-	{ "sni", t_sni, 3, 0 }, { "http", t_http, 3, 0 }, { "text", t_text, 3, 0 }, { "lha", t_lha, 2, 0 },
+	{ "sni", t_sni, 3, 0 }, { "http", t_http, 3, 0 }, { "text", t_text, 3, 0 }, { "lha", t_lha, 2, 0 }, { "slip", t_slip, 3, 0 },
 	{ "config", t_config, 0, 0 },   /* last, after the checks: it may turn things off */
 };
 
@@ -1720,6 +1779,14 @@ static void setup(void)
 	rt_netif_up(&eth0);
 	rt_netif_up(&eth1);
 	CHECK(rt_vlan_add(&eth0, "eth0.10", 10, 5, 1500, &vlan10) == 0);
+	memset(&sl0, 0, sizeof(sl0));
+	rt_strlcpy(sl0.name, "sl0", sizeof(sl0.name));
+	sl0.link_output = fake_output;
+	CHECK(rt_slip_init(&slip, &sl0, RT_SLIP_MODE_AUTO) == 0);
+	CHECK(rt_netif_add(&sl0) == 0);
+	rt_netif_set_addr(&sl0, rt_htonl(MESL), rt_htonl(0xffffffffu), rt_htonl(PEERSL));
+	rt_netif_up(&sl0);
+	rt_vj_init(&slip_tx, 1);
 	if (vlan10) {
 		rt_netif_set_addr(vlan10, rt_htonl(ME10), rt_htonl(0xffffff00u), 0);
 		rt_netif_up(vlan10);
