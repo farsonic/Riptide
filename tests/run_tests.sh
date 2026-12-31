@@ -23,6 +23,7 @@ for t in "$BUILD"/tests/*; do
 	[ -f "$t" ] && [ -x "$t" ] || continue
 	name=$(basename "$t")
 	case "$name" in *.*) continue ;; esac
+	case "$name" in t_*) ;; *) continue ;; esac   # helpers (prefs_guiplan) live here too
 	if [ -n "$FILTER" ]; then
 		case "$name" in *$FILTER*) ;; *) continue ;; esac
 	fi

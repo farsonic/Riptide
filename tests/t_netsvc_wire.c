@@ -268,10 +268,13 @@ int main(void)
 	CHECK(strstr(out, "beta-2.local") && strstr(out, "1 conflicts"));
 
 out:
-	{
+	if (nif) {    /* c exists only once the interface is up */
 		struct rt_sockaddr_in b = sa(B_IP, CTL_PORT);
 		int fd = rt_api_socket(&c, RT_AF_INET, RT_SOCK_DGRAM, 0);
 		rt_api_sendto(&c, fd, "quit", 4, 0, &b, sizeof(b));
+		rt_ctx_destroy(&c);
+	} else {
+		kill(child, SIGTERM);
 	}
 	waitpid(child, &status, 0);
 	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
