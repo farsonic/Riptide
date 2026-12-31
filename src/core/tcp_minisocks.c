@@ -163,6 +163,14 @@ u32 tcp_route_mtu(const rt_in6_addr *daddr, u32 scope)
 	return v4 ? 576 : RT_IP6_MIN_MTU;
 }
 
+/* the route's interface wants no TCP timestamps (CSLIP: struct rt_netif) */
+int tcp_route_nots(const rt_in6_addr *daddr, u32 scope)
+{
+	struct rt_inet_route rt;
+
+	return rt_inet_route(daddr, scope, &rt) == 0 && rt.netif && rt.netif->tcp_nots;
+}
+
 u32 tcp_route_window(const rt_in6_addr *daddr, u32 scope)
 {
 	struct rt_inet_route rt;
@@ -246,7 +254,7 @@ static void tcp_conn_request(struct tcp_sock *lp, struct rt_buf *b, const rt_in6
 	req->rmt_port = rport;
 	req->scope = rt_in6_is_linklocal(raddr) && b->netif ? b->netif->index : 0;
 	req->rcv_isn = cb->seq;
-	req->tstamp_ok = opt.saw_tstamp;
+	req->tstamp_ok = opt.saw_tstamp && !tcp_route_nots(raddr, req->scope);
 	req->ts_recent = opt.saw_tstamp ? opt.rcv_tsval : 0;
 	req->sack_ok = opt.sack_ok;
 	req->wscale_ok = opt.wscale_ok;

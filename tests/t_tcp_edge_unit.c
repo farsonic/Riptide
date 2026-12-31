@@ -27,7 +27,10 @@
  *     of our ISS gets a challenge ACK (Linux 3d501dd326fb, a25df726c715);
  *   - an ICMP error for a SYN-ACK ends that passive open, soft errors
  *     too, but "fragmentation needed" does not (RFC 5461 4.1; Linux
- *     ad7facefcdf1).
+ *     ad7facefcdf1);
+ *   - on an interface that compresses TCP/IP headers (CSLIP) neither an
+ *     active nor a passive open uses timestamps: they change in every
+ *     segment and would stop RFC 1144 compression.
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include "t_tcp_common.h"
@@ -887,6 +890,37 @@ static void test_partial_ack_aligned(void)
 	close_fd(fd);
 }
 
+static void test_cslip_no_timestamps(void)
+{
+	struct rt_sockaddr_in a = t_sa(ME, 9120);
+	struct seg syn, s, synack;
+	struct tcp_sock *tp;
+	int fd, lfd;
+
+	fd = open_conn(9119, 0, &syn);            /* the control: timestamps offered */
+	CHECK(syn.ts);
+	close_fd(fd);
+	tun.tcp_nots = 1;
+	fd = open_conn(9121, 1, &syn);
+	CHECK(!syn.ts);
+	tp = lookup(syn.sport, 9121);
+	CHECK(tp && !tp->rx_opt.tstamp_ok);       /* the peer's TS in the SYN-ACK changes nothing */
+	close_fd(fd);
+	lfd = rt_api_socket(&ctx, RT_AF_INET, RT_SOCK_STREAM, 0);
+	t_set_nbio(&ctx, lfd, 1);
+	CHECK(rt_api_bind(&ctx, lfd, &a, sizeof(a)) == 0 && rt_api_listen(&ctx, lfd, 4) == 0);
+	drain();
+	inject(40020, 9120, F_SYN, PEER_ISN, 0, 0, 1, 1000, 0);
+	advance(1);
+	memset(&synack, 0, sizeof(synack));
+	while (take(&s))
+		if ((s.flags & (F_SYN | F_ACK)) == (F_SYN | F_ACK))
+			synack = s;
+	CHECK(synack.flags && !synack.ts);
+	close_fd(lfd);
+	tun.tcp_nots = 0;
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -907,6 +941,7 @@ int main(void)
 	rt_ctx_init(&ctx, 16, NULL);
 
 	test_nosack_dupacks();
+	test_cslip_no_timestamps();
 	test_ack_beyond_snd_nxt();
 	test_beyond_window();
 	test_old_ack_fast_path();

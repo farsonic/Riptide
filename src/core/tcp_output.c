@@ -770,7 +770,7 @@ int tcp_connect_init(struct tcp_sock *tp)
 	u32 clamp;
 	int opts = !tp->noopt;
 
-	tp->rx_opt.tstamp_ok = (u8)(opts && sysctl_tcp_timestamps);
+	tp->rx_opt.tstamp_ok = (u8)(opts && sysctl_tcp_timestamps && !tcp_route_nots(&tp->daddr, tp->scope));
 	tp->rx_opt.wscale_ok = (u8)(opts && sysctl_tcp_window_scaling);
 	tp->rx_opt.sack_ok = (u8)(opts && sysctl_tcp_sack);
 	tp->tcp_header_len = (u16)(TCP_HDR_LEN + (tp->rx_opt.tstamp_ok ? TCPOLEN_TSTAMP_ALIGNED : 0));

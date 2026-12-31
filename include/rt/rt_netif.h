@@ -129,6 +129,9 @@ struct rt_netif {
 	/* the driver reported the link (cable, wireless association) down:
 	 * RUNNING stays clear until rt_netif_link_change(nif, 1) */
 	u8    link_down;
+	/* new TCP connections over this interface offer no timestamps:
+	 * CSLIP compresses only headers whose options stay the same */
+	u8    tcp_nots;
 };
 
 /* ---- driver counters (src/core/drvstats.c) ----

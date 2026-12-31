@@ -909,6 +909,7 @@ u32  tcp_tw_hashfn(const rt_in6_addr *laddr, u16 lport, const rt_in6_addr *faddr
 u32  tcp_route_mtu(const rt_in6_addr *daddr, u32 scope);
 /* the outgoing interface's tcpwindow towards daddr (0 = no limit) */
 u32  tcp_route_window(const rt_in6_addr *daddr, u32 scope);
+int  tcp_route_nots(const rt_in6_addr *daddr, u32 scope);
 /* keep window_clamp within the interface limit (auto-tuning raises it) */
 static inline void tcp_apply_window_limit(struct tcp_sock *tp)
 {
