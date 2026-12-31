@@ -49,8 +49,12 @@ static struct rt_sockctx ctx;
 static int syn_wscale = -1;     /* window scale option in injected SYNs */
 static u16 inj_win = 65535;     /* window field of injected segments */
 
+static int misaligned_out;       /* IP headers sent at an address not 4-byte aligned */
+
 static int fake_output(struct rt_netif *nif, struct rt_buf *b, const u8 *dsthw, u16 et)
 {
+	if ((uintptr_t)b->data & 3)
+		misaligned_out++;
 	(void)nif;
 	(void)dsthw;
 	(void)et;
@@ -851,6 +855,38 @@ static void test_synack_icmp(void)
 	drain();
 }
 
+/* the peer ACKs part of a segment (334 bytes: the rest starts 2 bytes
+ * off a long boundary), then it is resent after the RTO: just the bytes
+ * not ACKed, and the headers in front of them 4-byte aligned, not long
+ * accesses a 68020/030 pays extra for (found by t_fuzz) */
+static void test_partial_ack_aligned(void)
+{
+	static u8 data[1000];
+	struct seg syn, s;
+	u32 una;
+	int fd, n = 0, ok = 0;
+
+	fd = open_conn(9120, 0, &syn);
+	una = syn.seq + 1;
+	memset(data, 'p', sizeof(data));
+	CHECK(rt_api_send(&ctx, fd, data, sizeof(data), 0) == (int)sizeof(data));
+	advance(1);
+	drain();
+	inject(9120, syn.sport, F_ACK, PEER_ISN + 1, una + 334, 0, 0, 0, 0);
+	advance(1);
+	drain();
+	misaligned_out = 0;
+	advance(5000);
+	while (take(&s))
+		if (s.len) {
+			n++;
+			ok |= s.seq == una + 334 && s.len == sizeof(data) - 334;
+		}
+	CHECKV(n >= 1 && ok, "%d retransmissions, none of the unACKed bytes", n);
+	CHECKV(misaligned_out == 0, "%d segments sent from a misaligned address", misaligned_out);
+	close_fd(fd);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -883,6 +919,7 @@ int main(void)
 	test_ack_of_iss();
 	test_synack_icmp();
 	test_mtup_big_mss();
+	test_partial_ack_aligned();
 
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;

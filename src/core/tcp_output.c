@@ -1242,6 +1242,15 @@ int tcp_retransmit_skb(struct tcp_sock *tp, struct rt_buf *b)
 		if (trim > b->len)
 			trim = b->len;
 		rt_buf_pull(b, trim);
+		/* the headers go in front of what is left: keep that 4-byte
+		 * aligned (a 68020/030 pays for every misaligned long; only
+		 * when no clone still shares the data) */
+		if (((uintptr_t)b->data & 3) && !b->users && !b->owner &&
+		    (u32)(b->data - b->head) >= RT_BUF_HEADROOM + 3) {
+			u8 *to = b->data - ((uintptr_t)b->data & 3);
+			memmove(to, b->data, b->len);
+			b->data = to;
+		}
 		b->flags &= (u16)~RT_BUFF_CSUM_PART;
 		tp->wq.bytes -= RT_MIN(tp->wq.bytes, trim);
 		tp->wq_bytes -= RT_MIN(tp->wq_bytes, trim);
