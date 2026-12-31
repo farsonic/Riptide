@@ -7,6 +7,8 @@
 #     all but the first one per interrupt)
 #   * uaenet.device lets multicast through to its multicast filter (IPv6
 #     neighbour discovery needs it)
+#   * a reboot neither freezes the emulator (many SANA-II requests
+#     queued) nor leaves the old libpcap reader running (0005)
 #   * uaenet.device honours the SANA-II R3 DMA callbacks: frames move
 #     straight between the emulator and Riptide's buffers (faster)
 #
@@ -52,6 +54,9 @@ if git apply --reverse --check "$PATCH" >/dev/null 2>&1; then
 else
 	git apply "$PATCH"
 fi
+# reboots: no frozen emulator, no second pcap reader
+FIX=$HERE/0005-sana2-reset.patch
+git apply --reverse --check "$FIX" >/dev/null 2>&1 || git apply "$FIX"
 ./bootstrap
 ./configure --enable-uaenet-pcap
 make -j"$JOBS"

@@ -1,0 +1,52 @@
+sana2: a reset closes the host side and cannot deadlock
+
+Two bugs in dev_reset(), both seen when the Amiga reboots with a SANA-II
+stack running (tools/stackbench reboots between stacks):
+
+* it aborts every queued request and waits for the device thread, which
+  replies to each through the native2amiga pipe (100 entries). Only the
+  emulation thread empties that pipe, and it is the one waiting: with a
+  stack that keeps many reads queued (Riptide) the emulator froze. While
+  it waits it now throws away what is in the pipe; the Amiga is being
+  reset, so nobody wants those replies.
+* it never closed the host side (ethernet_close()), so every reset left
+  the old libpcap reader running beside the new one: after one reboot the
+  Amiga got each frame twice, after two three times, and TCP over it ran
+  at half speed or less.
+
+Applies on top of fs-uae-3.2.35-riptide.patch (build-fs-uae.sh applies it).
+
+--- a/src/sana2.cpp
++++ b/src/sana2.cpp
+@@ -1624,7 +1624,30 @@
+ 				ar = ar->next;
+ 			}
+ 			write_comm_pipe_u32 (&dev->requests, 0, 1);
+-			uae_sem_wait (&dev->sync_sem);
++			/* The device thread may be stuck replying into a full
++			 * native2amiga pipe, which only this (the emulation)
++			 * thread empties: a stack with many requests queued
++			 * deadlocked the reset. The Amiga is being reset, so
++			 * the replies can go. */
++			while (uae_sem_trywait (&dev->sync_sem) != 0) {
++				while (comm_pipe_has_data (&native2amiga_pending))
++					read_comm_pipe_u32_blocking (&native2amiga_pending);
++				sleep_millis (1);
++			}
++			/* close the host side too: left open, every reset added
++			 * another pcap reader and the Amiga got each frame twice,
++			 * then three times */
++			if (dev->sysdata) {
++				int j;
++				for (j = 0; j < MAX_OPEN_DEVICES; j++) {
++					if (pdevst[j].inuse && pdevst[j].unit == i && pdevst[j].td) {
++						ethernet_close (pdevst[j].td, dev->sysdata);
++						break;
++					}
++				}
++				xfree (dev->sysdata);
++				dev->sysdata = NULL;
++			}
+ 		}
+ 		while (dev->mc)
+ 			delmulticastaddresses (dev, dev->mc->start, dev->mc->end);

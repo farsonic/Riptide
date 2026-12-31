@@ -28,6 +28,13 @@ patch also fixes two `uaenet.device` bugs:
   3.1.4) the speed lab went from 799 to 901 KB/s down and from 480 to 698
   KB/s up with them (`docs/COMPARISON.md` 11). Other stacks are not
   affected (they do not offer the callbacks).
+* `0005-sana2-reset.patch`: a reboot no longer freezes the emulator when
+  the stack has many requests queued (FS-UAE's reset waited for a thread
+  that was waiting for it), and it closes the libpcap session: before,
+  every reboot added another reader and the Amiga got each frame twice,
+  then three times. Found with the stack comparison kit
+  (`tools/stackbench`), which reboots between stacks. `build-fs-uae.sh`
+  applies it after the combined patch.
 
 They apply to v3.2.35 in that order. `issue-1-uaenet-frame-drops.md` and
 `issue-2-uaenet-lan-bridge.md` are the reports for FS-UAE's maintainer.
