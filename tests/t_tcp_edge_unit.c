@@ -855,7 +855,7 @@ static void test_synack_icmp(void)
 	drain();
 }
 
-/* the peer ACKs part of a segment (334 bytes: the rest starts 2 bytes
+/* the peer ACKs part of a segment (2 bytes: the rest starts 2 bytes
  * off a long boundary), then it is resent after the RTO: just the bytes
  * not ACKed, and the headers in front of them 4-byte aligned, not long
  * accesses a 68020/030 pays extra for (found by t_fuzz) */
@@ -872,7 +872,7 @@ static void test_partial_ack_aligned(void)
 	CHECK(rt_api_send(&ctx, fd, data, sizeof(data), 0) == (int)sizeof(data));
 	advance(1);
 	drain();
-	inject(9120, syn.sport, F_ACK, PEER_ISN + 1, una + 334, 0, 0, 0, 0);
+	inject(9120, syn.sport, F_ACK, PEER_ISN + 1, una + 2, 0, 0, 0, 0);
 	advance(1);
 	drain();
 	misaligned_out = 0;
@@ -880,7 +880,7 @@ static void test_partial_ack_aligned(void)
 	while (take(&s))
 		if (s.len) {
 			n++;
-			ok |= s.seq == una + 334 && s.len == sizeof(data) - 334;
+			ok |= s.seq == una + 2 && s.len == sizeof(data) - 2;
 		}
 	CHECKV(n >= 1 && ok, "%d retransmissions, none of the unACKed bytes", n);
 	CHECKV(misaligned_out == 0, "%d segments sent from a misaligned address", misaligned_out);
