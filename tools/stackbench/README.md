@@ -44,7 +44,7 @@ What each stack gets, with the same programs for all of them
 | AmiNetXDuo | the newest release on github.com/tinic/AmiNetXDuo, fetched by the PC |
 | PrismNet | the newest release on github.com/rondoval/lwip-amiga, fetched by the PC |
 | Miami 3.2b | the evaluation version from Aminet (`comm/tcp/Miami32b-020`, `-main` and the GTLayout GUI `-GTL`), fetched by the PC; needs one setup by hand, below |
-| tolunnet | `--dir tolunnet=DIR`, a drawer with its `tolunnet` program |
+| tolunnet | the newest release on github.com/tolon/tolunnet, fetched by the PC |
 
 `--stacks all` runs all of them that the kit can get on its own; Roadshow
 joins in when you give `--roadshow`. For any stack you can give your own

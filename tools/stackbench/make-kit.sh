@@ -16,17 +16,17 @@
 #   --stacks LIST   which, in this order (default: riptide amitcp, plus
 #                   roadshow when its archive is given and any --dir or
 #                   --archive stack); "all" adds amitcp_ng aminetxduo
-#                   prismnet miami. Miami always runs first (stack_miami)
+#                   prismnet tolunnet miami. Miami always runs first (stack_miami)
 #   --roadshow FILE your Roadshow archive (the demo, Roadshow-Demo-1.15.lha,
 #                   from roadshow.apc-tcp.de, or the full version). Its terms
 #                   forbid passing it on: the kit takes it from your copy.
-#   --dir NAME=DIR  a stack you unpacked or built yourself (tolunnet needs
-#                   this: a drawer with its tolunnet program)
+#   --dir NAME=DIR  a stack you unpacked or built yourself
 #   --archive NAME=FILE  a stack's .lha or .zip instead of the download
 #   --github NAME=OWNER/REPO  where its releases are (amitcp_ng
 #                   MW0MWZ/AmiTCP_NG, aminetxduo tinic/AmiNetXDuo, prismnet
-#                   rondoval/lwip-amiga). The newest release with an .lha
-#                   (else .zip) that isn't source or another OS is taken;
+#                   rondoval/lwip-amiga, tolunnet tolon/tolunnet). The
+#                   newest release with an .lha (else .zip) that isn't
+#                   source or another OS is taken;
 #                   files are found by name, a 68020 build first
 #   --riptide DIR   Riptide's Amiga build: Riptide, stackbench, stackprobe
 #                   (build/amiga-gcc, the release build)
@@ -88,7 +88,7 @@ if [ -z "$STACKS" ] || [ "$STACKS" = all ]; then
 	STACKS="riptide amitcp"
 	[ -n "$ROADSHOW" ] && STACKS="$STACKS roadshow"
 	if [ "$all" = all ]; then
-		STACKS="$STACKS amitcp_ng aminetxduo prismnet miami"
+		STACKS="$STACKS amitcp_ng aminetxduo prismnet tolunnet miami"
 	fi
 	for d in $DIRS $ARCHIVES; do
 		case " $STACKS " in *" ${d%%=*} "*) ;; *) STACKS="$STACKS ${d%%=*}" ;; esac
@@ -207,6 +207,7 @@ github_of() {
 	amitcp_ng) echo MW0MWZ/AmiTCP_NG ;;
 	aminetxduo) echo tinic/AmiNetXDuo ;;
 	prismnet) echo rondoval/lwip-amiga ;;
+	tolunnet) echo tolon/tolunnet ;;
 	esac
 }
 archive_of() { for d in $ARCHIVES; do [ "${d%%=*}" = "$1" ] && { echo "${d#*=}"; return; }; done; echo ""; }
