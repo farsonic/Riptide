@@ -14,14 +14,20 @@
 #   --gateway G     default route (default: the peer)
 #   --peer IP       the PC that runs stackbench-peer.py
 #   --stacks LIST   which, in this order (default: riptide amitcp, plus
-#                   roadshow when its archive is given)
+#                   roadshow when its archive is given and any --dir or
+#                   --archive stack); "all" adds amitcp_ng aminetxduo
+#                   prismnet miami. Miami always runs first (stack_miami)
 #   --roadshow FILE your Roadshow archive (the demo, Roadshow-Demo-1.15.lha,
 #                   from roadshow.apc-tcp.de, or the full version). Its terms
 #                   forbid passing it on: the kit takes it from your copy.
-#   --dir NAME=DIR  a stack you unpacked yourself (amitcp_ng: its tree with
-#                   build/ and install/; aminetxduo: its drawer; prismnet: a
-#                   drawer with bsdsocket.library, usergroup.library, PrismNet;
-#                   tolunnet: a drawer with tolunnet)
+#   --dir NAME=DIR  a stack you unpacked or built yourself (tolunnet needs
+#                   this: a drawer with its tolunnet program)
+#   --archive NAME=FILE  a stack's .lha or .zip instead of the download
+#   --github NAME=OWNER/REPO  where its releases are (amitcp_ng
+#                   MW0MWZ/AmiTCP_NG, aminetxduo tinic/AmiNetXDuo, prismnet
+#                   rondoval/lwip-amiga). The newest release with an .lha
+#                   (else .zip) that isn't source or another OS is taken;
+#                   files are found by name, a 68020 build first
 #   --riptide DIR   Riptide's Amiga build: Riptide, stackbench, stackprobe
 #                   (build/amiga-gcc, the release build)
 #   --tools DIR     netbench and udpblast (build/amiga: the vbcc build, whose
@@ -29,7 +35,8 @@
 #   --bytes N --repeat N --udpcount N   test sizes (2097152, 3, 3000)
 #   --machine TEXT  shown in the report ("A1200, Blizzard 1230 50 MHz, ...")
 #
-# AmiTCP 3.0b2 is fetched from Aminet (comm/net/AmiTCP-bin-30b2.lha) into
+# AmiTCP 3.0b2 and Miami come from Aminet, the GitHub stacks from their
+# releases (GITHUB_API overrides api.github.com, for tests), all into
 # OUTDIR/downloads. Downloads are only unpacked, each into its own
 # directory; nothing from them runs on the PC. Needs curl, an LHA unpacker
 # (lhasa or lha), python3; an LHA writer (lha or jlha) for the archive.
@@ -41,6 +48,7 @@ set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 DEVICE=uaenet.device UNIT=0 ADDR= MASK=255.255.255.0 GW= PEER= STACKS= ROADSHOW=
 RIPTIDE=$top/build/amiga-gcc TOOLS=$top/build/amiga BYTES=2097152 REPEAT=3 UDPCOUNT=3000 MACHINE="not given" DIRS=
+ARCHIVES= GITHUB=
 PYTHON=${PYTHON:-python3}
 die() { echo "make-kit: $*" >&2; exit 1; }
 while [ $# -gt 1 ]; do
@@ -54,6 +62,8 @@ while [ $# -gt 1 ]; do
 	--stacks) STACKS=$2 ;;
 	--roadshow) ROADSHOW=$2 ;;
 	--dir) DIRS="$DIRS $2" ;;
+	--archive) ARCHIVES="$ARCHIVES $2" ;;
+	--github) GITHUB="$GITHUB $2" ;;
 	--riptide) RIPTIDE=$2 ;;
 	--tools) TOOLS=$2 ;;
 	--bytes) BYTES=$2 ;;
@@ -73,11 +83,20 @@ GW=${GW:-$PEER}
 ip_ok "$GW" && ip_ok "$MASK" || die "bad --gateway or --netmask"
 echo "$UNIT$BYTES$REPEAT$UDPCOUNT" | grep -Eq '^[0-9]+$' || die "--unit, --bytes, --repeat, --udpcount are numbers"
 echo "$DEVICE" | grep -Eq '^[A-Za-z0-9_./-]+$' || die "bad --device"
-if [ -z "$STACKS" ]; then
+if [ -z "$STACKS" ] || [ "$STACKS" = all ]; then
+	all=$STACKS
 	STACKS="riptide amitcp"
 	[ -n "$ROADSHOW" ] && STACKS="$STACKS roadshow"
-	for d in $DIRS; do STACKS="$STACKS ${d%%=*}"; done
+	if [ "$all" = all ]; then
+		STACKS="$STACKS amitcp_ng aminetxduo prismnet miami"
+	fi
+	for d in $DIRS $ARCHIVES; do
+		case " $STACKS " in *" ${d%%=*} "*) ;; *) STACKS="$STACKS ${d%%=*}" ;; esac
+	done
 fi
+case " $STACKS " in   # see stack_miami
+*" miami "*) STACKS="miami $(echo " $STACKS " | sed 's/ miami / /')" ;;
+esac
 for f in Riptide stackbench stackprobe; do
 	[ -f "$RIPTIDE/$f" ] || die "$RIPTIDE/$f missing: make -f Makefile.amiga TOOLCHAIN=gcc (or --riptide DIR)"
 done
@@ -123,6 +142,7 @@ front() {    # NAME: first, then the system's drawer
 }
 
 stack_riptide() {
+	echo "riptide	this tree, $(git -C "$top" describe --always --dirty 2>/dev/null || echo 'not a git checkout')" >> "$OUT/unpack/versions"
 	cat > "$k/riptide.conf" <<-CONF
 	hostname stackbench
 	interface eth0 device=$DEVICE unit=$UNIT
@@ -136,6 +156,7 @@ stack_riptide() {
 
 stack_amitcp() {
 	a=$(unpack "$(fetch comm/net/AmiTCP-bin-30b2.lha)" amitcp)
+	echo "amitcp	AmiTCP 3.0b2 (Aminet comm/net/AmiTCP-bin-30b2)" >> "$OUT/unpack/versions"
 	[ -d "$a/AmiTCP-3.0b2" ] || die "AmiTCP-bin-30b2.lha: no AmiTCP-3.0b2 drawer in it"
 	cp -R "$a/AmiTCP-3.0b2" "$k/AmiTCP"
 	printf 'HOST %s stackbench\n' "$ADDR" > "$k/AmiTCP/db/netdb-myhost"
@@ -157,6 +178,7 @@ stack_amitcp() {
 stack_roadshow() {
 	[ -f "$ROADSHOW" ] || die "roadshow: give your archive with --roadshow FILE"
 	a=$(unpack "$(cd "$(dirname "$ROADSHOW")" && pwd)/$(basename "$ROADSHOW")" roadshow)
+	echo "roadshow	$(basename "$ROADSHOW") (your archive)" >> "$OUT/unpack/versions"
 	w=$(find "$a" -maxdepth 3 -type d -name Workbench | head -1)
 	[ -n "$w" ] && [ -f "$w/Libs/bsdsocket.library" ] && [ -f "$w/C/AddNetInterface" ] ||
 		die "roadshow: no Workbench/Libs/bsdsocket.library and Workbench/C/AddNetInterface in $ROADSHOW"
@@ -176,14 +198,104 @@ stack_roadshow() {
 	echo "$K/C/ShowNetStatus >>$R/start.log"
 }
 
+# ---- stacks from GitHub releases (fetched here, on the PC) or from an
+# archive or drawer you give; their files are found by name, so the
+# archive's layout does not matter
+github_of() {
+	for d in $GITHUB; do [ "${d%%=*}" = "$1" ] && { echo "${d#*=}"; return; }; done
+	case $1 in
+	amitcp_ng) echo MW0MWZ/AmiTCP_NG ;;
+	aminetxduo) echo tinic/AmiNetXDuo ;;
+	prismnet) echo rondoval/lwip-amiga ;;
+	esac
+}
+archive_of() { for d in $ARCHIVES; do [ "${d%%=*}" = "$1" ] && { echo "${d#*=}"; return; }; done; echo ""; }
+gh_fetch() {  # NAME OWNER/REPO -> the newest release's .lha (else .zip) in downloads/
+	api=${GITHUB_API:-https://api.github.com}
+	j=$OUT/downloads/$1.releases.json
+	curl -fsSL -H 'Accept: application/vnd.github+json' -o "$j" "$api/repos/$2/releases?per_page=15" ||
+		die "$1: cannot read the releases of github.com/$2 (offline? or give --archive $1=FILE)"
+	pick=$($PYTHON -I - "$j" <<-'PY'
+	import json, sys
+	rel = json.load(open(sys.argv[1]))
+	def ok(n):
+	    n = n.lower()
+	    return not any(w in n for w in ('src', 'source', 'sdk', 'debug', 'aros', 'os4', 'morphos'))
+	for r in rel if isinstance(rel, list) else []:
+	    assets = [a for a in r.get('assets', []) if ok(a.get('name', ''))]
+	    for ext in ('.lha', '.zip'):
+	        for a in assets:
+	            if a['name'].lower().endswith(ext):
+	                print('%s\t%s\t%s' % (r.get('tag_name', '?'), a['name'], a['browser_download_url']))
+	                sys.exit(0)
+	sys.exit(1)
+	PY
+	) || die "$1: no release of github.com/$2 has an .lha or .zip to download (give --archive $1=FILE)"
+	tag=$(echo "$pick" | cut -f1)
+	name=$(echo "$pick" | cut -f2 | tr -c 'A-Za-z0-9._\n-' _)
+	url=$(echo "$pick" | cut -f3)
+	f=$OUT/downloads/$name
+	[ -s "$f" ] || curl -fsSL -o "$f" "$url" || die "$1: cannot download $url"
+	echo "$1	github.com/$2 $tag ($name)" >> "$OUT/unpack/versions"
+	echo "$f"
+}
+unpack_any() {  # archive NAME -> its own directory
+	case $1 in
+	*.zip|*.ZIP)
+		u=$OUT/unpack/$2
+		mkdir -p "$u"
+		# zipfile drops absolute paths and ".." from member names
+		$PYTHON -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$1" "$u" ||
+			die "cannot unpack $1"
+		echo "$u" ;;
+	*) unpack "$1" "$2" ;;
+	esac
+}
+stack_src() {  # NAME -> a directory with the stack's files
+	d=$(dir_of "$1")
+	if [ -n "$d" ]; then
+		[ -d "$d" ] || die "$1: --dir $d is not a directory"
+		echo "$1	$d (your drawer)" >> "$OUT/unpack/versions"
+		echo "$d"
+		return
+	fi
+	a=$(archive_of "$1")
+	if [ -n "$a" ]; then
+		[ -f "$a" ] || die "$1: --archive $a not found"
+		echo "$1	$(basename "$a") (your archive)" >> "$OUT/unpack/versions"
+		unpack_any "$(cd "$(dirname "$a")" && pwd)/$(basename "$a")" "$1"
+		return
+	fi
+	r=$(github_of "$1")
+	[ -n "$r" ] || die "$1: give --dir $1=DIR or --archive $1=FILE"
+	unpack_any "$(gh_fetch "$1" "$r")" "$1"
+}
+pick() {  # DIR FILENAME [optional] -> the file; a 68020 build before others
+	p=$(find "$1" -type f -iname "$2" ! -name '*.info' | awk '{ print (/(^|[^0-9])0?20([^0-9]|$)|68020/ ? 0 : 1) "\t" length($0) "\t" $0 }' |
+		sort -n | head -1 | cut -f3)
+	if [ -z "$p" ] && [ "${3:-}" != optional ]; then
+		echo "make-kit: no $2 in $1; it has:" >&2
+		find "$1" -type f ! -name '*.info' | sed "s#^$1/#  #" | head -40 >&2
+		exit 1
+	fi
+	[ -n "$p" ] && echo "make-kit:   $2 <- ${p#$1/}" >&2
+	echo "$p"
+}
+pick_dir() { find "$1" -type d -iname "$2" | awk '{ print length($0) "\t" $0 }' | sort -n | head -1 | cut -f2; }
+
 stack_amitcp_ng() {
-	d=$(dir_of amitcp_ng)
-	[ -d "$d/build" ] || die "amitcp_ng: --dir amitcp_ng=DIR (its tree with build/ and install/)"
+	src=$(stack_src amitcp_ng)
 	mkdir -p "$k/Libs" "$k/Devs/NetInterfaces" "$k/C"
-	cp "$d/build/bsdsocket.library" "$d/build/usergroup.library" "$k/Libs/"
-	cp -R "$d/install/db" "$k/db"
-	[ -d "$d/install/Devs" ] && cp -R "$d/install/Devs/." "$k/Devs/"
-	cp "$d/build/AddNetInterface" "$k/C/"
+	cp "$(pick "$src" bsdsocket.library)" "$k/Libs/"
+	u=$(pick "$src" usergroup.library optional); [ -n "$u" ] && cp "$u" "$k/Libs/"
+	cp "$(pick "$src" AddNetInterface)" "$k/C/"
+	db=$(pick_dir "$src" db); [ -n "$db" ] && cp -R "$db" "$k/db"
+	d=$(pick_dir "$src" Devs)
+	if [ -n "$d" ]; then
+		cp -R "$d/." "$k/Devs/"
+	else
+		i=$(pick_dir "$src" Internet); [ -n "$i" ] && cp -R "$i" "$k/Devs/Internet"
+	fi
 	printf 'device=%s\nunit=%s\naddress=%s\nnetmask=%s\ngateway=%s\n' "$DEVICE" "$UNIT" "$ADDR" "$MASK" "$GW" \
 		> "$k/Devs/NetInterfaces/sb0"
 	echo "Assign AmiTCP: $K"
@@ -193,14 +305,15 @@ stack_amitcp_ng() {
 }
 
 stack_aminetxduo() {
-	d=$(dir_of aminetxduo)
-	[ -f "$d/Libs/bsdsocket.library" ] || die "aminetxduo: --dir aminetxduo=DIR (its unpacked drawer)"
+	src=$(stack_src aminetxduo)
 	mkdir -p "$k/Libs" "$k/C" "$k/Devs/NetInterfaces"
-	for f in bsdsocket.library usergroup.library tls.library; do
-		[ -f "$d/Libs/$f" ] && cp "$d/Libs/$f" "$k/Libs/"
+	cp "$(pick "$src" bsdsocket.library)" "$k/Libs/"
+	for f in usergroup.library tls.library; do
+		u=$(pick "$src" $f optional); [ -n "$u" ] && cp "$u" "$k/Libs/"
 	done
-	for f in "$d"/C/*; do [ -f "$f" ] && cp "$f" "$k/C/"; done
-	cp -R "$d/Devs/Internet" "$k/Devs/"
+	c=$(dirname "$(pick "$src" AddNetInterface)")
+	for f in "$c"/*; do [ -f "$f" ] && cp "$f" "$k/C/"; done
+	i=$(pick_dir "$src" Internet); [ -n "$i" ] && cp -R "$i" "$k/Devs/Internet"
 	printf 'DEVICE=%s\nUNIT=%s\nCONFIGURE=STATIC\nADDRESS=%s\nNETMASK=%s\nGATEWAY=%s\n' \
 		"$DEVICE" "$UNIT" "$ADDR" "$MASK" "$GW" > "$k/Devs/NetInterfaces/sb0"
 	front LIBS "$K/Libs" Libs
@@ -209,11 +322,11 @@ stack_aminetxduo() {
 }
 
 stack_prismnet() {
-	d=$(dir_of prismnet)
-	[ -f "$d/PrismNet" ] || die "prismnet: --dir prismnet=DIR (bsdsocket.library, usergroup.library, PrismNet)"
+	src=$(stack_src prismnet)
 	mkdir -p "$k/Libs" "$k/C" "$k/env/interfaces"
-	cp "$d/bsdsocket.library" "$d/usergroup.library" "$k/Libs/"
-	cp "$d/PrismNet" "$k/C/"
+	cp "$(pick "$src" bsdsocket.library)" "$k/Libs/"
+	u=$(pick "$src" usergroup.library optional); [ -n "$u" ] && cp "$u" "$k/Libs/"
+	cp "$(pick "$src" PrismNet)" "$k/C/PrismNet"
 	printf 'AUTOSTART=YES\nCOMMAND=%s/C/PrismNet\n' "$K" > "$k/env/startup"
 	printf 'stackbench\n' > "$k/env/hostname"
 	printf '127.0.0.1 localhost\n%s stackbench\n' "$ADDR" > "$k/env/hosts"
@@ -228,10 +341,9 @@ stack_prismnet() {
 }
 
 stack_tolunnet() {
-	d=$(dir_of tolunnet)
-	[ -f "$d/tolunnet" ] || die "tolunnet: --dir tolunnet=DIR (a drawer with tolunnet)"
+	src=$(stack_src tolunnet)
 	mkdir -p "$k/Devs" "$k/C"
-	cp "$d/tolunnet" "$k/C/"
+	cp "$(pick "$src" tolunnet)" "$k/C/tolunnet"
 	printf 'DEVICE=%s\nUNIT=%s\nDHCP=NO\nIP=%s\nNETMASK=%s\nGATEWAY=%s\nHOSTNAME=stackbench\n' \
 		"$DEVICE" "$UNIT" "$ADDR" "$MASK" "$GW" > "$k/Devs/tolunnet.config"
 	front DEVS "$K/Devs" Devs
@@ -239,10 +351,59 @@ stack_tolunnet() {
 	echo 'Wait 5'
 }
 
+# Miami 3.2b (evaluation), all from Aminet: the 68020 program, MiamiInit
+# from the main archive, the GTLayout GUI modules (no MUI needed). Its
+# Ethernet settings can only come from MiamiInit (Miami's ASCII import
+# has no SANA-II fields), so the kit has a Setup-Miami icon: run it once
+# on the Amiga and save. Without that, Miami's boot reboots straight on
+# to the next stack, so Miami runs first and a later stack ends the run.
+stack_miami() {
+	p=$(unpack "$(fetch comm/tcp/Miami32b-020.lha)" miami-020)
+	m=$(unpack "$(fetch comm/tcp/Miami32b2-main.lha)" miami-main)
+	g=$(unpack "$(fetch comm/tcp/Miami32b-GTL.lha)" miami-gtl)
+	echo "miami	Miami 3.2b evaluation (Aminet comm/tcp/Miami32b-020, -main, -GTL)" >> "$OUT/unpack/versions"
+	mkdir -p "$k/Libs"
+	cp "$(pick "$p" Miami.020)" "$k/Miami"
+	cp "$(pick "$m" MiamiInit)" "$k/MiamiInit"
+	for f in "$(dirname "$(pick "$m" miamibpf.library)")"/*.library; do cp "$f" "$k/Libs/"; done
+	cp "$(pick "$g" GTLayout.MiamiGui)" "$(pick "$g" GTLayout.MiamiToolsGui)" "$(pick "$g" gtlayout.library)" "$k/Libs/"
+	cat > "$kit/Setup-Miami" <<-SETUP
+	; StackBench: make Miami's settings once with MiamiInit. Choose your
+	; network card ($DEVICE unit $UNIT), a static address $ADDR, netmask
+	; $MASK, gateway $GW, and save the config where it suggests
+	; (Miami:MiamiInit.config).
+	Assign Miami: stacks/miami
+	Assign LIBS: stacks/miami/Libs ADD
+	Miami:MiamiInit
+	If EXISTS Miami:MiamiInit.config
+	  Echo "StackBench: Miami is set up. You can Install now."
+	Else
+	  Echo "StackBench: no MiamiInit.config saved; Miami is not set up yet."
+	EndIf
+	Assign LIBS: stacks/miami/Libs REMOVE
+	Assign Miami: REMOVE
+	SETUP
+	$PYTHON "$top/tools/mkicon.py" project "$kit/Setup-Miami.info" --image install --tool C:IconX --pos 320,10 \
+		--tooltype 'WINDOW=CON:0/40/640/120/StackBench/AUTO/WAIT/CLOSE'
+	echo "Assign Miami: $K"
+	echo 'If NOT EXISTS Miami:MiamiInit.config'
+	echo '  Echo "StackBench: Miami is not set up (double-click Setup-Miami first); on to the next stack"'
+	echo '  StackBench:bin/stackbench REBOOT'
+	echo 'EndIf'
+	front LIBS "$K/Libs" Libs
+	echo 'SYS:System/RexxMast >NIL:'
+	echo "Run >$R/stack.log Miami:Miami IMPORTMIAMIINIT=Miami:MiamiInit.config SAVESETTINGS NOGUI"
+	echo 'SYS:Rexxc/WaitForPort MIAMI.1'
+	echo 'Wait 3'
+	echo "SYS:Rexxc/RX \"address 'MIAMI.1' 'ONLINE'\" >$R/start.log"
+	echo 'Wait 5'
+	echo "SYS:Rexxc/RX \"address 'MIAMI.1' 'ISONLINE'; say 'ISONLINE rc' rc\" >>$R/start.log"
+}
+
 : > "$kit/stacks.list"
 for s in $STACKS; do
-	case $s in riptide|amitcp|roadshow|amitcp_ng|aminetxduo|prismnet|tolunnet) ;;
-	*) die "unknown stack $s (riptide amitcp roadshow amitcp_ng aminetxduo prismnet tolunnet)" ;;
+	case $s in riptide|amitcp|roadshow|amitcp_ng|aminetxduo|prismnet|tolunnet|miami) ;;
+	*) die "unknown stack $s (riptide amitcp roadshow amitcp_ng aminetxduo prismnet tolunnet miami, or all)" ;;
 	esac
 	k=$kit/stacks/$s
 	K=StackBench:stacks/$s
@@ -344,11 +505,13 @@ $PYTHON "$top/tools/mkicon.py" project "$kit/ReadMe.info" --image doc --tool SYS
 
 cp "$top/tools/stackbench/stackbench-peer.py" "$top/tests/amiga/speedcmp_report.py" \
    "$top/tools/speedcmp_table.py" "$top/tools/stackprobe_compare.py" "$pc/"
-$PYTHON -I - "$pc/kit.json" "$STACKS" "$BYTES" "$REPEAT" "$UDPCOUNT" "$MACHINE" "$ADDR" "$PEER" <<'PY'
+touch "$OUT/unpack/versions"
+$PYTHON -I - "$pc/kit.json" "$STACKS" "$BYTES" "$REPEAT" "$UDPCOUNT" "$MACHINE" "$ADDR" "$PEER" "$OUT/unpack/versions" <<'PY'
 import json, sys
-p, stacks, b, r, u, m, a, peer = sys.argv[1:]
+p, stacks, b, r, u, m, a, peer, vf = sys.argv[1:]
+versions = dict(l.rstrip('\n').split('\t', 1) for l in open(vf) if '\t' in l)
 json.dump({'stacks': stacks.split(), 'bytes': int(b), 'repeat': int(r), 'udpcount': int(u),
-           'machine': m, 'amiga': a, 'peer': peer}, open(p, 'w'), indent=1)
+           'machine': m, 'amiga': a, 'peer': peer, 'versions': versions}, open(p, 'w'), indent=1)
 PY
 rm -rf "$OUT/unpack"
 

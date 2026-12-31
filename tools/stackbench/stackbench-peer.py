@@ -239,10 +239,11 @@ def report(out):
     kp = kit_params()
     nbytes, repeat, udpcount = kp.get('bytes', 2097152), kp.get('repeat', 3), kp.get('udpcount', 3000)
     order = kp.get('stacks') or sorted(os.listdir(out))
-    speeds, probes, labels = [], [], []
+    speeds, probes, labels, missing = [], [], [], []
     for st in order:
         d = os.path.join(out, st)
         if not os.path.isdir(d):
+            missing.append(st)
             continue
         r = speedcmp_report.report(d, d, st, nbytes, repeat, udpcount, None)
         # the emulator's script pings while the stack starts; here the PC
@@ -270,6 +271,14 @@ def report(out):
              '', '## Speed', '']
     if speeds:
         lines += speedcmp_table.table(speeds, {str(i): '%s (%s)' % (s['stack'], speedcmp_table.label(s)) if s.get('id') else s['stack'] for i, s in enumerate(speeds)})
+    for st in missing:
+        why = 'not set up: double-click Setup-Miami on the Amiga once' if st == 'miami' else \
+            'it never got as far as the network (see StackBench:results/%s on the Amiga)' % st
+        lines += ['', 'Nothing came back from %s: %s.' % (st, why)]
+    versions = kp.get('versions') or {}
+    if versions:
+        lines += ['', '## Versions', '', '| Stack | From |', '|---|---|']
+        lines += ['| %s | %s |' % (st, versions[st]) for st in order if st in versions]
     if probes:
         lines += ['', '## Features and behaviour (stackprobe)', '']
         lines += stackprobe_compare.compare(probes, {str(i): n for i, n in enumerate(labels)}).rstrip('\n').split('\n')

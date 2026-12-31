@@ -12,6 +12,9 @@
 #
 #   ROADSHOW  your Roadshow archive (the demo will do); without it the kit
 #             runs Riptide and AmiTCP 3.0b2 (fetched from Aminet)
+#   STACKS    make-kit.sh's --stacks (default: its own choice). miami runs
+#             without Setup-Miami here, so the check is that its boot moves
+#             straight on and the report says it was not set up
 #   TIMEOUT   seconds for the whole run (2400)
 # Needs root (veth), python3, Xvfb when DISPLAY is not set.
 # SPDX-License-Identifier: GPL-2.0-only
@@ -30,6 +33,7 @@ mkdir -p "$work"
 set -- --device uaenet.device --unit 2 --address 192.168.83.2 --peer 192.168.83.1 --repeat 2 \
 	--machine "FS-UAE A1200 (68020), Kickstart 3.1.4"
 [ -n "${ROADSHOW:-}" ] && set -- "$@" --roadshow "$ROADSHOW"
+[ -n "${STACKS:-}" ] && set -- "$@" --stacks "$STACKS"
 "$top/tools/stackbench/make-kit.sh" "$@" "$work/kit" || { echo "FAIL: make-kit.sh"; exit 1; }
 stacks=$(cat "$work/kit/StackBench/stacks.list")
 sys=$work/System
@@ -109,6 +113,11 @@ upid=
 cat "$work/peer.log" | grep -v ' got \| download \| upload '
 fail=0
 for s in $stacks; do
+	if [ $s = miami ] && [ ! -f "$work/kit/StackBench/stacks/miami/MiamiInit.config" ]; then
+		grep -q 'Nothing came back from miami: not set up' "$work/results/REPORT.md" ||
+			{ echo "FAIL: miami: the report does not say it was not set up"; fail=1; }
+		continue
+	fi
 	j=$work/results/$s/speed.json
 	if ! python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r["download_kbs"] and r["upload_kbs"] and r["udp_received"] else 1)' "$j" 2>/dev/null; then
 		echo "FAIL: $s: no speed results"; fail=1

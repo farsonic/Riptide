@@ -40,10 +40,34 @@ What each stack gets, with the same programs for all of them
 | Riptide | this tree (the gcc release build) |
 | AmiTCP 3.0b2 | fetched from Aminet (`comm/net/AmiTCP-bin-30b2.lha`) |
 | Roadshow | your archive: `--roadshow Roadshow-Demo-1.15.lha`. The demo is free from roadshow.apc-tcp.de; its licence doesn't allow passing it on, so the kit takes it from your copy. The demo stops after a while; one bench run fits easily. |
-| AmiTCP_NG, AmiNetXDuo, PrismNet, tolunnet | `--dir NAME=DIR` with the drawer you unpacked or built (see the top of `make-kit.sh` for what each needs) |
+| AmiTCP_NG | the newest release on github.com/MW0MWZ/AmiTCP_NG, fetched by the PC |
+| AmiNetXDuo | the newest release on github.com/tinic/AmiNetXDuo, fetched by the PC |
+| PrismNet | the newest release on github.com/rondoval/lwip-amiga, fetched by the PC |
+| Miami 3.2b | the evaluation version from Aminet (`comm/tcp/Miami32b-020`, `-main` and the GTLayout GUI `-GTL`), fetched by the PC; needs one setup by hand, below |
+| tolunnet | `--dir tolunnet=DIR`, a drawer with its `tolunnet` program |
 
-Miami and MiamiDx need their settings made in their own GUI first, so the
-kit doesn't do them (the emulator comparison did: `tests/amiga/run_fsuae_speedcmp.sh`).
+`--stacks all` runs all of them that the kit can get on its own; Roadshow
+joins in when you give `--roadshow`. For any stack you can give your own
+copy instead of the download: `--archive amitcp_ng=FILE.lha` (or `.zip`),
+or `--dir amitcp_ng=DIR` for a drawer you unpacked or built. `--github
+prismnet=OWNER/REPO` points it at a fork. The kit finds the files it needs
+by name, so the archive's layout doesn't matter, and it takes a 68020
+build when there's a choice. If a file is missing it says which and lists
+what the archive has. The report ends with a table of which version of
+each stack ran.
+
+**Miami** is the one that needs a hand. Its Ethernet settings can only
+be made in MiamiInit, its set-up wizard, and that can't be scripted.
+Before you double-click Install, double-click **Setup-Miami** in the kit's
+drawer. Pick your card's device and unit, give it the Amiga's address,
+netmask and gateway (the window tells you which), and save the config
+where MiamiInit offers. That's once per kit. After that Miami starts with
+no GUI like the others, and goes online over ARexx. If you skip
+the setup, Miami's boot just moves on to the next stack and the report
+says Miami wasn't set up. It's the evaluation version, which warns after
+30 minutes online and drops the line at 60. A bench run takes about five,
+but it means no multicast or IP filter, and stackprobe counts those as
+unsupported. MiamiDx needs MUI for its settings, so the kit leaves it out.
 
 ## Build it
 
@@ -56,13 +80,17 @@ tools/stackbench/make-kit.sh --device a2065.device --unit 0 \
 
 `--address` is the Amiga, `--peer` is the PC. The gateway defaults to
 the PC; `--gateway` and `--netmask` change that. `--stacks "riptide
-roadshow"` picks which stacks run and in what order. You get:
+roadshow"` picks which stacks run and in what order (Miami always goes
+first). The PC needs to reach aminet.net and, for the GitHub stacks,
+api.github.com and github.com. You get:
 
 * `~/stackbench/StackBench.lha` (and `StackBench/`): the Amiga drawer;
 * `~/stackbench/StackBench-PC/`: the PC half.
 
 Nothing from the downloads runs on the PC. They're only unpacked, each
-into its own directory.
+into its own directory (zips through Python's zipfile, which drops paths
+that try to climb out). None of it is in this repository: the kit fetches
+it fresh, so what you test is what the authors ship.
 
 ## Run it
 
