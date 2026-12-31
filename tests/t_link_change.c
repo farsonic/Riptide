@@ -24,6 +24,7 @@
 #include "rt/rt_host.h"
 #include "t_infra_stubs.h"
 
+#define BOUND_WAIT_MS 12000
 static int failures, checks;
 #define CHECK(c) do { checks++; if (!(c)) { failures++; \
 	fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -218,7 +219,9 @@ int main(void)
 	CHECK(rt_ctl_command("route add default via 10.0.0.1 metric 50", out, sizeof(out), NULL) == 0);
 	CHECK(rt_dhcp_start(na, dhcp_cb) == 0);
 	rt_unlock();
-	CHECK(wait_for(&ev_bound, 1, 6000));
+	/* the RFC 5227 check before an address is used takes up to 7 s
+	 * (0-1 s, three probes 1-2 s apart, 2 s announce wait) */
+	CHECK(wait_for(&ev_bound, 1, BOUND_WAIT_MS));
 	rt_lock();
 	CHECK(na->addr == rt_htonl(CLI_IP));
 	CHECK(route_if(0x08080808u) == na);              /* DHCP route, metric 0 */
@@ -262,7 +265,7 @@ int main(void)
 	rt_netif_link_change(na, 1);
 	rt_unlock();
 	CHECK(wait_for(&ev_lost, 1, 3000));
-	CHECK(wait_for(&ev_bound, n + 1, 6000));
+	CHECK(wait_for(&ev_bound, n + 1, BOUND_WAIT_MS));
 	CHECK(n_reboot_req == 2);
 	rt_lock();
 	CHECK(rt_dhcp_bound(na) && na->addr == rt_htonl(CLI_IP));
