@@ -51,6 +51,8 @@
 #define RTREG(r) __reg(#r)
 #define exec_liblist(eb) (&(eb)->LibList)
 #define exec_devlist(eb) (&(eb)->DeviceList)
+#define exec_taskready(eb) (&(eb)->TaskReady)
+#define exec_taskwait(eb) (&(eb)->TaskWait)
 #ifndef NewList
 static inline void rt_newlist(struct List *l)
 {
