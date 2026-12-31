@@ -9,6 +9,7 @@
  * SPDX-License-Identifier: GPL-2.0-only
  */
 #include "amiga_priv.h"
+#include "rt/rt_policy.h"
 
 struct Device *TimerBase;
 struct LocaleBase *LocaleBase;
@@ -333,16 +334,13 @@ u32 rt_os_mem_avail(int *chip_only)
  * (cli_CommandName, the fifth longword of struct CommandLineInterface)
  * without its path, else the task name ("AmiFTP", "Workbench"...), also
  * without a path. */
-void rt_os_program_name(char *buf, u32 len)
+/* the name of a task's program: a Shell command without its path, else
+ * the task name without its path */
+static void task_prog(struct Task *t, char *buf, u32 len)
 {
-	struct Task *t = FindTask(NULL);
 	u32 n = 0, i, start = 0;
 
-	if (!len)
-		return;
 	buf[0] = 0;
-	if (!t)
-		return;
 	if (t->tc_Node.ln_Type == NT_PROCESS && ((struct Process *)t)->pr_CLI) {
 		ULONG *cli = BADDR(((struct Process *)t)->pr_CLI);
 		UBYTE *b = cli[4] ? (UBYTE *)BADDR(cli[4]) : NULL;
@@ -363,6 +361,47 @@ void rt_os_program_name(char *buf, u32 len)
 				nm = p + 1;
 		rt_strlcpy(buf, nm, len);
 	}
+}
+
+static int prog_in_list(struct List *l, struct Task *me, const char *word)
+{
+	struct Node *nd;
+	char nm[40];
+
+	for (nd = l->lh_Head; nd->ln_Succ; nd = nd->ln_Succ) {
+		if ((struct Task *)nd == me)
+			continue;
+		task_prog((struct Task *)nd, nm, sizeof(nm));
+		if (!strcmp(nm, word))
+			return 1;
+	}
+	return 0;
+}
+
+/* a program called word is running (a task or a Shell command) */
+static int prog_running(const char *word, void *me)
+{
+	int r;
+
+	Forbid();
+	r = prog_in_list(exec_taskready(SysBase), me, word) || prog_in_list(exec_taskwait(SysBase), me, word);
+	Permit();
+	return r;
+}
+
+void rt_os_program_name(char *buf, u32 len)
+{
+	struct Task *t = FindTask(NULL);
+
+	if (!len)
+		return;
+	buf[0] = 0;
+	if (!t)
+		return;
+	task_prog(t, buf, len);
+	/* "AWeb retrieve", a helper of AWeb: named after its program */
+	if (strchr(buf, ' '))
+		rt_prog_parent_name(buf, prog_running, t);
 }
 
 void *rt_malloc(size_t n)

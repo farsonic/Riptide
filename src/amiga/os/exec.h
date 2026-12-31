@@ -233,6 +233,8 @@ struct ExecBase;
 #define EXECBASE_DEVLIST_OFS   350   /* struct List DeviceList */
 #define EXECBASE_LIBLIST_OFS   378   /* struct List LibList */
 #define EXECBASE_PORTLIST_OFS  392   /* struct List PortList */
+#define EXECBASE_TASKREADY_OFS 406   /* struct List TaskReady */
+#define EXECBASE_TASKWAIT_OFS  420   /* struct List TaskWait */
 #define EXECBASE_THISTASK_OFS  276   /* struct Task *ThisTask */
 #define EXECBASE_ATTNFLAGS_OFS 296   /* UWORD AttnFlags */
 #define EXECBASE_ECLOCK_OFS    568   /* ULONG ex_EClockFrequency */
@@ -240,6 +242,14 @@ struct ExecBase;
 static inline struct List *exec_liblist(struct ExecBase *eb)
 {
 	return (struct List *)((UBYTE *)eb + EXECBASE_LIBLIST_OFS);
+}
+static inline struct List *exec_taskready(struct ExecBase *eb)
+{
+	return (struct List *)((UBYTE *)eb + EXECBASE_TASKREADY_OFS);
+}
+static inline struct List *exec_taskwait(struct ExecBase *eb)
+{
+	return (struct List *)((UBYTE *)eb + EXECBASE_TASKWAIT_OFS);
 }
 static inline struct List *exec_devlist(struct ExecBase *eb)
 {

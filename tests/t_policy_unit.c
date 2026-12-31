@@ -1421,6 +1421,50 @@ static void test_sess_qos(void)
 	reset();
 }
 
+/* helper tasks named after the program that runs them */
+static int fake_running(const char *word, void *arg)
+{
+	const char *const *l;
+
+	for (l = arg; *l; l++)
+		if (!strcmp(*l, word))
+			return 1;
+	return 0;
+}
+
+static void test_parent_name(void)
+{
+	static const char *const progs[] = { "AWeb", "YAM", NULL };
+	char n[64];
+
+	strcpy(n, "AWeb retrieve");
+	CHECK(rt_prog_parent_name(n, fake_running, (void *)progs) == 1 && !strcmp(n, "AWeb"));
+	strcpy(n, "YAM mail transfer");
+	CHECK(rt_prog_parent_name(n, fake_running, (void *)progs) == 1 && !strcmp(n, "YAM"));
+	/* not running: kept whole */
+	strcpy(n, "IBrowse fetch");
+	CHECK(rt_prog_parent_name(n, fake_running, (void *)progs) == 0 && !strcmp(n, "IBrowse fetch"));
+	/* one word, a leading space, a one-letter word: kept */
+	strcpy(n, "AWeb");
+	CHECK(rt_prog_parent_name(n, fake_running, (void *)progs) == 0 && !strcmp(n, "AWeb"));
+	strcpy(n, " AWeb");
+	CHECK(rt_prog_parent_name(n, fake_running, (void *)progs) == 0);
+	strcpy(n, "A b");
+	CHECK(rt_prog_parent_name(n, fake_running, (void *)progs) == 0);
+	/* a rule for the program then covers its helper */
+	reset();
+	CHECK(cfg("policy ipv4 out deny name=\"No AWeb\" program=AWeb") == 0);
+	strcpy(n, "AWeb retrieve");
+	rt_prog_parent_name(n, fake_running, (void *)progs);
+	{
+		int rule = 9;
+		rt_in6_addr a;
+		rt_in6_set_v4mapped(&a, rt_htonl(PEER));
+		CHECK(rt_policy_check(0, RT_POL_OUT, n, RT_IPPROTO_TCP, &a, 80, &tun, NULL, 0, 0, &rule) == RT_POL_DENY &&
+		      rule == 0);
+	}
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -1448,6 +1492,7 @@ int main(void)
 	test_apps();
 	test_sessions();
 	test_sess_qos();
+	test_parent_name();
 	test_names();
 	test_no_dns();
 	test_shadowed();

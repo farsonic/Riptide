@@ -1095,7 +1095,7 @@ static int dns_answer(const u8 *m, u32 n, struct pol_log *e)
 
 /* the server name (SNI, RFC 6066 3) of a TLS ClientHello at the start of
  * what a TCP connection sends; only what the first write holds is read */
-static int tls_sni(const u8 *d, u32 n, char *out, u32 outlen)
+int rt_tls_sni(const u8 *d, u32 n, char *out, u32 outlen)
 {
 	u32 o, end, el;
 
@@ -1212,7 +1212,7 @@ void rt_policy_sess_tls(const void *key, const u8 *data, u32 len)
 		sess_dns_tcp(&sess[i], data, len);
 		return;
 	}
-	(void)tls_sni(data, len, sess[i].sni, sizeof(sess[i].sni));
+	(void)rt_tls_sni(data, len, sess[i].sni, sizeof(sess[i].sni));
 }
 
 /* a program's own DNS query (to port 53) and its answer: the query's ID
@@ -2968,6 +2968,25 @@ static u32 put_dns(char *o, u32 len, u32 k, const struct pol_log *e)
 	return k;
 }
 
+
+
+int rt_prog_parent_name(char *name, int (*running)(const char *word, void *ctx), void *ctx)
+{
+	char word[32];
+	u32 n;
+
+	for (n = 0; name[n] && name[n] != ' '; n++)
+		;
+	/* one word only, or a word too short or too long to be a program */
+	if (name[n] != ' ' || n < 2 || n >= sizeof(word))
+		return 0;
+	memcpy(word, name, n);
+	word[n] = 0;
+	if (!running || !running(word, ctx))
+		return 0;
+	name[n] = 0;
+	return 1;
+}
 
 /* program=, quoted when the name has a space: helper tasks are often
  * called "AWeb retrieve" or "YAM mailer", and key=value readers stop at

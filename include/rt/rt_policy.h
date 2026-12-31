@@ -59,6 +59,11 @@ struct rt_socket;
 #define RT_POL_MAXRULES 64
 #define RT_POL_MAXZONES 8
 
+/* A helper task of a program: name "AWeb retrieve" and a program called
+ * "AWeb" running (running(word, ctx) nonzero) -> name becomes "AWeb", so
+ * rules, logs and the report see one program. Returns 1 when changed. */
+int rt_prog_parent_name(char *name, int (*running)(const char *word, void *ctx), void *ctx);
+
 /* nonzero when any check can fail: callers skip the hooks otherwise */
 extern int rt_policy_active;
 
