@@ -47,6 +47,7 @@ void rt_vj_init(struct rt_vj *vj, int compress_cid)
 	vj->tx_last_id = 0xff;
 	vj->rx_toss = 1;             /* nothing compressed makes sense before a number */
 	vj->compress_cid = (u8)(compress_cid != 0);
+	vj->tx_slots = RT_VJ_SLOTS;
 }
 
 void rt_vj_toss(struct rt_vj *vj)
@@ -127,7 +128,7 @@ int rt_vj_compress(struct rt_vj *vj, const u8 *ip, u32 len, u8 *hdr, u32 *hlen, 
 
 	/* the connection's slot, most recently used first */
 	vj->o_searches++;
-	for (i = 0; i < RT_VJ_SLOTS; i++) {
+	for (i = 0; i < vj->tx_slots; i++) {
 		struct rt_vj_slot *t = &vj->tx[vj->lru[i]];
 		if (!t->hlen)
 			break;                    /* the empty ones are all at the end */
@@ -140,7 +141,7 @@ int rt_vj_compress(struct rt_vj *vj, const u8 *ip, u32 len, u8 *hdr, u32 *hlen, 
 	}
 	if (!s) {
 		vj->o_misses++;
-		pos = i < RT_VJ_SLOTS ? i : RT_VJ_SLOTS - 1;   /* an empty one, else the oldest */
+		pos = i < vj->tx_slots ? i : vj->tx_slots - 1u;   /* an empty one, else the oldest */
 		s = &vj->tx[vj->lru[pos]];
 		s->hlen = 0;                  /* not to be compared below */
 	}

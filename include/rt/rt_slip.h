@@ -57,6 +57,7 @@ struct rt_vj {
 	u8  rx_last_id;          /* last one received */
 	u8  rx_toss;             /* after an error: drop until a number comes */
 	u8  compress_cid;        /* leave out a repeated connection number */
+	u8  tx_slots;            /* slots the peer keeps (PPP's Max-Slot-Id + 1) */
 	/* counters */
 	u32 o_tcp, o_compressed, o_uncompressed, o_searches, o_misses;
 	u32 i_compressed, i_uncompressed, i_errors, i_tossed;

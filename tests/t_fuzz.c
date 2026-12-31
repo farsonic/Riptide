@@ -32,6 +32,7 @@
 #include "rt/rt_policy.h"
 #include "rt/rt_rexx.h"
 #include "rt/rt_slip.h"
+#include "rt/rt_ppp.h"
 #include "../src/core/infra.h"
 #include "../src/core/resolv_internal.h"
 #include "update.h"
@@ -49,6 +50,8 @@ const char *__ubsan_default_options(void)
 #define PEER10 0xc0a80a01u
 #define MESL   0x0a630001u    /* 10.99.0.1 on sl0 (CSLIP, auto) */
 #define PEERSL 0x0a630002u
+#define MEPP   0x0a620001u    /* 10.98.0.1 on pp0 (PPP) */
+#define PEERPP 0x0a620002u
 #define DHCPS  0xc0a83201u    /* 192.168.50.1, eth1's DHCP server */
 
 /* ---- randomness: from libFuzzer's input while it lasts, else xorshift ---- */
@@ -257,6 +260,8 @@ static u32 mutate(u8 *d, u32 n, u32 cap, u32 keep)
 static struct rt_netif eth0, eth1, *vlan10, sl0;
 static struct rt_slip slip;
 static struct rt_vj slip_tx;   /* the peer's compressor */
+static struct rt_netif pp0, ppeer_if;
+static struct rt_ppp ppp0, ppeer;  /* the stack's PPP, and a peer for it */
 static struct rt_bufq outq;
 static const u8 eth0_mac[6] = { 0x02, 0, 0, 0, 0, 0x10 };
 static const u8 eth1_mac[6] = { 0x02, 0, 0, 0, 0, 0x11 };
@@ -1736,7 +1741,144 @@ static void t_slip(void)
 		rt_unlock();
 	}
 	if (chance(50))
-		rt_vj_init(&slip_tx, 1);                /* the peer restarts */
+		rt_vj_init(&slip_tx, 1);
+                /* the peer restarts */
+}
+
+/* PPP on pp0 against a second PPP end: the line damages frames, and
+ * the peer's side also throws in control frames of its own */
+static u8 *pq[2];
+static u32 pqn[2];
+static u32 ppp_calls, ppp_running;   /* how often the link was up to carry TCP */
+
+static void ppp_xmit(struct rt_ppp *p, const u8 *f, u32 n)
+{
+	int w = p == &ppeer;              /* the peer's frames go to pp0 */
+	u8 *q;
+
+	if (pqn[w] + n > 200000)
+		return;
+	q = realloc(pq[w], pqn[w] + n);
+	if (!q)
+		return;
+	memcpy(q + pqn[w], f, n);
+	if (w && chance(12))
+		q[pqn[w] + rn(n)] ^= (u8)(1u << rn(8));
+	pq[w] = q;
+	pqn[w] += n;
+}
+
+static int ppp_link_out(struct rt_netif *n, struct rt_buf *b, const u8 *hw, u16 et)
+{
+	(void)hw;
+	(void)et;
+	rt_ppp_output(n->driver, b);
+	rt_buf_free(b);
+	return 0;
+}
+
+static void ppeer_input(struct rt_netif *n, struct rt_buf *b)
+{
+	(void)n;
+	rt_buf_free(b);
+}
+
+static void ppp_pump(void)
+{
+	int w, k;
+
+	for (k = 0; k < 4; k++)
+		for (w = 0; w < 2; w++) {
+			u8 *q = pq[w];
+			u32 n = pqn[w], off, c;
+			if (!n)
+				continue;
+			pq[w] = NULL;
+			pqn[w] = 0;
+			for (off = 0; off < n; off += c) {
+				c = chance(3) ? n - off : 1 + rn(n - off);
+				rt_lock();
+				rt_ppp_input(w ? &ppp0 : &ppeer, q + off, c);
+				rt_unlock();
+			}
+			free(q);
+		}
+}
+
+static void t_ppp(void)
+{
+	static const u16 protos[] = { RT_PPP_LCP, RT_PPP_IPCP, RT_PPP_PAP, RT_PPP_IP, RT_PPP_VJC_COMP,
+	                              RT_PPP_VJC_UNC, 0x8057, 0x80fd, 0xc223 };
+	u8 f[600], line[RT_PPP_LINE_MAX];
+	u32 n, k;
+
+	if (chance(200)) {                /* either end starts over */
+		rt_lock();
+		rt_ppp_lower_down(chance(2) ? &ppp0 : &ppeer);
+		rt_ppp_start(&ppp0);
+		if (ppeer.phase == RT_PPP_DEAD)
+			rt_ppp_start(&ppeer);
+		rt_unlock();
+	}
+	if (chance(3)) {                  /* a control frame or junk from the peer's side */
+		u16 pr = protos[rn(RT_ARRAY_SIZE(protos))];
+		n = 0;
+		if (!chance(4)) {
+			f[n++] = 0xff;
+			f[n++] = 0x03;
+		}
+		if (pr >= 0x100 || !chance(3))
+			f[n++] = (u8)(pr >> 8);
+		f[n++] = (u8)pr;
+		f[n++] = (u8)(1 + rn(12));    /* code */
+		f[n++] = (u8)rnd();
+		k = rn(40);
+		put16(f + n, chance(8) ? rnd() : 4 + k);
+		n += 2;
+		while (k--)
+			f[n++] = (u8)(chance(3) ? rn(10) : rnd());
+		{
+			u16 c = (u16)~rt_ppp_fcs(0xffff, f, n);
+			f[n++] = (u8)c;
+			f[n++] = (u8)(c >> 8);
+		}
+		line[0] = 0x7e;
+		for (k = 0, n = n; k < n; k++)
+			line[k + 1] = f[k];     /* unescaped on purpose: control bytes raw */
+		line[n + 1] = 0x7e;
+		rt_lock();
+		rt_ppp_input(&ppp0, line, n + 2);
+		rt_unlock();
+	}
+	ppp_calls++;
+	if (ppeer.phase == RT_PPP_RUNNING && ppp0.phase == RT_PPP_RUNNING)
+		ppp_running++;
+	if (ppeer.phase == RT_PPP_RUNNING) {  /* TCP to port 80 through the link */
+		struct rt_buf *b = rt_buf_alloc(RT_BUF_HEADROOM, 1100);
+		u32 ihl = ip4(pkt, 6, PEERPP, MEPP), dl = rn(900);
+		memset(pkt + ihl, 0, 20);
+		put16(pkt + ihl, 41000 + rn(4));
+		put16(pkt + ihl + 2, 80);
+		put32(pkt + ihl + 4, rnd());
+		pkt[ihl + 12] = 0x50;
+		pkt[ihl + 13] = (u8)(chance(4) ? 0x02 : 0x18);
+		put16(pkt + ihl + 14, 8192);
+		for (k = 0; k < dl; k++)
+			pkt[ihl + 20 + k] = (u8)rnd();
+		n = ihl + 20 + dl;
+		fix4(pkt, n);
+		if (b) {
+			memcpy(rt_buf_put(b, n), pkt, n);
+			rt_lock();
+			rt_ppp_output(&ppeer, b);
+			rt_unlock();
+			rt_buf_free(b);
+		}
+	}
+	ppp_pump();
+	if (chance(4))
+		poll_stack(rn(4000));
+	ppp_pump();
 }
 
 static struct target targets[] = {
@@ -1744,7 +1886,7 @@ static struct target targets[] = {
 	{ "icmp", t_icmp4, 4, 0 }, { "igmp", t_igmp, 2, 0 }, { "frag", t_frag4, 2, 0 }, { "arp", t_arp, 3, 0 },
 	{ "vlan", t_vlan, 2, 0 }, { "icmp6", t_icmp6, 8, 0 }, { "frag6", t_frag6, 2, 0 }, { "ip6", t_ip6_l4, 4, 0 }, { "dhcp", t_dhcp, 4, 0 },
 	{ "dhcp6", t_dhcp6, 3, 0 }, { "mdns", t_mdns, 3, 0 }, { "ntp", t_ntp, 2, 0 }, { "dns", t_dns, 6, 0 },
-	{ "sni", t_sni, 3, 0 }, { "http", t_http, 3, 0 }, { "text", t_text, 3, 0 }, { "lha", t_lha, 2, 0 }, { "slip", t_slip, 3, 0 },
+	{ "sni", t_sni, 3, 0 }, { "http", t_http, 3, 0 }, { "text", t_text, 3, 0 }, { "lha", t_lha, 2, 0 }, { "slip", t_slip, 3, 0 }, { "ppp", t_ppp, 3, 0 },
 	{ "config", t_config, 0, 0 },   /* last, after the checks: it may turn things off */
 };
 
@@ -1787,6 +1929,25 @@ static void setup(void)
 	rt_netif_set_addr(&sl0, rt_htonl(MESL), rt_htonl(0xffffffffu), rt_htonl(PEERSL));
 	rt_netif_up(&sl0);
 	rt_vj_init(&slip_tx, 1);
+	memset(&pp0, 0, sizeof(pp0));
+	rt_strlcpy(pp0.name, "pp0", sizeof(pp0.name));
+	pp0.link_output = ppp_link_out;
+	pp0.driver = &ppp0;
+	CHECK(rt_ppp_init(&ppp0, &pp0) == 0);
+	ppp0.xmit = ppp_xmit;
+	ppp0.want_addr = MEPP;
+	ppp0.defroute = 0;
+	CHECK(rt_netif_add(&pp0) == 0);
+	memset(&ppeer_if, 0, sizeof(ppeer_if));
+	rt_strlcpy(ppeer_if.name, "ppeer", sizeof(ppeer_if.name));
+	CHECK(rt_ppp_init(&ppeer, &ppeer_if) == 0);   /* not in the stack: a line's far end */
+	ppeer.xmit = ppp_xmit;
+	ppeer.input = ppeer_input;
+	ppeer.want_addr = PEERPP;
+	ppeer.defroute = 0;
+	ppeer.dns = 0;
+	rt_ppp_start(&ppp0);
+	rt_ppp_start(&ppeer);
 	if (vlan10) {
 		rt_netif_set_addr(vlan10, rt_htonl(ME10), rt_htonl(0xffffff00u), 0);
 		rt_netif_up(vlan10);
@@ -1973,6 +2134,8 @@ int main(void)
 	if (verbose)
 		for (i = 0; i < RT_ARRAY_SIZE(targets); i++)
 			printf("  %-10s %u\n", targets[i].name, targets[i].count);
+	if (ppp_calls)
+		printf("t_fuzz: ppp: the link was up for %u of %u inputs\n", ppp_running, ppp_calls);
 	printf("t_fuzz: seed %u, %u inputs, %u packets sent back, %.1fs, %d checks, %d failures\n", seed, iters, nsent,
 	       t_now() - t0, checks, failures);
 	return failures ? 1 : 0;
